@@ -16,7 +16,7 @@ import type { InboundBatch, InboundMessage } from "../../gateway/types.js";
 import type { McpClientPool } from "../../mcp/pool.js";
 import type { MemoryRecallItem, MemoryStore } from "../../memory/store.js";
 import type { LiveTraceTracker } from "../../stats/live-trace.js";
-import { logInfo, logWarn, summarizeError } from "../../utils/logger.js";
+import { logError, logInfo, logWarn, summarizeError } from "../../utils/logger.js";
 import {
   isNoReplyOutput,
   shouldAllowSilentNoReply,
@@ -105,6 +105,7 @@ export interface AgyPersonaRuntimeOptions {
   extraAcpArgs?: string[];
   mcpCoreToolsOnly?: boolean;
   toolHost?: Partial<PersonaToolHost>;
+  acpLogFilePath?: string;
 }
 
 /**
@@ -194,6 +195,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
       extraArgs: options?.extraAcpArgs,
       getProxyEnv: () => this.proxyRouter.getWorkerProxyEnv("llm-calling"),
       customEnv: loopCfg.agy.env,
+      acpLogFilePath: options?.acpLogFilePath,
     });
   }
 
@@ -874,9 +876,10 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
       });
       trackBoundedId(this.ownPersistedMsgIds, savedAssistant.id);
     } else if (!turnState.noReplyCalled && !options?.shouldSuppressSend?.()) {
+      const rawPreview = outcome.rawText.replace(/\s+/g, " ").trim().slice(0, 120);
       logWarn(
         "PERSONA",
-        `agy turn ended without calling reply or no_reply (stopReason=${outcome.stopReason ?? "unknown"}); suppressing raw text per compliance guardrail`,
+        `agy turn ended without calling reply or no_reply (stopReason=${outcome.stopReason ?? "unknown"}, in=${outcome.usage.inputTokens}, out=${outcome.usage.outputTokens}${rawPreview ? `, rawText=${JSON.stringify(rawPreview)}` : ""}); suppressing raw text per compliance guardrail`,
       );
       trackBoundedId(
         this.ownPersistedMsgIds,
@@ -1035,9 +1038,10 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
         toolCalls: narrationToolCalls,
       });
       if (outcome.timedOut || outcome.error) {
-        logWarn(
+        logError(
           "PERSONA",
-          `agy narration prompt error (${outcome.error ?? "silent timeout"}); event=${params.eventSummary.slice(0, 80)}`,
+          `agy narrateBackgroundEvent failed (event=${params.eventSummary.slice(0, 80)})`,
+          outcome.error ?? "agy acp silent timeout",
         );
         if (params.fallbackMessage) return [params.fallbackMessage];
         if (params.fallbackToSummary) return [params.eventSummary];

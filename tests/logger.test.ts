@@ -156,4 +156,22 @@ test("summarizeError unwraps nested Google API JSON and formatUserFacingTurnErro
     formatUserFacingTurnError(new Error("Incomplete JSON segment at the end")),
     "模型连接或响应流意外中断，请再发一次试试～",
   );
+  assert.equal(
+    formatUserFacingTurnError(
+      new Error(
+        "transport error (PermissionDenied, HTTP 403): Verify your account to continue.: PERMISSION_DENIED (code 403): Verify your account to continue.",
+      ),
+    ),
+    "模型接口返回 403 权限拒绝（Verify your account to continue），当前账号需要完成验证后才能继续使用～",
+  );
+  assert.ok(
+    formatUserFacingTurnError(new Error("HTTP 403 PERMISSION_DENIED: access denied")).startsWith(
+      "模型接口返回 403 权限拒绝：",
+    ),
+  );
+  assert.ok(
+    formatUserFacingTurnError(new Error("HTTP 401 UNAUTHENTICATED: Authentication required")).startsWith(
+      "模型接口鉴权失败（401），请检查登录状态或凭证配置：",
+    ),
+  );
 });

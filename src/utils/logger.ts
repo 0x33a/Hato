@@ -353,6 +353,16 @@ export function summarizeError(err: unknown): string {
  */
 export function formatUserFacingTurnError(err: unknown): string {
   const summary = summarizeError(err);
+  const clipped = summary.length > 180 ? `${summary.slice(0, 177)}...` : summary;
+  if (/Verify your account to continue/i.test(summary)) {
+    return "模型接口返回 403 权限拒绝（Verify your account to continue），当前账号需要完成验证后才能继续使用～";
+  }
+  if (/\b403\b|PERMISSION_DENIED|PermissionDenied|\bForbidden\b/i.test(summary)) {
+    return `模型接口返回 403 权限拒绝：${clipped}`;
+  }
+  if (/\b401\b|UNAUTHENTICATED|Authentication required/i.test(summary)) {
+    return `模型接口鉴权失败（401），请检查登录状态或凭证配置：${clipped}`;
+  }
   if (/User location is not supported/i.test(summary)) {
     return "模型接口返回地区限制（400 User location is not supported），请检查代理路由配置或切换模型～";
   }
@@ -369,7 +379,6 @@ export function formatUserFacingTurnError(err: unknown): string {
   ) {
     return "模型连接或响应流意外中断，请再发一次试试～";
   }
-  const clipped = summary.length > 180 ? `${summary.slice(0, 177)}...` : summary;
   return `处理刚才这条消息时出错了：${clipped}`;
 }
 

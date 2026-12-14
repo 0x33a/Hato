@@ -20,7 +20,9 @@ import type { InboundBatch, InboundMessage } from "../src/gateway/types.js";
 import { spawn } from "node:child_process";
 import {
   buildCleanAgyEnv,
+  detectAcpRawTextError,
   evaluateAcpPermissionRequest,
+  extractAcpLogError,
   isHatoToolsPermissionRequest,
   PersonaAcpSession,
 } from "../src/persona/agy/acp-session.js";
@@ -277,6 +279,50 @@ describe("AgyPersonaRuntime compliance & unit guards", () => {
     expect(customDelimiterMd).toContain("<BR>");
   });
 
+  test("extractAcpLogError extracts executor 403 error and ignores title generation errors", () => {
+    const logChunk = [
+      "I1214 06:01:03.668737  516586 server.go:1902] Sending user message to conversation",
+      "E1214 06:01:05.657012  516740 errorreport.go:282] agent executor error: generating and executing: transport error (PermissionDenied, HTTP 403): Verify your account to continue.: PERMISSION_DENIED (code 403): Verify your account to continue.",
+      "E1214 06:01:05.660374  516740 errorreport.go:282] generating and executing: transport error (PermissionDenied, HTTP 403): Verify your account to continue.: PERMISSION_DENIED (code 403): Verify your account to continue.",
+      "E1214 06:01:09.347556  516738 errorreport.go:282] conversation title generation for abc: transport error (PermissionDenied, HTTP 403): Verify your account to continue.",
+    ].join("\n");
+
+    const extracted = extractAcpLogError(logChunk);
+    expect(extracted).toBe(
+      "transport error (PermissionDenied, HTTP 403): Verify your account to continue.: PERMISSION_DENIED (code 403): Verify your account to continue.",
+    );
+
+    const titleOnly =
+      "E1214 06:01:09.347556  516738 errorreport.go:282] conversation title generation for abc: transport error (PermissionDenied, HTTP 403): Verify your account to continue.";
+    expect(extractAcpLogError(titleOnly)).toBeNull();
+  });
+
+  test("detectAcpRawTextError only triggers on zero-token turns", () => {
+    const zeroUsage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedReadTokens: 0,
+      cachedWriteTokens: 0,
+      thoughtTokens: 0,
+      totalTokens: 0,
+      costTotal: 0,
+    };
+    const nonZeroUsage = { ...zeroUsage, inputTokens: 100, outputTokens: 20, totalTokens: 120 };
+
+    expect(
+      detectAcpRawTextError(
+        "PERMISSION_DENIED (code 403): Verify your account to continue.",
+        zeroUsage,
+      ),
+    ).toContain("Verify your account to continue");
+    expect(
+      detectAcpRawTextError(
+        "Here is why HTTP 403 happens when Verify your account to continue is returned.",
+        nonZeroUsage,
+      ),
+    ).toBeNull();
+  });
+
   test("HatoToolsHttpMcpServer authenticates requests, filters core tools, streams reply, and bridges AgentTool", async () => {
     const replies: string[] = [];
     let noReplyReason: string | undefined;
@@ -385,7 +431,7 @@ describe("AgyPersonaRuntime compliance & unit guards", () => {
 });
 
 describe("AgyPersonaRuntime end-to-end with mock ACP agent", () => {
-  function writeMockAcpScript(dir: string, seenPromptsPath: string): string {
+  function writeMockAcpScript(dir: string, seenPromptsPath: string, acpLogPath = ""): string {
     const scriptPath = join(dir, "mock-acp-agent.ts");
     const sdkClientPath = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js");
     const sdkHttpPath = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js");
@@ -393,11 +439,12 @@ describe("AgyPersonaRuntime end-to-end with mock ACP agent", () => {
       scriptPath,
       `
 import { createInterface } from "node:readline";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { Client } from ${JSON.stringify(sdkClientPath)};
 import { StreamableHTTPClientTransport } from ${JSON.stringify(sdkHttpPath)};
 
 const seenPromptsPath = ${JSON.stringify(seenPromptsPath)};
+const acpLogPath = ${JSON.stringify(acpLogPath)};
 const seenPrompts: string[] = [];
 let mcpSpec: { url: string; headers?: Array<{ name: string; value: string }> } | null = null;
 let sessionCounter = 0;
@@ -639,6 +686,22 @@ rl.on("line", async (line) => {
       return;
     }
 
+    if (text.includes("SIMULATE_403_LOG")) {
+      if (acpLogPath) {
+        appendFileSync(
+          acpLogPath,
+          "E1214 06:01:05.657012  516740 errorreport.go:282] agent executor error: generating and executing: transport error (PermissionDenied, HTTP 403): Verify your account to continue.: PERMISSION_DENIED (code 403): Verify your account to continue.\\n",
+          "utf8",
+        );
+      }
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { stopReason: "end_turn", usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } },
+      });
+      return;
+    }
+
     if (text.includes("ALWAYS_DROP_REPLY")) {
       send({
         jsonrpc: "2.0",
@@ -685,12 +748,16 @@ rl.on("line", async (line) => {
     return scriptPath;
   }
 
-  function makeRuntime(steerDebounceMs?: number) {
+  function makeRuntime(steerDebounceMs?: number, opts?: { useAcpLogFile?: boolean }) {
     const tempDir = makeTempDir();
     const hatoTomlPath = join(tempDir, "hato.toml");
     const modelsTomlPath = join(tempDir, "models.toml");
     const sqlitePath = join(tempDir, "hato.db");
     const seenPromptsPath = join(tempDir, "seen-prompts.json");
+    const acpLogPath = opts?.useAcpLogFile ? join(tempDir, "acp-server-mock.log") : undefined;
+    if (acpLogPath) {
+      writeFileSync(acpLogPath, "I1214 06:01:00.000000 1 server.go:1] ACP server started\n", "utf8");
+    }
 
     const cfg = createDefaultHatoConfig();
     cfg.paths.sqlite = sqlitePath;
@@ -723,7 +790,7 @@ hindsight_llm = "faux-provider/faux-persona-1"
       "utf8",
     );
 
-    const mockAcpPath = writeMockAcpScript(tempDir, seenPromptsPath);
+    const mockAcpPath = writeMockAcpScript(tempDir, seenPromptsPath, acpLogPath ?? "");
 
     let hatoConfig = loadHatoConfig(hatoTomlPath);
     const dbHandle = openDatabase(sqlitePath);
@@ -746,6 +813,7 @@ hindsight_llm = "faux-provider/faux-persona-1"
       {
         workspaceDir: join(tempDir, "agy-ws"),
         extraAcpArgs: [mockAcpPath],
+        acpLogFilePath: acpLogPath,
       },
     );
 
@@ -1395,6 +1463,27 @@ hindsight_llm = "faux-provider/faux-persona-1"
       expect(narrSplitOut).toEqual(["通知一", "通知二"]);
       const narrRows = repo.getHotMessages("owner", 0);
       expect(narrRows[narrRows.length - 1]?.content).toBe("通知一\n\n[SPLIT]\n\n通知二");
+    } finally {
+      await close();
+    }
+  });
+
+  test("throws upstream 403 error from agy acp log without sending compliance nudge or fallback notice", async () => {
+    const { runtime, seenPromptsPath, close } = makeRuntime(undefined, { useAcpLogFile: true });
+    try {
+      const bubbles: string[] = [];
+      await expect(
+        runtime.handleUserBatch(makeBatch("SIMULATE_403_LOG", "m-403"), [], {
+          sendBubblesToUser: async (b) => {
+            bubbles.push(...b);
+          },
+        }),
+      ).rejects.toThrow(/403|Verify your account to continue/i);
+
+      expect(bubbles).toEqual([]);
+      const seenPrompts: string[] = JSON.parse(readFileSync(seenPromptsPath, "utf8"));
+      expect(seenPrompts.length).toBe(1);
+      expect(seenPrompts.some((p) => p.includes("[system_notice]"))).toBe(false);
     } finally {
       await close();
     }

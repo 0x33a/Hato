@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import {
@@ -321,6 +321,79 @@ export interface PersonaAcpSessionOptions {
   extraArgs?: string[];
   getProxyEnv?: () => Record<string, string>;
   customEnv?: Record<string, string>;
+  acpLogFilePath?: string;
+}
+
+const ACP_EXECUTOR_ERROR_RE =
+  /agent executor error:|generating and executing:|transport error|Verify your account to continue|PERMISSION_DENIED|PermissionDenied|UNAUTHENTICATED|Authentication required|RESOURCE_EXHAUSTED|HTTP\s*(401|403|429|500|502|503|504)\b/i;
+
+const ACP_RAW_TEXT_ERROR_RE =
+  /Verify your account to continue|PERMISSION_DENIED|PermissionDenied|UNAUTHENTICATED|Authentication required|RESOURCE_EXHAUSTED|transport error|agent executor error|generating and executing|HTTP\s*(401|403|429|500|502|503|504)\b|\bcode\s*(401|403|429|500|502|503|504)\b/i;
+
+const ACP_GLOG_LINE_RE = /^[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+[^\]]+\]\s*(.+)$/;
+
+function normalizeAcpErrorLine(raw: string): string {
+  const collapsed = raw
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^(?:agent executor error:\s*)+/i, "")
+    .replace(/^(?:generating and executing:\s*)+/i, "")
+    .trim();
+  return collapsed.length > 300 ? `${collapsed.slice(0, 297)}...` : collapsed;
+}
+
+/**
+ * Extracts a concise single-line executor/transport error from an `agy acp` log or stderr chunk.
+ * Ignores non-turn background errors such as conversation title generation.
+ */
+export function extractAcpLogError(chunk: string): string | null {
+  const lines = chunk.split(/\r?\n/);
+  let matched: string | null = null;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (/conversation title generation/i.test(trimmed)) continue;
+
+    const glogMatch = trimmed.match(ACP_GLOG_LINE_RE);
+    const body = glogMatch ? glogMatch[1]!.trim() : trimmed;
+    if (!ACP_EXECUTOR_ERROR_RE.test(body)) continue;
+
+    const normalized = normalizeAcpErrorLine(body);
+    if (normalized) matched = normalized;
+  }
+  return matched;
+}
+
+/**
+ * Detects an upstream error echoed as plain text when `agy acp` ended with 0 input/output tokens.
+ */
+export function detectAcpRawTextError(rawText: string, usage: AcpUsageSnapshot): string | null {
+  if (usage.inputTokens !== 0 || usage.outputTokens !== 0) return null;
+  const trimmed = rawText.trim();
+  if (!trimmed || !ACP_RAW_TEXT_ERROR_RE.test(trimmed)) return null;
+  return normalizeAcpErrorLine(trimmed);
+}
+
+function extractSessionUpdateErrorMessage(update: Record<string, unknown>): string | null {
+  if (typeof update.error === "string" && update.error.trim()) {
+    return normalizeAcpErrorLine(update.error);
+  }
+  if (update.error && typeof update.error === "object") {
+    const errObj = update.error as Record<string, unknown>;
+    if (typeof errObj.message === "string" && errObj.message.trim()) {
+      return normalizeAcpErrorLine(errObj.message);
+    }
+  }
+  if (typeof update.message === "string" && update.message.trim()) {
+    return normalizeAcpErrorLine(update.message);
+  }
+  if (update.content && typeof update.content === "object") {
+    const content = update.content as { text?: unknown };
+    if (typeof content.text === "string" && content.text.trim()) {
+      return normalizeAcpErrorLine(content.text);
+    }
+  }
+  return null;
 }
 
 function emptyUsage(): AcpUsageSnapshot {
@@ -372,6 +445,10 @@ export class PersonaAcpSession {
   private textDeltasBySeq = new Map<number, string[]>();
   private deniedToolsBySeq = new Map<number, string[]>();
   private firstTokenAtBySeq = new Map<number, number>();
+  private stderrLinesBySeq = new Map<number, string[]>();
+  private updateErrorBySeq = new Map<number, string>();
+  private acpLogPath: string | null = null;
+  private stderrBuffer = "";
   private model: string;
   private effort?: string;
   private allowBuiltinTools: boolean;
@@ -455,11 +532,26 @@ export class PersonaAcpSession {
         this.connection = null;
         this.initialized = false;
         this.activeSessionId = null;
+        this.acpLogPath = null;
+        this.stderrBuffer = "";
       }
     });
 
-    child.stderr?.on("data", () => {
-      // drain stderr to prevent pipe backpressure
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      this.stderrBuffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      const lines = this.stderrBuffer.split(/\r?\n/);
+      this.stderrBuffer = lines.pop() ?? "";
+      if (this.stderrBuffer.length > 4096) {
+        this.stderrBuffer = this.stderrBuffer.slice(-4096);
+      }
+      const seqLines = this.stderrLinesBySeq.get(this.activePromptSeq);
+      if (!seqLines) return;
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        if (seqLines.length >= 50) seqLines.shift();
+        seqLines.push(trimmed);
+      }
     });
 
     const writable = Writable.toWeb(child.stdin!) as unknown as WritableStream<Uint8Array>;
@@ -471,6 +563,16 @@ export class PersonaAcpSession {
         this.lastActivityAt = Date.now();
         const update = ctx.params.update as unknown as Record<string, unknown>;
         const kind = update.sessionUpdate;
+        if (
+          this.activePromptSeq > 0 &&
+          !this.updateErrorBySeq.has(this.activePromptSeq) &&
+          ((typeof kind === "string" && /error/i.test(kind)) || Boolean(update.error))
+        ) {
+          const msg = extractSessionUpdateErrorMessage(update);
+          if (msg) {
+            this.updateErrorBySeq.set(this.activePromptSeq, msg);
+          }
+        }
         if (
           this.textDeltasBySeq.has(this.activePromptSeq) &&
           !this.firstTokenAtBySeq.has(this.activePromptSeq) &&
@@ -676,6 +778,52 @@ export class PersonaAcpSession {
     return this.activeSessionId;
   }
 
+  private resolveAcpLogPath(): string | null {
+    if (this.options.acpLogFilePath) return this.options.acpLogFilePath;
+    if (this.acpLogPath) return this.acpLogPath;
+    const pid = this.child?.pid;
+    if (!pid) return null;
+    try {
+      const homeDir = resolveSystemHomeDir();
+      if (!homeDir) return null;
+      const logDir = resolve(homeDir, ".gemini", this.options.appDataDir, "log");
+      if (!existsSync(logDir)) return null;
+      const suffixRe = new RegExp(`^acp-server-.*-${pid}\\.log$`);
+      const matches = readdirSync(logDir).filter((name) => suffixRe.test(name)).sort();
+      if (matches.length === 0) return null;
+      this.acpLogPath = resolve(logDir, matches[matches.length - 1]!);
+      return this.acpLogPath;
+    } catch {
+      return null;
+    }
+  }
+
+  private readAcpLogErrorSince(startOffset: number): string | null {
+    const logPath = this.resolveAcpLogPath();
+    if (!logPath) return null;
+    try {
+      const size = statSync(logPath).size;
+      if (size === 0) return null;
+      const offset = size < startOffset ? 0 : startOffset;
+      if (size <= offset) return null;
+      const maxRead = 32 * 1024;
+      const readFrom = Math.max(offset, size - maxRead);
+      const len = size - readFrom;
+      if (len <= 0) return null;
+      const buf = Buffer.allocUnsafe(len);
+      const fd = openSync(logPath, "r");
+      try {
+        const bytesRead = readSync(fd, buf, 0, len, readFrom);
+        const chunk = buf.toString("utf8", 0, bytesRead);
+        return extractAcpLogError(chunk);
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      return null;
+    }
+  }
+
   async sendPrompt(
     blocks: AcpPromptBlock[],
     opts: { silentTimeoutMs: number },
@@ -690,6 +838,17 @@ export class PersonaAcpSession {
     this.lastActivityAt = promptStartedAt;
     this.textDeltasBySeq.set(seq, []);
     this.deniedToolsBySeq.set(seq, []);
+    this.stderrLinesBySeq.set(seq, []);
+
+    const preLogPath = this.resolveAcpLogPath();
+    let logStartOffset = 0;
+    if (preLogPath) {
+      try {
+        logStartOffset = statSync(preLogPath).size;
+      } catch {
+        logStartOffset = 0;
+      }
+    }
 
     const controller = new AbortController();
     let timedOut = false;
@@ -717,15 +876,28 @@ export class PersonaAcpSession {
       const firstTokenAt = this.firstTokenAtBySeq.get(seq);
       const ttftMs =
         firstTokenAt !== undefined ? Math.max(0, firstTokenAt - promptStartedAt) : undefined;
+      const usage = parseAcpUsage(res);
+      let detectedError: string | undefined;
+      if (!timedOut && res.stopReason !== "cancelled") {
+        const updateErr = this.updateErrorBySeq.get(seq);
+        const logErr =
+          usage.inputTokens === 0 && usage.outputTokens === 0
+            ? this.readAcpLogErrorSince(logStartOffset)
+            : null;
+        const stderrErr = extractAcpLogError((this.stderrLinesBySeq.get(seq) ?? []).join("\n"));
+        const rawTextErr = detectAcpRawTextError(rawText, usage);
+        detectedError = updateErr || logErr || stderrErr || rawTextErr || undefined;
+      }
       return {
         seq,
         stopReason: res.stopReason,
         rawText,
-        usage: parseAcpUsage(res),
+        usage,
         ...(ttftMs !== undefined ? { ttftMs } : {}),
         supersededBySteer: seq !== this.activePromptSeq,
         timedOut,
         deniedBuiltinTools: [...(this.deniedToolsBySeq.get(seq) ?? [])],
+        ...(detectedError ? { error: detectedError } : {}),
       };
     } catch (err) {
       const rawText = (this.textDeltasBySeq.get(seq) ?? []).join("");
@@ -747,6 +919,8 @@ export class PersonaAcpSession {
       this.textDeltasBySeq.delete(seq);
       this.deniedToolsBySeq.delete(seq);
       this.firstTokenAtBySeq.delete(seq);
+      this.stderrLinesBySeq.delete(seq);
+      this.updateErrorBySeq.delete(seq);
       this.inFlightCount = Math.max(0, this.inFlightCount - 1);
     }
   }
@@ -788,6 +962,8 @@ export class PersonaAcpSession {
     this.activeSessionId = null;
     this.lastConfigOptions = null;
     this.prefsDirty = false;
+    this.acpLogPath = null;
+    this.stderrBuffer = "";
 
     if (conn) {
       try {
