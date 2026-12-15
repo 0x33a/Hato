@@ -118,6 +118,24 @@ describe("AgyPersonaRuntime compliance & unit guards", () => {
     expect(isHatoToolsPermissionRequest({ title: "Read /etc/hosts", kind: "read" })).toBe(false);
   });
 
+  test("agy 1.5.31 MCP calls require a matching Hato server and tool name", () => {
+    const allowed = (name: string, rawInput: unknown) =>
+      evaluateAcpPermissionRequest({
+        toolCall: { title: `MCP Tool ${name}`, kind: "execute", rawInput },
+        allowBuiltinTools: false,
+        allowedReadonlyPaths: [],
+        workspaceDir: "/tmp",
+      }).allowed;
+
+    for (const name of ["reply", "no_reply", "self_config"]) {
+      expect(allowed(name, { ServerName: "hato_tools", ToolName: name, Arguments: {} })).toBe(true);
+    }
+    expect(allowed("reply", undefined)).toBe(false);
+    expect(allowed("reply", { ServerName: "other", ToolName: "reply" })).toBe(false);
+    expect(allowed("reply", { ServerName: "hato_tools", ToolName: "self_config" })).toBe(false);
+    expect(allowed("mcp_hato_tools_reply", { ServerName: "other", ToolName: "mcp_hato_tools_reply" })).toBe(false);
+  });
+
   test("evaluateAcpPermissionRequest enforces tiered readonly paths, sensitive file blocklist, and exec/write denial", () => {
     const ws = makeTempDir("hato-perm-ws-");
     const allowedDir = join(ws, "allowed");

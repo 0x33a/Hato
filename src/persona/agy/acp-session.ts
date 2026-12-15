@@ -111,12 +111,18 @@ export function buildCleanAgyEnv(
   return env;
 }
 
-/**
- * Checks whether an ACP permission request targets Hato's `hato_tools` MCP server.
- * Note: `agy` formats MCP tool titles as `Run mcp_hato_tools_<toolName>`, so we match
- * the `mcp_hato_tools_` prefix directly without `\b` word-boundary traps.
- */
 export function isHatoToolsPermissionRequest(toolCall: Record<string, unknown>): boolean {
+  // agy 1.5.31 puts the server identity in rawInput, not in the MCP tool title.
+  if (typeof toolCall.title === "string" && toolCall.title.startsWith("MCP Tool ")) {
+    const input = toolCall.rawInput as Record<string, unknown> | undefined;
+    return (
+      input?.ServerName === "hato_tools" &&
+      typeof input.ToolName === "string" &&
+      input.ToolName.length > 0 &&
+      toolCall.title === `MCP Tool ${input.ToolName}`
+    );
+  }
+
   const title = typeof toolCall.title === "string" ? toolCall.title.toLowerCase() : "";
   const name = typeof toolCall.name === "string" ? toolCall.name.toLowerCase() : "";
   const toolName = typeof toolCall.toolName === "string" ? toolCall.toolName.toLowerCase() : "";
