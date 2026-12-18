@@ -1,7 +1,7 @@
 import type { HatoConfig } from "../config/app.js";
 import { resolvePlatformHomeBinding } from "../config/store.js";
 import type { HatoRepository } from "../db/repo.js";
-import { resolveImOutboundTarget } from "../dispatch/proactive-care.js";
+import { deliverProactiveBubblesWithFallback, resolveImOutboundTarget } from "../dispatch/proactive-care.js";
 import type { QqAdapter } from "../gateway/qq.js";
 import type { TelegramAdapter } from "../gateway/tg.js";
 import type { ChannelAdapter, ChannelName } from "../gateway/types.js";
@@ -24,6 +24,11 @@ export interface OutboundRouter {
   resolveQqTarget(): string | null;
   resolveStrictOutboundTarget(channel: "tg" | "qq"): OutboundTarget | null;
   resolveOutboundTarget(preferredChannel?: ChannelName | "last_active"): OutboundTarget | null;
+  deliverBubblesWithFallback(
+    outbound: OutboundTarget,
+    bubbles: string[],
+    delayMsRange: [number, number],
+  ): Promise<{ deliveredChannel: "tg" | "qq"; sentIds: string[] }>;
 }
 
 /**
@@ -66,10 +71,27 @@ export function createOutboundRouter(deps: OutboundRouterDeps): OutboundRouter {
     });
   };
 
+  const deliverBubblesWithFallback = (
+    outbound: OutboundTarget,
+    bubbles: string[],
+    delayMsRange: [number, number],
+  ): Promise<{ deliveredChannel: "tg" | "qq"; sentIds: string[] }> => {
+    const hatoConfig = deps.getConfig();
+    return deliverProactiveBubblesWithFallback({
+      bubbles,
+      outbound,
+      delayMsRange,
+      canFallbackToTg: hatoConfig.gateway.qq.fallback_channel === "tg",
+      tgAdapter: deps.getTelegramAdapter(),
+      tgTargetId: resolveTgTarget(),
+    });
+  };
+
   return {
     resolveTgTarget,
     resolveQqTarget,
     resolveStrictOutboundTarget,
     resolveOutboundTarget,
+    deliverBubblesWithFallback,
   };
 }

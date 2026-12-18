@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { resolveLlmRetryConfig, type HatoConfig } from "../config/app.js";
 import type { GoogleExplicitCacheManager } from "../config/google-explicit-cache.js";
 import { supportsCustomFetchOption, type ModelRegistry } from "../config/models.js";
@@ -11,7 +11,11 @@ import {
   extractTraceSteps,
   formatLlmTelemetryLog,
 } from "../stats/metrics.js";
-import { streamSimpleWithRetry } from "../utils/llm-retry.js";
+import {
+  rememberReasoningFallback,
+  resolveCachedReasoningFallback,
+  streamSimpleWithRetry,
+} from "../utils/llm-retry.js";
 import { summarizeError } from "../utils/logger.js";
 import { convertHatoMessagesToLlm, rawRecordToAgentMessage } from "./context.js";
 import { stripErrorInterruptionNotices } from "./interruption.js";
@@ -94,7 +98,12 @@ export async function summarizeCompactionWithCurator(
   const apiKey = deps.modelRegistry.resolveApiKeyForProvider(resolved.providerSlug);
   const scopedFetch = deps.proxyRouter.createScopedFetch(`llm-calling.${resolved.providerSlug}`);
 
-  const compactionThinking = deps.modelRegistry.resolveSlotThinkingLevel("curator");
+  const requestedCompactionThinking: ModelThinkingLevel =
+    deps.modelRegistry.resolveSlotThinkingLevel("curator");
+  let effectiveCompactionThinking = resolveCachedReasoningFallback(
+    resolved.model,
+    requestedCompactionThinking,
+  );
 
   const callStartPerf = performance.now();
   let firstDeltaPerf: number | null = null;
@@ -122,13 +131,25 @@ export async function summarizeCompactionWithCurator(
               sessionId: `${params.canonicalUserId}:compaction`,
               disableContinuation: true,
               ...(supportsCustomFetchOption(resolved.model.api) ? { fetch: scopedFetch } : {}),
-              reasoning: compactionThinking === "off" ? undefined : compactionThinking,
+              reasoning: effectiveCompactionThinking === "off" ? undefined : effectiveCompactionThinking,
             },
           ),
         {
           policy: resolveLlmRetryConfig(deps.hatoConfig),
           model: resolved.model,
           slot: "COMPACTION",
+          onReasoningFallback: (fallbackLevel) => {
+            if (fallbackLevel === effectiveCompactionThinking) {
+              return false;
+            }
+            effectiveCompactionThinking = fallbackLevel;
+            rememberReasoningFallback(
+              resolved.model,
+              requestedCompactionThinking,
+              fallbackLevel,
+            );
+            return true;
+          },
         },
       );
       for await (const ev of stream) {

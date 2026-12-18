@@ -216,6 +216,8 @@ export function createDefaultHatoConfig(): HatoConfig {
       workspace_ttl_days: d.worker.workspaceTtlDays,
       external_cli: {
         allowed_repos: [],
+        timeout_ms: d.worker.externalCli.timeoutMs,
+        idle_timeout_ms: d.worker.externalCli.idleTimeoutMs,
       },
     },
   };

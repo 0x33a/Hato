@@ -423,6 +423,7 @@ export class MessageRepo {
   resetWorkingContext(
     canonicalUserId: string,
     resetAtMs = Date.now(),
+    options?: { summaryOverride?: string },
   ): { clearedHotMessages: number; hadSummary: boolean; archivedSessionId: string | null } {
     const state = this.getWorkingMemory(canonicalUserId);
     const hot = this.getHotMessages(
@@ -466,13 +467,14 @@ export class MessageRepo {
       .orderBy(asc(turnTraces.createdAt))
       .all();
 
+    const effectiveSummary = options?.summaryOverride?.trim() || state.summaryText.trim();
     let archivedSessionId: string | null = null;
-    if (sessionMsgs.length > 0 || sessionTraces.length > 0 || state.summaryText.trim().length > 0) {
+    if (sessionMsgs.length > 0 || sessionTraces.length > 0 || effectiveSummary.length > 0) {
       const firstUserMsg = sessionMsgs.find((m) => m.role === "user" && m.content.trim());
       const rawTitle =
         firstUserMsg?.content ??
         sessionTraces.find((t) => t.userPreview)?.userPreview ??
-        state.summaryText ??
+        effectiveSummary ??
         "历史会话";
       const normalizedTitle = rawTitle.replace(/\s+/g, " ").trim().slice(0, 36) || "历史会话";
       const minMsgTs = sessionMsgs[0]?.createdAt ?? Infinity;
@@ -488,7 +490,7 @@ export class MessageRepo {
           id: archivedSessionId,
           canonicalUserId,
           title: normalizedTitle,
-          summaryText: state.summaryText.trim(),
+          summaryText: effectiveSummary,
           startedAt,
           endedAt: cutoffTs,
           messageCount: sessionMsgs.length,
@@ -516,7 +518,7 @@ export class MessageRepo {
 
     return {
       clearedHotMessages: hot.length,
-      hadSummary: state.summaryText.trim().length > 0,
+      hadSummary: effectiveSummary.length > 0,
       archivedSessionId,
     };
   }
@@ -641,13 +643,16 @@ export class MessageRepo {
         ),
       )
       .orderBy(
-        ...(sessionId
+        ...(sessionId && needle
           ? [asc(rawMessages.createdAt), asc(rawMessages.id)]
           : [desc(rawMessages.createdAt), desc(rawMessages.id)]),
       );
     const matches = limitedArchiveMatches(this.db, messagesQuery, needle, limit, (row) =>
       row.content.toLowerCase().includes(needle),
     );
+    if (sessionId && !needle) {
+      matches.reverse();
+    }
     return { sessions, matches };
   }
 

@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { dirname, extname } from "node:path";
 import type { HatoConfig } from "../config/app.js";
 import type { HatoRepository } from "../db/repo.js";
-import { formatLocalDateTime } from "../time/clock.js";
+import { formatLocalDateTime, parseLocalDateTimeToEpochMs } from "../time/clock.js";
 import { logWarn, summarizeError } from "../utils/logger.js";
 
 const WEEKDAY_INDEX: Record<string, number> = {
@@ -72,10 +72,66 @@ function isValidCronField(field: string, min: number, max: number): boolean {
   return tokens.length > 0 && tokens.every((t) => isValidCronToken(t, min, max));
 }
 
+interface OneShotParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  localStamp: string;
+}
+
+function isOneShotExpression(expr: string): boolean {
+  return expr.trim().toLowerCase().startsWith("once:");
+}
+
+function parseOneShotExpression(expr: string): OneShotParts | null {
+  const trimmed = expr.trim();
+  const match = /^once:(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/i.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59
+  ) {
+    return null;
+  }
+  const checkDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    checkDate.getUTCFullYear() !== year ||
+    checkDate.getUTCMonth() + 1 !== month ||
+    checkDate.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return {
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    localStamp: `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]}`,
+  };
+}
+
 /**
- * Validates a standard 5-field cron expression (`min hour dom month dow`).
+ * Validates a standard 5-field cron expression (`min hour dom month dow`)
+ * or a one-shot timestamp (`once:YYYY-MM-DD HH:MM`).
  */
 export function isValidCronExpression(expr: string): boolean {
+  if (isOneShotExpression(expr)) {
+    return parseOneShotExpression(expr) !== null;
+  }
   const fields = expr.trim().split(/\s+/);
   if (fields.length !== 5) return false;
   const [minF, hourF, domF, monF, dowF] = fields as [string, string, string, string, string];
@@ -90,13 +146,24 @@ export function isValidCronExpression(expr: string): boolean {
 
 /**
  * Evaluates a standard 5-field cron expression (`min hour dom month dow`)
- * in the target IANA timezone.
+ * or a one-shot expression (`once:YYYY-MM-DD HH:MM`) in the target IANA timezone.
  *
  * Per standard Vixie/Cronie semantics (`DOM_STAR` / `DOW_STAR`):
  * - When neither DOM nor DOW starts with `*`, the day matches if EITHER matches (OR).
  * - When either DOM or DOW starts with `*` (including stepped wildcards like `*\/1`, `*\/2`), BOTH must match (AND).
  */
 export function matchesCronExpression(expr: string, epochMs: number, timeZone: string): boolean {
+  const oneShot = parseOneShotExpression(expr);
+  if (oneShot) {
+    const local = formatLocalDateTime(epochMs, timeZone);
+    return (
+      local.year === oneShot.year &&
+      local.month === oneShot.month &&
+      local.day === oneShot.day &&
+      local.hour === oneShot.hour &&
+      local.minute === oneShot.minute
+    );
+  }
   const fields = expr.trim().split(/\s+/);
   if (fields.length !== 5) return false;
   const [minF, hourF, domF, monF, dowF] = fields as [string, string, string, string, string];
@@ -123,6 +190,15 @@ function matchesCronDay(dom: string, dow: string, day: number, weekday: number):
 
 /** Find the next actual minute, including both occurrences of a repeated local time. */
 export function nextCronTime(expr: string, nowMs: number, timeZone: string): number | null {
+  if (isOneShotExpression(expr)) {
+    const oneShot = parseOneShotExpression(expr);
+    if (!oneShot) return null;
+    const parsed = parseLocalDateTimeToEpochMs(oneShot.localStamp, timeZone);
+    if (parsed === null) return null;
+    const minuteInstant = Math.floor(parsed / 60_000) * 60_000;
+    const nextMinute = Math.floor(nowMs / 60_000) * 60_000 + 60_000;
+    return minuteInstant >= nextMinute ? minuteInstant : null;
+  }
   if (!isValidCronExpression(expr)) return null;
   const [min, hour, dom, mon, dow] = expr.trim().split(/\s+/) as [string, string, string, string, string];
   const today = formatLocalDateTime(nowMs, timeZone);
@@ -178,6 +254,8 @@ export interface ScriptSchedulerDeps {
   getHatoConfig: () => HatoConfig;
   repo: HatoRepository;
   getProtectedSecretNames?: () => ReadonlySet<string>;
+  getProxyEnv?: () => Record<string, string>;
+  scriptTimeoutMs?: number;
   runScript?: (scriptPath: string, requiredSecrets: readonly string[], signal: AbortSignal) => Promise<ScriptExecutionResult>;
   onScriptOutput?: (params: {
     signal: AbortSignal;
@@ -232,16 +310,35 @@ const DANGEROUS_SECRET_KEYS = new Set([
   "HATO_HOME",
 ]);
 
+const SAFE_PROXY_ENV_KEYS = new Set([
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "no_proxy",
+]);
+
 export function buildSanitizedScriptEnv(
   requiredSecrets: readonly string[] = [],
   baseEnv: Readonly<Record<string, string | undefined>> = process.env,
   blockedSecrets?: ReadonlySet<string>,
+  proxyEnv?: Readonly<Record<string, string>>,
 ): Record<string, string> {
   const out: Record<string, string> = {};
   for (const key of SAFE_SCRIPT_ENV_KEYS) {
     const val = baseEnv[key];
     if (typeof val === "string" && val.length > 0) {
       out[key] = val;
+    }
+  }
+  if (proxyEnv) {
+    for (const [key, val] of Object.entries(proxyEnv)) {
+      if (SAFE_PROXY_ENV_KEYS.has(key) && typeof val === "string" && val.trim().length > 0) {
+        out[key] = val.trim();
+      }
     }
   }
   for (const rawKey of requiredSecrets) {
@@ -359,12 +456,26 @@ export class ScriptScheduler {
           if (!current?.enabled || current.cronExpr !== script.cronExpr) break;
           this.lastMinuteByScript.set(script.id, dueMinute);
           const requiredSecrets = parseRequiredSecrets(current.requiredSecretsJson);
+          const proxyEnv = this.deps.getProxyEnv?.();
           try {
             const result = this.deps.runScript
               ? await this.deps.runScript(current.scriptPath, requiredSecrets, this.abort.signal)
-              : await defaultExecuteScript(current.scriptPath, requiredSecrets, blockedSecrets, this.abort.signal);
+              : await defaultExecuteScript(
+                  current.scriptPath,
+                  requiredSecrets,
+                  blockedSecrets,
+                  this.abort.signal,
+                  {
+                    timeoutMs: this.deps.scriptTimeoutMs,
+                    proxyEnv,
+                  },
+                );
             if (this.closed) return;
             this.deps.repo.recordScriptRun({ scriptId: script.id, ranAt: dueMinute * 60_000, ...result });
+            const isOneShot = isOneShotExpression(current.cronExpr);
+            if (isOneShot) {
+              this.deps.repo.updateScriptSchedule(script.id, { enabled: false });
+            }
             if (!this.abort.signal.aborted && this.deps.onScriptOutput &&
                 (result.exitCode !== 0 || result.stdoutTail.trim())) {
               await this.deps.onScriptOutput({
@@ -372,6 +483,7 @@ export class ScriptScheduler {
                 notifyChannel: current.notifyChannel, ...result,
               });
             }
+            if (isOneShot) break;
           } catch (err) {
             logWarn("SCRIPT", `script "${script.name}" (${script.id}) failed: ${summarizeError(err)}`);
           }
@@ -394,11 +506,14 @@ async function finishedWithin(active: Promise<void>, ms: number): Promise<boolea
   }
 }
 
+const DEFAULT_SCRIPT_TIMEOUT_MS = 300_000;
+
 async function defaultExecuteScript(
   scriptPath: string,
   requiredSecrets: readonly string[],
   blockedSecrets: ReadonlySet<string>,
   signal: AbortSignal,
+  opts?: { timeoutMs?: number; proxyEnv?: Record<string, string> },
 ): Promise<ScriptExecutionResult> {
   if (!existsSync(scriptPath)) {
     return {
@@ -407,6 +522,7 @@ async function defaultExecuteScript(
       stderrTail: `Script not found: ${scriptPath}`,
     };
   }
+  const timeoutMs = Math.max(100, opts?.timeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS);
   const ext = extname(scriptPath).toLowerCase();
   let cmd = scriptPath;
   let args: string[] = [];
@@ -424,7 +540,7 @@ async function defaultExecuteScript(
     const grouped = process.platform !== "win32";
     const child = spawn(cmd, args, {
       cwd: dirname(scriptPath),
-      env: buildSanitizedScriptEnv(requiredSecrets, process.env, blockedSecrets),
+      env: buildSanitizedScriptEnv(requiredSecrets, process.env, blockedSecrets, opts?.proxyEnv),
       detached: grouped,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -452,7 +568,10 @@ async function defaultExecuteScript(
       if (outputBytes > 1024 * 1024) stop("Script output exceeded 1 MiB");
     };
     const onAbort = () => stop("Script cancelled during shutdown");
-    const timer = setTimeout(() => stop("Script exceeded its 60-second timeout"), 60_000);
+    const timer = setTimeout(
+      () => stop(`Script exceeded its ${Math.round(timeoutMs / 1000)}-second timeout`),
+      timeoutMs,
+    );
     signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) onAbort();
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => receive(chunk, false));

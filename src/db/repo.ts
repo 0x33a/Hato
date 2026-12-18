@@ -201,8 +201,9 @@ export class HatoRepository {
   resetWorkingContext(
     canonicalUserId: string,
     resetAtMs = Date.now(),
+    options?: { summaryOverride?: string },
   ): { clearedHotMessages: number; hadSummary: boolean; archivedSessionId: string | null } {
-    return this.messages.resetWorkingContext(canonicalUserId, resetAtMs);
+    return this.messages.resetWorkingContext(canonicalUserId, resetAtMs, options);
   }
 
   listChatSessions(canonicalUserId: string, limit = 40): ChatSessionRecord[] {

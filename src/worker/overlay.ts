@@ -35,6 +35,7 @@ export interface PrepareExternalCliOverlayParams {
   hatoConfig: HatoConfig;
   mcpConfig: McpConfig;
   allowedMcpServers: readonly string[];
+  enforcePermissionCallbacks?: boolean;
   selectedSkills: readonly SkillEntry[];
   contextMcp?: ContextMcpSpec;
   workerProxyEnv?: Readonly<Record<string, string>>;
@@ -236,7 +237,9 @@ export function prepareExternalCliOverlay(
     (params.hatoConfig.worker.execution_mode === "vm_unrestricted" ? "vm_unrestricted" : "isolated");
 
   const extCfg = resolveWorkerExternalCliConfig(params.hatoConfig);
-  const launch = resolveAcpLaunchSpec(params.backend, params.hatoConfig, executionMode);
+  const launch = resolveAcpLaunchSpec(params.backend, params.hatoConfig, executionMode, {
+    enforcePermissionCallbacks: params.enforcePermissionCallbacks,
+  });
   const launchArgs = [...launch.args];
   if (
     params.isHostRepo &&

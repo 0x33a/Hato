@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { queryAgyUsage } from "./agy/usage.js";
 import { createOutboundRouter } from "./bootstrap/outbound-router.js";
 import { createRuntimeReloader } from "./bootstrap/reloader.js";
@@ -52,7 +52,7 @@ import {
   ProactiveCareScheduler,
 } from "./dispatch/proactive-care.js";
 import { ScriptScheduler } from "./dispatch/script-scheduler.js";
-import { cleanupExpiredWorkspaces } from "./dispatch/workspace-gc.js";
+import { cleanupExpiredRuntimeStorage, cleanupExpiredWorkspaces } from "./dispatch/workspace-gc.js";
 import { NeutralRouter } from "./dispatch/router.js";
 import { MessageDebouncer } from "./gateway/debouncer.js";
 import { TurnOrchestrator } from "./gateway/turn-orchestrator.js";
@@ -428,16 +428,52 @@ async function main(): Promise<void> {
 
   let turnOrchestrator: TurnOrchestrator;
 
+  const buildFallbackArchiveSummary = (
+    msgs: ReadonlyArray<{ role: string; content: string }>,
+  ): string => {
+    const snippets = msgs
+      .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim().length > 0)
+      .slice(-4)
+      .map((m) => {
+        const speaker = m.role === "user" ? "用户" : "助手";
+        const body = m.content.replace(/\s+/g, " ").trim().slice(0, 100);
+        return `${speaker}: ${body}`;
+      });
+    return snippets.join(" | ").slice(0, 400);
+  };
+
   const archiveAndResetHotZone = async (
     uid: string,
-    options?: { discardPendingInbound?: boolean },
+    options?: { discardPendingInbound?: boolean; generateSummary?: boolean },
   ) => {
     if (options?.discardPendingInbound !== false) {
       turnOrchestrator.discardPendingUser(uid);
     }
     const res = await actorLock.run(uid, async () => {
       compactionManager.resetUser(uid);
-      const resetRes = repo.resetWorkingContext(uid);
+      let summaryOverride: string | undefined;
+      if (options?.generateSummary) {
+        const wm = repo.getWorkingMemory(uid);
+        const hot = repo.getHotMessages(uid, wm.compactedUntilTs, wm.compactedUntilMsgId);
+        if (!wm.summaryText.trim() && hot.length > 0) {
+          try {
+            const generated = await personaRuntime.summarizeCompactionBlock({
+              canonicalUserId: uid,
+              previousSummary: "",
+              messagesToSummarize: hot,
+            });
+            summaryOverride = generated.trim() || buildFallbackArchiveSummary(hot);
+          } catch (err) {
+            logWarn("COMPACTION", `archive summary fallback for ${uid}: ${summarizeError(err)}`);
+            summaryOverride = buildFallbackArchiveSummary(hot);
+          }
+        }
+      }
+      const resetRes = repo.resetWorkingContext(
+        uid,
+        undefined,
+        summaryOverride ? { summaryOverride } : undefined,
+      );
       personaRuntime.resetSession();
       return resetRes;
     });
@@ -477,10 +513,14 @@ async function main(): Promise<void> {
         if (turnOrchestrator.hasPendingInput(canonicalUserId)) {
           return false;
         }
-        const res = await archiveAndResetHotZone(canonicalUserId, { discardPendingInbound: false });
+        const res = await archiveAndResetHotZone(canonicalUserId, {
+          discardPendingInbound: false,
+          generateSummary: true,
+        });
         return res.clearedHotMessages > 0 || res.hadSummary;
       },
       listActiveUserIds: () => repo.listWorkingMemoryUserIds(),
+      hasActiveTickets: (canonicalUserId) => repo.listActiveTickets(canonicalUserId, 1).length > 0,
     },
   );
 
@@ -517,6 +557,7 @@ async function main(): Promise<void> {
     setHatoConfig: (next) => {
       hatoConfig = next;
     },
+    getMcpConfig: () => mcpConfig,
     setMcpConfig: (next) => {
       mcpConfig = next;
     },
@@ -1057,6 +1098,18 @@ async function main(): Promise<void> {
     },
     tryHandleConfirmText: (canonicalUserId, text) =>
       confirmationService.tryHandleConfirmText(canonicalUserId, text),
+    onExternalEvent: async (evt) => {
+      await bus.emit({
+        type: "external_event",
+        canonicalUserId: hatoConfig.owner.canonical_user_id,
+        source: evt.source,
+        title: evt.title,
+        status: evt.status,
+        summary: evt.summary,
+        ...(evt.channel ? { preferredChannel: evt.channel } : {}),
+        occurredAtMs: Date.now(),
+      });
+    },
   });
   await webConsoleServer.start();
 
@@ -1092,10 +1145,7 @@ async function main(): Promise<void> {
   }, 15_000);
   updateStartupTimer.unref?.();
 
-  const updatePeriodicTimer = setInterval(() => {
-    void runUpdateNotificationCheck().catch((err) => {
-      logWarn("UPDATE", `periodic update check failed: ${summarizeError(err)}`);
-    });
+  const runStorageGc = (phase: "startup" | "periodic") => {
     try {
       const gc = cleanupExpiredWorkspaces({
         repo,
@@ -1105,19 +1155,34 @@ async function main(): Promise<void> {
         logInfo("HATO", `cleaned up ${gc.removedCount} expired workspace(s)`);
       }
     } catch (err) {
-      logWarn("HATO", `workspace cleanup failed: ${summarizeError(err)}`);
+      logWarn("HATO", `${phase} workspace cleanup failed: ${summarizeError(err)}`);
     }
+
+    try {
+      const runtimeGc = cleanupExpiredRuntimeStorage({
+        dataDir: dirname(resolve(hatoConfig.paths.sqlite)),
+        ttlDays: hatoConfig.worker.workspace_ttl_days ?? 14,
+      });
+      if (runtimeGc.removedFiles > 0) {
+        logInfo(
+          "HATO",
+          `cleaned up ${runtimeGc.removedFiles} expired runtime file(s) (${runtimeGc.freedBytes} bytes)`,
+        );
+      }
+    } catch (err) {
+      logWarn("HATO", `${phase} runtime storage cleanup failed: ${summarizeError(err)}`);
+    }
+  };
+
+  const updatePeriodicTimer = setInterval(() => {
+    void runUpdateNotificationCheck().catch((err) => {
+      logWarn("UPDATE", `periodic update check failed: ${summarizeError(err)}`);
+    });
+    runStorageGc("periodic");
   }, 6 * 3600 * 1000);
   updatePeriodicTimer.unref?.();
 
-  try {
-    cleanupExpiredWorkspaces({
-      repo,
-      workspacesDir: hatoConfig.paths.workspaces_dir,
-    });
-  } catch (err) {
-    logWarn("HATO", `startup workspace cleanup failed: ${summarizeError(err)}`);
-  }
+  runStorageGc("startup");
 
   const proactiveCareScheduler = new ProactiveCareScheduler({
     getHatoConfig: () => hatoConfig,
@@ -1171,6 +1236,28 @@ async function main(): Promise<void> {
     getHatoConfig: () => hatoConfig,
     repo,
     getProtectedSecretNames: () => new Set(modelRegistry.listProviders().map((p) => p.apiKeyEnv)),
+    getProxyEnv: () => {
+      const proxyEnv: Record<string, string> = {
+        ...proxyRouter.getWorkerProxyEnv("worker"),
+      };
+      const extEnv = hatoConfig.worker.external_cli.env ?? {};
+      for (const k of [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+      ]) {
+        const val = extEnv[k];
+        if (typeof val === "string" && val.trim()) {
+          proxyEnv[k] = val.trim();
+        }
+      }
+      return proxyEnv;
+    },
     onScriptOutput: async ({ name, notifyChannel, exitCode, stdoutTail, stderrTail, signal }) => {
       const preferred: ChannelName | "last_active" | undefined =
         notifyChannel === "tg" || notifyChannel === "qq" || notifyChannel === "last_active"

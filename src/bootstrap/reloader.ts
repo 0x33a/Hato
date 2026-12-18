@@ -10,7 +10,7 @@ import {
 } from "../config/app.js";
 import { collectReloadDiff, fingerprintSecret, type ReloadSnapshot } from "../config/diff.js";
 import { resolveEffectiveSlotViews } from "../config/effective-slots.js";
-import { loadMcpConfig, type McpConfig } from "../config/mcp.js";
+import { loadMcpConfig, resolveMcpServerEntries, type McpConfig, type ResolvedMcpServerConfig } from "../config/mcp.js";
 import type { ModelRegistry } from "../config/models.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
 import { reloadSecretEnv } from "../config/secrets.js";
@@ -24,6 +24,7 @@ import type { MemoryStoreFactory } from "../memory/factory.js";
 import type { IPersonaRuntime } from "../persona/runtime-interface.js";
 import type { MarkdownImageRenderer } from "../render/markdown-image.js";
 import { logWarn, setLogTimezone, summarizeError } from "../utils/logger.js";
+import { clearReasoningFallbackCache } from "../utils/llm-retry.js";
 import type { WebConsoleServer } from "../web-console/server.js";
 import {
   clearExternalCliCapabilityCache,
@@ -36,6 +37,7 @@ export interface RuntimeReloaderDeps {
   mcpConfigPath: string;
   getHatoConfig: () => HatoConfig;
   setHatoConfig: (config: HatoConfig) => void;
+  getMcpConfig?: () => McpConfig;
   setMcpConfig: (config: McpConfig) => void;
   modelRegistry: ModelRegistry;
   proxyRouter: ScopedProxyRouter;
@@ -55,6 +57,37 @@ export interface RuntimeReloaderDeps {
   ensureQqStarted: () => Promise<void>;
 }
 
+function buildMcpServerSignature(entry: ResolvedMcpServerConfig): string {
+  const endpoint =
+    entry.transport === "http"
+      ? (entry.url ?? "")
+      : [entry.command ?? "", ...entry.args].filter(Boolean).join(" ");
+  const headerSigs = Object.keys(entry.headers)
+    .sort()
+    .map((k) => `${k}:${fingerprintSecret(entry.headers[k])}`);
+  const envSigs = Object.keys(entry.env)
+    .sort()
+    .map((k) => `${k}:${fingerprintSecret(entry.env[k])}`);
+  const envRefSigs = Object.keys(entry.envRefs)
+    .sort()
+    .map((k) => `${k}->${entry.envRefs[k]}`);
+  const parts = [
+    `zone=${entry.zone}`,
+    `enabled=${entry.enabled}`,
+    `transport=${entry.transport}`,
+    endpoint ? `target=${endpoint}` : "",
+    entry.proxyScope ? `proxy=${entry.proxyScope}` : "",
+    entry.confirmTools.length > 0 ? `confirm=[${entry.confirmTools.join(",")}]` : "",
+    entry.allowedTools.length > 0 ? `allow=[${entry.allowedTools.join(",")}]` : "",
+    entry.disabledTools.length > 0 ? `deny=[${entry.disabledTools.join(",")}]` : "",
+    entry.bearerTokenEnv ? `bearer=${entry.bearerTokenEnv}` : "",
+    headerSigs.length > 0 ? `headers=[${headerSigs.join(",")}]` : "",
+    envSigs.length > 0 ? `env=[${envSigs.join(",")}]` : "",
+    envRefSigs.length > 0 ? `envRefs=[${envRefSigs.join(",")}]` : "",
+  ].filter(Boolean);
+  return parts.join("; ");
+}
+
 /**
  * Captures comparable config, slot, prompt, and secret-fingerprint state for reload diffs.
  */
@@ -62,8 +95,10 @@ export function captureReloadSnapshot(
   config: HatoConfig,
   modelRegistry: ModelRegistry,
   personaRuntime: IPersonaRuntime,
+  mcpConfig?: McpConfig,
 ): ReloadSnapshot {
   const hindsightApiKeyEnv = resolveHindsightConfig(config).apiKeyEnv;
+  const mcpEntries = mcpConfig ? resolveMcpServerEntries(mcpConfig) : [];
   const envNames = new Set<string>([
     config.gateway.telegram.bot_token_env,
     config.gateway.qq.client_secret_env,
@@ -71,6 +106,7 @@ export function captureReloadSnapshot(
     resolveMemoryEchoConfig(config).apiKeyEnv,
     ...(hindsightApiKeyEnv ? [hindsightApiKeyEnv] : []),
     ...modelRegistry.listProviders().map((p) => p.apiKeyEnv),
+    ...mcpEntries.map((entry) => entry.bearerTokenEnv ?? "").filter(Boolean),
   ]);
   const secretFingerprints: Record<string, string> = {};
   for (const name of envNames) {
@@ -78,6 +114,9 @@ export function captureReloadSnapshot(
       secretFingerprints[name] = fingerprintSecret(process.env[name]);
     }
   }
+  const mcpServers = mcpConfig
+    ? Object.fromEntries(mcpEntries.map((entry) => [entry.name, buildMcpServerSignature(entry)]))
+    : undefined;
   return {
     hatoConfig: config,
     slots: resolveEffectiveSlotViews(config, modelRegistry).map((s) => ({
@@ -92,6 +131,7 @@ export function captureReloadSnapshot(
     availableTargets: modelRegistry.listTargets(),
     promptText: personaRuntime.getBasePersonaPrompt(),
     secretFingerprints,
+    ...(mcpServers !== undefined ? { mcpServers } : {}),
   };
 }
 
@@ -105,6 +145,7 @@ export function createRuntimeReloader(deps: RuntimeReloaderDeps) {
       deps.getHatoConfig(),
       deps.modelRegistry,
       personaRuntime,
+      deps.getMcpConfig?.(),
     );
 
     let nextConfig: HatoConfig;
@@ -113,8 +154,9 @@ export function createRuntimeReloader(deps: RuntimeReloaderDeps) {
       nextConfig = loadHatoConfig(deps.hatoConfigPath);
       assertAgyPersonaCompliance(nextConfig);
       setLogTimezone(nextConfig.owner.timezone);
-      deps.modelRegistry.reload();
-      deps.proxyRouter.reload(nextConfig.network?.proxies ?? []);
+    deps.modelRegistry.reload();
+    clearReasoningFallbackCache();
+    deps.proxyRouter.reload(nextConfig.network?.proxies ?? []);
       deps.setHatoConfig(nextConfig);
     } finally {
       // A credentials reload can succeed even when parsing the next configuration fails.
@@ -158,7 +200,12 @@ export function createRuntimeReloader(deps: RuntimeReloaderDeps) {
       deps.clearQqAdapter();
     }
 
-    const nextSnapshot = captureReloadSnapshot(nextConfig, deps.modelRegistry, personaRuntime);
+    const nextSnapshot = captureReloadSnapshot(
+      nextConfig,
+      deps.modelRegistry,
+      personaRuntime,
+      nextMcpConfig,
+    );
     const changes = collectReloadDiff(prevSnapshot, nextSnapshot);
     const prevLoopCfg = resolvePersonaLoopConfig(prevSnapshot.hatoConfig);
     const nextLoopCfg = resolvePersonaLoopConfig(nextConfig);

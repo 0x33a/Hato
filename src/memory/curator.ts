@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { Message } from "@earendil-works/pi-ai";
+import type { Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
   resolveMemoryCuratorConfig,
   toConfigGetter,
@@ -8,7 +8,11 @@ import {
   type ResolvedMemoryCuratorConfig,
 } from "../config/app.js";
 import { supportsCustomFetchOption, type ModelRegistry } from "../config/models.js";
-import { streamSimpleWithRetry } from "../utils/llm-retry.js";
+import {
+  rememberReasoningFallback,
+  resolveCachedReasoningFallback,
+  streamSimpleWithRetry,
+} from "../utils/llm-retry.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
 import type {
   HatoRepository,
@@ -1046,7 +1050,11 @@ export class MemoryCurator {
 
     const callStartPerf = performance.now();
     let firstDeltaPerf: number | null = null;
-    const thinkingLevel = this.modelRegistry.resolveSlotThinkingLevel("curator");
+    const requestedThinking = this.modelRegistry.resolveSlotThinkingLevel("curator");
+    let effectiveThinking: ModelThinkingLevel = resolveCachedReasoningFallback(
+      resolved.model,
+      requestedThinking,
+    );
     const baseCuratorSnapshot = [
       `curator_messages: ${messages.length}`,
       `timezone: ${tz}`,
@@ -1069,13 +1077,21 @@ export class MemoryCurator {
                 disableContinuation: true,
                 signal: this.disposeController.signal,
                 ...(supportsCustomFetchOption(resolved.model.api) ? { fetch: scopedFetch } : {}),
-                reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
+                reasoning: effectiveThinking === "off" ? undefined : effectiveThinking,
               },
             ),
           {
             model: resolved.model,
             slot: "CURATOR",
             signal: this.disposeController.signal,
+            onReasoningFallback: (fallbackLevel) => {
+              if (fallbackLevel === effectiveThinking) {
+                return false;
+              }
+              effectiveThinking = fallbackLevel;
+              rememberReasoningFallback(resolved.model, requestedThinking, fallbackLevel);
+              return true;
+            },
           },
         );
         for await (const ev of stream) {
@@ -1234,6 +1250,118 @@ export class MemoryCurator {
   }
 }
 
+function isJsonValueStartOrClose(ch: string | undefined): boolean {
+  if (!ch) return true;
+  return (
+    ch === '"' ||
+    ch === "{" ||
+    ch === "[" ||
+    ch === "}" ||
+    ch === "]" ||
+    ch === "-" ||
+    (ch >= "0" && ch <= "9") ||
+    ch === "t" ||
+    ch === "f" ||
+    ch === "n"
+  );
+}
+
+function nextNonWhitespaceIndex(text: string, fromIndex: number): number {
+  let idx = fromIndex;
+  while (idx < text.length && /\s/.test(text[idx]!)) {
+    idx += 1;
+  }
+  return idx;
+}
+
+/**
+ * Conservatively repairs common minor LLM JSON formatting glitches (trailing commas,
+ * unescaped inner double quotes inside string literals, or raw newlines inside strings).
+ */
+export function repairCuratorJson(rawJson: string): string {
+  let out = "";
+  let inString = false;
+  let i = 0;
+
+  while (i < rawJson.length) {
+    const ch = rawJson[i]!;
+    if (!inString) {
+      if (ch === '"') {
+        inString = true;
+        out += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === ",") {
+        const nextIdx = nextNonWhitespaceIndex(rawJson, i + 1);
+        const nextChar = rawJson[nextIdx];
+        if (nextChar === "}" || nextChar === "]") {
+          i += 1;
+          continue;
+        }
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "\\") {
+      out += ch;
+      if (i + 1 < rawJson.length) {
+        out += rawJson[i + 1]!;
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "\n") {
+      out += "\\n";
+      i += 1;
+      continue;
+    }
+    if (ch === "\r") {
+      out += "\\r";
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      const nextIdx = nextNonWhitespaceIndex(rawJson, i + 1);
+      const nextChar = rawJson[nextIdx];
+      let isClosingQuote = false;
+      if (nextChar === undefined || nextChar === "}" || nextChar === "]" || nextChar === ":") {
+        isClosingQuote = true;
+      } else if (nextChar === ",") {
+        const afterCommaIdx = nextNonWhitespaceIndex(rawJson, nextIdx + 1);
+        if (isJsonValueStartOrClose(rawJson[afterCommaIdx])) {
+          isClosingQuote = true;
+        }
+      }
+      if (isClosingQuote) {
+        inString = false;
+        out += '"';
+      } else {
+        out += '\\"';
+      }
+      i += 1;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+interface CuratorRawExtractionPayload {
+  persona?: unknown;
+  tech?: unknown;
+  open_loops?: unknown;
+}
+
 export function parseCuratorExtractionJson(rawText: string): CuratorExtractionOutput {
   const cleaned = stripCodeFence(rawText.trim());
   const jsonText = extractFirstJsonObject(cleaned);
@@ -1241,11 +1369,19 @@ export function parseCuratorExtractionJson(rawText: string): CuratorExtractionOu
     throw new Error("Curator 输出未包含合法 JSON 对象");
   }
 
-  const parsed = JSON.parse(jsonText) as {
-    persona?: unknown;
-    tech?: unknown;
-    open_loops?: unknown;
-  };
+  let parsed: CuratorRawExtractionPayload;
+  try {
+    parsed = JSON.parse(jsonText) as CuratorRawExtractionPayload;
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) {
+      throw err;
+    }
+    try {
+      parsed = JSON.parse(repairCuratorJson(jsonText)) as CuratorRawExtractionPayload;
+    } catch {
+      throw err;
+    }
+  }
 
   return {
     persona: normalizeFactList(parsed.persona),

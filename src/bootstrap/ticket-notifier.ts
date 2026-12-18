@@ -26,7 +26,7 @@ import {
 import { isSensitiveEnvFilePath } from "../utils/sensitive-path.js";
 import { resolveAuthorizedWorkspacePath } from "../utils/workspace-path.js";
 import type { WebConsoleServer } from "../web-console/server.js";
-import type { OutboundRouter } from "./outbound-router.js";
+import type { OutboundRouter, OutboundTarget } from "./outbound-router.js";
 
 export interface TicketNotifierDeps {
   bus: EventBus;
@@ -39,6 +39,38 @@ export interface TicketNotifierDeps {
   confirmationService: ConfirmationService;
   outboundRouter: OutboundRouter;
   narrationSentFilesByTarget: Map<string, Set<string>>;
+}
+
+async function deliverOutboundBubbles(params: {
+  outboundRouter: OutboundRouter;
+  outbound: OutboundTarget | null;
+  bubbles: string[];
+  delayMsRange: [number, number];
+  canonicalUserId: string;
+  repo: HatoRepository;
+  label: string;
+}): Promise<void> {
+  const outboundBubbles = params.bubbles.filter((b) => b.trim() && !isNoReplyOutput(b));
+  if (!params.outbound || outboundBubbles.length === 0) return;
+  try {
+    const delivery = await params.outboundRouter.deliverBubblesWithFallback(
+      params.outbound,
+      outboundBubbles,
+      params.delayMsRange,
+    );
+    if (delivery.sentIds.length > 0) {
+      params.repo.updateLatestAssistantPlatformMsgId(
+        params.canonicalUserId,
+        delivery.deliveredChannel,
+        delivery.sentIds,
+      );
+    }
+  } catch (err) {
+    logWarn(
+      params.outbound.channel.toUpperCase(),
+      `failed to send ${params.label}: ${summarizeError(err)}`,
+    );
+  }
 }
 
 /**
@@ -168,7 +200,7 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
           channel: deliveryChannel,
           eventSummary: summary,
           fallbackMessage: cleanFallbackMessage,
-          promptInstruction: `[系统事件：后台任务 "${briefTitle}" (${result.ticket_id}) 已结束，状态=${result.status}。请用自然日常口吻直接告诉用户结果要点（除非出错或用户要求，不要主动报工单号，也不要倾倒冗长执行日志）：${result.narration_hint}${artifactNames}${caveatText}${secretsNote}]`,
+          promptInstruction: `[系统事件：后台任务 "${briefTitle}" (${result.ticket_id}) 已结束，状态=${result.status}。下方已给出完整结果要点，除非摘要被截断或需要具体文件/错误详情，不要重复调用 inspect_tickets；请直接用自然日常口吻告诉用户结果要点（除非出错或用户要求，不要主动报工单号，也不要倾倒冗长执行日志）：${result.narration_hint}${artifactNames}${caveatText}${secretsNote}]`,
           images: artifactImages,
           ...(outbound?.adapter.sendPhoto
             ? {
@@ -182,21 +214,15 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
           narrationSentFilesByTarget.delete(narrationKey);
         }
       }
-      const outboundBubbles = bubbles.filter((b) => b.trim() && !isNoReplyOutput(b));
-      if (outbound && outboundBubbles.length > 0) {
-        const sentIds = await outbound.adapter
-          .sendBubbles(outbound.targetId, outboundBubbles, hatoConfig.gateway.bubbles.delay_ms_range)
-          .catch((err) => {
-            logWarn(
-              outbound.channel.toUpperCase(),
-              `failed to send ticket_result narration bubbles: ${summarizeError(err)}`,
-            );
-            return undefined;
-          });
-        if (Array.isArray(sentIds) && sentIds.length > 0) {
-          repo.updateLatestAssistantPlatformMsgId(canonicalUserId, outbound.channel, sentIds);
-        }
-      }
+      await deliverOutboundBubbles({
+        outboundRouter,
+        outbound,
+        bubbles,
+        delayMsRange: hatoConfig.gateway.bubbles.delay_ms_range,
+        canonicalUserId,
+        repo,
+        label: "ticket_result narration bubbles",
+      });
 
       // Wall 3: only send explicit code/diff blocks unprompted;
       // failure diagnostics and prose reports stay in DB / trace for on-demand inspection via inspect_tickets.
@@ -270,17 +296,16 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
             }
           : {}),
       });
-      const outboundBubbles = bubbles.filter((b) => b.trim() && !isNoReplyOutput(b));
-      if (outbound && outboundBubbles.length > 0) {
-        const sentIds = await outbound.adapter.sendBubbles(
-          outbound.targetId,
-          outboundBubbles,
-          hatoConfig.gateway.bubbles.delay_ms_range,
-        );
-        if (Array.isArray(sentIds) && sentIds.length > 0) {
-          repo.updateLatestAssistantPlatformMsgId(canonicalUserId, outbound.channel, sentIds);
-        }
-      } else if (!outbound) {
+      await deliverOutboundBubbles({
+        outboundRouter,
+        outbound,
+        bubbles,
+        delayMsRange: hatoConfig.gateway.bubbles.delay_ms_range,
+        canonicalUserId,
+        repo,
+        label: "ticket_needs_input narration bubbles",
+      });
+      if (!outbound) {
         webConsoleServer?.notifyChatHistoryUpdated("ticket_needs_input", ticketId);
       }
     });
@@ -331,6 +356,46 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
     if (!outbound || originChannel === "web") {
       webConsoleServer?.notifyChatHistoryUpdated("ticket_confirm_required", ticketId);
     }
+  });
+
+  bus.on("external_event", async ({ canonicalUserId, source, title, status, summary, preferredChannel }) => {
+    const outbound =
+      preferredChannel === "web" ? null : outboundRouter.resolveOutboundTarget(preferredChannel);
+    const deliveryChannel: ChannelName = outbound ? outbound.channel : "web";
+    const personaRuntime = getPersonaRuntime();
+    const hatoConfig = getConfig();
+    const webConsoleServer = getWebConsoleServer();
+    const statusLabel = status === "done" ? "已完成" : status === "failed" ? "执行失败" : "状态更新";
+    const fallbackMessage = `[${title}] (${statusLabel}): ${summary}`;
+    const eventSummary = `[外部事件 · ${source} · ${title}] (${status}): ${summary}`;
+
+    await actorLock.run(canonicalUserId, async () => {
+      const bubbles = await personaRuntime.narrateBackgroundEvent({
+        canonicalUserId,
+        channel: deliveryChannel,
+        eventSummary,
+        fallbackMessage,
+        promptInstruction: `[系统事件：外部后台任务 "${title}" (${source}) ${statusLabel}。请用自然日常口吻直接告诉用户结果要点，不要忽略也不要捏造未提供的细节：${summary}]`,
+        ...(outbound?.adapter.sendPhoto
+          ? {
+              sendPhotoToUser: (photo, caption) =>
+                outbound.adapter.sendPhoto!(outbound.targetId, photo, caption),
+            }
+          : {}),
+      });
+      await deliverOutboundBubbles({
+        outboundRouter,
+        outbound,
+        bubbles,
+        delayMsRange: hatoConfig.gateway.bubbles.delay_ms_range,
+        canonicalUserId,
+        repo,
+        label: `external_event (${source})`,
+      });
+      if (!outbound) {
+        webConsoleServer?.notifyChatHistoryUpdated("external_event", source);
+      }
+    });
   });
 
   bus.on("executed_event", async ({ canonicalUserId, channel, summary, occurredAtMs, silent }) => {

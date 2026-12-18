@@ -180,7 +180,7 @@ export class TicketRepo {
     this.db.transaction((tx) => {
       const updated = tx
         .update(tickets)
-        .set({ workspaceExpiresAt: null, updatedAt: Date.now() })
+        .set({ workspaceExpiresAt: null })
         .where(eq(tickets.id, ticketId))
         .returning({ id: tickets.id })
         .get();

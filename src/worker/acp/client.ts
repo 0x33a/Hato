@@ -41,6 +41,55 @@ export interface AcpCloseOutcome {
   pgid?: number;
 }
 
+export interface AcpPromptUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens: number;
+  cachedWriteTokens: number;
+  totalTokens: number;
+}
+
+function parseWorkerAcpUsage(res: unknown): AcpPromptUsage | undefined {
+  if (!res || typeof res !== "object") return undefined;
+  const raw = (res as { usage?: unknown }).usage;
+  if (!raw || typeof raw !== "object") return undefined;
+  const u = raw as Record<string, unknown>;
+  const num = (...keys: string[]) => {
+    for (const k of keys) {
+      const v = u[k];
+      if (typeof v === "number" && Number.isFinite(v)) return v;
+    }
+    return 0;
+  };
+  const inputTokens = num("inputTokens", "input_tokens");
+  const outputTokens = num("outputTokens", "output_tokens");
+  const cachedReadTokens = num("cachedReadTokens", "cache_read_input_tokens", "cached_read_tokens");
+  const cachedWriteTokens = num(
+    "cachedWriteTokens",
+    "cache_creation_input_tokens",
+    "cached_write_tokens",
+  );
+  const totalTokens =
+    num("totalTokens", "total_tokens") ||
+    inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens;
+  if (
+    inputTokens === 0 &&
+    outputTokens === 0 &&
+    cachedReadTokens === 0 &&
+    cachedWriteTokens === 0 &&
+    totalTokens === 0
+  ) {
+    return undefined;
+  }
+  return {
+    inputTokens,
+    outputTokens,
+    cachedReadTokens,
+    cachedWriteTokens,
+    totalTokens,
+  };
+}
+
 const CANCEL_GRACE_MS = 2000;
 const KILL_GRACE_MS = 3000;
 const POST_KILL_WAIT_MS = 500;
@@ -203,9 +252,13 @@ export class AcpSessionConnection {
   private activeSessionId: string | undefined;
   private activeTextDeltas: string[] = [];
   private activeTextChars = 0;
+  private hadTextSinceLastTool = false;
+  private resetTextOnNextDelta = false;
+  private activeToolCalls: string[] = [];
   private activePermissionDenied: string | undefined;
   private activeConfirmRequired: { key: string; reason: string } | undefined;
   private lastProgressAt = 0;
+  private lastActivityAt = 0;
   private readonly toolCallStates = new Map<string, Record<string, unknown>>();
 
   public capabilities: AgentCapabilities = {};
@@ -273,7 +326,22 @@ export class AcpSessionConnection {
 
     const app = client({ name: "hato" })
       .onNotification(CLIENT_METHODS.session_update, (ctx) => {
+        this.lastActivityAt = Date.now();
         const update = ctx.params.update as unknown as Record<string, unknown>;
+        if (update.sessionUpdate === "tool_call") {
+          const toolName =
+            (typeof update.title === "string" && update.title.trim()) ||
+            (typeof update.name === "string" && update.name.trim()) ||
+            (typeof update.kind === "string" && update.kind.trim()) ||
+            "tool";
+          this.activeToolCalls.push(toolName);
+        }
+        if (
+          (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
+          this.hadTextSinceLastTool
+        ) {
+          this.resetTextOnNextDelta = true;
+        }
         if (
           (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
           typeof update.toolCallId === "string" &&
@@ -298,14 +366,24 @@ export class AcpSessionConnection {
             this.callbacks.onProgress?.(mapped.progressNote);
           }
         }
-        if (mapped.textDelta && this.activeTextChars < MAX_BUFFER_CHARS) {
-          const remaining = MAX_BUFFER_CHARS - this.activeTextChars;
-          const piece = mapped.textDelta.slice(0, remaining);
-          this.activeTextDeltas.push(piece);
-          this.activeTextChars += piece.length;
+        if (mapped.textDelta) {
+          if (this.resetTextOnNextDelta) {
+            this.activeTextDeltas = [];
+            this.activeTextChars = 0;
+            this.resetTextOnNextDelta = false;
+            this.hadTextSinceLastTool = false;
+          }
+          if (this.activeTextChars < MAX_BUFFER_CHARS) {
+            const remaining = MAX_BUFFER_CHARS - this.activeTextChars;
+            const piece = mapped.textDelta.slice(0, remaining);
+            this.activeTextDeltas.push(piece);
+            this.activeTextChars += piece.length;
+            this.hadTextSinceLastTool = true;
+          }
         }
       })
       .onRequest(CLIENT_METHODS.session_request_permission, async (ctx) => {
+        this.lastActivityAt = Date.now();
         const tc = ctx.params.toolCall as unknown as Record<string, unknown>;
         const sessionId =
           typeof ctx.params.sessionId === "string" && ctx.params.sessionId.length > 0
@@ -503,12 +581,16 @@ export class AcpSessionConnection {
   async prompt(
     text: string,
     timeoutMs: number,
+    opts?: { idleTimeoutMs?: number },
   ): Promise<{
     finalText: string;
     stopReason?: string;
     permissionDeniedReason?: string;
     confirmRequired?: { key: string; reason: string };
     timedOut: boolean;
+    timeoutKind?: "idle" | "wall";
+    usage?: AcpPromptUsage;
+    toolCalls?: string[];
     structuredError?: string;
   }> {
     if (!this.activeSessionId) {
@@ -518,17 +600,33 @@ export class AcpSessionConnection {
     this.mapper.resetForNewTurn();
     this.activeTextDeltas = [];
     this.activeTextChars = 0;
+    this.hadTextSinceLastTool = false;
+    this.resetTextOnNextDelta = false;
+    this.activeToolCalls = [];
     this.activePermissionDenied = undefined;
     this.activeConfirmRequired = undefined;
+    this.lastActivityAt = Date.now();
 
+    const effectiveIdleMs = Math.max(1, Math.min(opts?.idleTimeoutMs ?? timeoutMs, timeoutMs));
     let timedOut = false;
+    let timeoutKind: "idle" | "wall" | undefined;
     const controller = new AbortController();
-    const timer = setTimeout(() => {
+    const triggerTimeout = (kind: "idle" | "wall") => {
+      if (timedOut) return;
       timedOut = true;
+      timeoutKind = kind;
       void this.cancel();
       controller.abort();
-    }, timeoutMs);
-    timer.unref();
+    };
+    const wallTimer = setTimeout(() => triggerTimeout("wall"), timeoutMs);
+    wallTimer.unref();
+    const idlePollMs = Math.min(5_000, Math.max(25, Math.floor(effectiveIdleMs / 4)));
+    const idleTimer = setInterval(() => {
+      if (Date.now() - this.lastActivityAt >= effectiveIdleMs) {
+        triggerTimeout("idle");
+      }
+    }, idlePollMs);
+    idleTimer.unref();
 
     try {
       const res = await this.connection.agent.request(
@@ -540,12 +638,16 @@ export class AcpSessionConnection {
         { cancellationSignal: controller.signal, stopWaitingOnCancel: true },
       );
 
+      const usage = parseWorkerAcpUsage(res);
       return {
         finalText: this.activeTextDeltas.join(""),
         stopReason: res.stopReason,
         permissionDeniedReason: this.activePermissionDenied,
         confirmRequired: this.activeConfirmRequired,
         timedOut,
+        ...(timeoutKind ? { timeoutKind } : {}),
+        ...(usage ? { usage } : {}),
+        ...(this.activeToolCalls.length > 0 ? { toolCalls: [...this.activeToolCalls] } : {}),
       };
     } catch (err) {
       const errMsg = this.spawnError || summarizeError(err);
@@ -555,10 +657,13 @@ export class AcpSessionConnection {
         permissionDeniedReason: this.activePermissionDenied,
         confirmRequired: this.activeConfirmRequired,
         timedOut,
+        ...(timeoutKind ? { timeoutKind } : {}),
+        ...(this.activeToolCalls.length > 0 ? { toolCalls: [...this.activeToolCalls] } : {}),
         structuredError: timedOut ? undefined : errMsg,
       };
     } finally {
-      clearTimeout(timer);
+      clearTimeout(wallTimer);
+      clearInterval(idleTimer);
     }
   }
 

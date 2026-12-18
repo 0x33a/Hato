@@ -37,10 +37,57 @@ export type StreamAttemptDeltaEvent = Extract<
   { type: "text_delta" | "thinking_delta" | "toolcall_delta" }
 >;
 
+export type ReasoningFallbackModelKeySource =
+  | (Pick<Model<Api>, "provider" | "id"> & { baseUrl?: string })
+  | undefined;
+
+const reasoningFallbackCache = new Map<string, ModelThinkingLevel>();
+
+function buildReasoningFallbackKey(
+  model: ReasoningFallbackModelKeySource,
+  requestedLevel: ModelThinkingLevel,
+): string | null {
+  if (!model || requestedLevel === "off") return null;
+  const baseUrl = model.baseUrl?.trim() ?? "";
+  return `${model.provider}/${model.id}@${baseUrl}:${requestedLevel}`;
+}
+
+/**
+ * Resolves a cached fallback `reasoning_effort` level if the model previously rejected `requestedLevel`.
+ */
+export function resolveCachedReasoningFallback(
+  model: ReasoningFallbackModelKeySource,
+  requestedLevel: ModelThinkingLevel,
+): ModelThinkingLevel {
+  const key = buildReasoningFallbackKey(model, requestedLevel);
+  if (!key) return requestedLevel;
+  return reasoningFallbackCache.get(key) ?? requestedLevel;
+}
+
+/**
+ * Records a successful fallback `reasoning_effort` level for subsequent calls to the same model.
+ */
+export function rememberReasoningFallback(
+  model: ReasoningFallbackModelKeySource,
+  requestedLevel: ModelThinkingLevel,
+  fallbackLevel: ModelThinkingLevel,
+): void {
+  const key = buildReasoningFallbackKey(model, requestedLevel);
+  if (!key) return;
+  reasoningFallbackCache.set(key, fallbackLevel);
+}
+
+/**
+ * Clears the process-wide cached reasoning-effort fallbacks (called on hot reload).
+ */
+export function clearReasoningFallbackCache(): void {
+  reasoningFallbackCache.clear();
+}
+
 export interface StreamRetryOptions {
   policy?: Partial<LlmRetryConfig>;
   signal?: AbortSignal;
-  model?: Pick<Model<Api>, "api" | "provider" | "id">;
+  model?: Pick<Model<Api>, "api" | "provider" | "id"> & { baseUrl?: string };
   slot?: string;
   onFirstDelta?: () => void;
   onAttemptDelta?: (info: { attempt: number; event: StreamAttemptDeltaEvent }) => void;

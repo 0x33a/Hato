@@ -15,6 +15,7 @@ export interface CompactionConfig {
   clearMode?: HotZoneClearMode;
   scheduledClearTime?: string;
   scheduledDeferMinutes?: number;
+  activeTicketDeferMs?: number;
   timezone?: string;
 }
 
@@ -36,6 +37,8 @@ export interface CompactionHooks {
   clearHotZoneAndArchive?(canonicalUserId: string): Promise<boolean>;
   /** List known user IDs that may have un-cleared working memory at scheduled clear time. */
   listActiveUserIds?(): string[];
+  /** Return true when a user currently has active background tickets so idle hot-zone clear is deferred. */
+  hasActiveTickets?(canonicalUserId: string): boolean;
 }
 
 interface IdleTimers {
@@ -184,6 +187,26 @@ export class CompactionManager {
     return Math.max(preMs, resolveDelayMs(this.config.idleCommitAfterMinutes, 60_000));
   }
 
+  private scheduleSilentIdleClearAfter(canonicalUserId: string, delayMs: number): void {
+    if (
+      this.disposed ||
+      (this.config.clearMode ?? "idle") !== "idle" ||
+      (this.activeTurnCount.get(canonicalUserId) ?? 0) > 0
+    ) {
+      return;
+    }
+    this.clearUserTimers(canonicalUserId);
+    const commitTimer = this.actorLock.runDetached(() =>
+      setTimeout(() => {
+        void this.runSilentIdleClear(canonicalUserId, { enforceIdleDeadline: true }).catch((err) => {
+          logError("COMPACTION", `silent idle clear failed for ${canonicalUserId}`, err);
+        });
+      }, Math.max(10, delayMs)),
+    );
+    commitTimer.unref();
+    this.timers.set(canonicalUserId, { commitTimer });
+  }
+
   private rescheduleSilentIdleTimerFromLastAt(
     canonicalUserId: string,
     lastAt: number,
@@ -199,16 +222,7 @@ export class CompactionManager {
     const idleMs = resolveDelayMs(this.config.idleCommitAfterMinutes, 60_000);
     const elapsed = lastAt > 0 ? Math.max(0, nowMs - lastAt) : 0;
     const delayMs = Math.max(10, idleMs - elapsed);
-    this.clearUserTimers(canonicalUserId);
-    const commitTimer = this.actorLock.runDetached(() =>
-      setTimeout(() => {
-        void this.runSilentIdleClear(canonicalUserId, { enforceIdleDeadline: true }).catch((err) => {
-          logError("COMPACTION", `silent idle clear failed for ${canonicalUserId}`, err);
-        });
-      }, delayMs),
-    );
-    commitTimer.unref();
-    this.timers.set(canonicalUserId, { commitTimer });
+    this.scheduleSilentIdleClearAfter(canonicalUserId, delayMs);
   }
 
   private rescheduleCacheTimersFromLastAt(
@@ -497,6 +511,14 @@ export class CompactionManager {
           return false;
         }
       }
+      if (this.hooks.hasActiveTickets?.(canonicalUserId)) {
+        logInfo("COMPACTION", `deferring silent idle clear for ${canonicalUserId} (active ticket running)`);
+        this.scheduleSilentIdleClearAfter(
+          canonicalUserId,
+          this.config.activeTicketDeferMs ?? 15 * 60_000,
+        );
+        return false;
+      }
       const state = this.repo.getWorkingMemory(canonicalUserId);
       const hot = this.repo.getHotMessages(
         canonicalUserId,
@@ -573,6 +595,14 @@ export class CompactionManager {
         return false;
       }
 
+      if (this.hooks.hasActiveTickets?.(canonicalUserId)) {
+        logInfo("COMPACTION", `deferring silent idle clear for ${canonicalUserId} (active ticket running)`);
+        this.scheduleSilentIdleClearAfter(
+          canonicalUserId,
+          this.config.activeTicketDeferMs ?? 15 * 60_000,
+        );
+        return false;
+      }
       const state = this.repo.getWorkingMemory(canonicalUserId);
       const hot = this.repo.getHotMessages(
         canonicalUserId,
@@ -811,6 +841,14 @@ export class CompactionManager {
     const committedSlice = await this.actorLock.run(canonicalUserId, async () => {
       if (shouldAbortLocked(Date.now())) return null;
 
+      if (this.hooks.hasActiveTickets?.(canonicalUserId)) {
+        logInfo("COMPACTION", `deferring silent idle clear for ${canonicalUserId} (active ticket running)`);
+        this.scheduleSilentIdleClearAfter(
+          canonicalUserId,
+          this.config.activeTicketDeferMs ?? 15 * 60_000,
+        );
+        return false;
+      }
       const state = this.repo.getWorkingMemory(canonicalUserId);
       const hot = this.repo.getHotMessages(
         canonicalUserId,

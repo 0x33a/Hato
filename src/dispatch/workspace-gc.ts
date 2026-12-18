@@ -1,5 +1,5 @@
-import { existsSync, rmSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { existsSync, lstatSync, readdirSync, realpathSync, rmSync, rmdirSync, unlinkSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import type { HatoRepository } from "../db/repo.js";
 import { parseWorkerMandate } from "./schema.js";
 
@@ -59,4 +59,120 @@ export function cleanupExpiredWorkspaces(params: {
   }
 
   return { removedCount, clearedCount };
+}
+
+function resolveProtectedStoragePaths(paths: readonly string[] | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const raw of paths ?? []) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const abs = resolve(trimmed);
+    out.add(abs);
+    try {
+      if (existsSync(abs)) {
+        out.add(realpathSync(abs));
+      }
+    } catch {
+      // ignore realpath failures
+    }
+  }
+  return out;
+}
+
+/**
+ * Deletes expired runtime files older than `ttlDays` under `<dataDir>/media/inbound`,
+ * `<dataDir>/worker-cli/logs`, and `<dataDir>/worker-cli/activity` without following symlinks
+ * or removing the root directories themselves.
+ */
+export function cleanupExpiredRuntimeStorage(params: {
+  dataDir: string;
+  ttlDays?: number;
+  nowMs?: number;
+  protectedPaths?: readonly string[];
+}): { removedFiles: number; removedDirs: number; freedBytes: number } {
+  const nowMs = params.nowMs ?? Date.now();
+  const ttlDays =
+    typeof params.ttlDays === "number" && Number.isFinite(params.ttlDays) && params.ttlDays >= 1
+      ? params.ttlDays
+      : 14;
+  const cutoffMs = nowMs - ttlDays * 86_400_000;
+  const dataRoot = resolve(params.dataDir);
+  const protectedSet = resolveProtectedStoragePaths(params.protectedPaths);
+  const targetRoots = [
+    resolve(dataRoot, "media", "inbound"),
+    resolve(dataRoot, "worker-cli", "logs"),
+    resolve(dataRoot, "worker-cli", "activity"),
+  ];
+
+  let removedFiles = 0;
+  let removedDirs = 0;
+  let freedBytes = 0;
+
+  const pruneDir = (dirPath: string, isRoot: boolean): boolean => {
+    let entries: string[];
+    try {
+      entries = readdirSync(dirPath);
+    } catch {
+      return false;
+    }
+
+    for (const name of entries) {
+      const fullPath = join(dirPath, name);
+      let stat;
+      try {
+        stat = lstatSync(fullPath);
+      } catch {
+        continue;
+      }
+
+      // lstatSync never follows symlinks, preventing traversal outside the target root.
+      if (stat.isSymbolicLink()) {
+        continue;
+      }
+
+      if (stat.isDirectory()) {
+        const emptied = pruneDir(fullPath, false);
+        if (emptied) {
+          try {
+            if (readdirSync(fullPath).length === 0) {
+              rmdirSync(fullPath);
+              removedDirs += 1;
+            }
+          } catch {
+            // ignore non-empty or permission races
+          }
+        }
+        continue;
+      }
+
+      if (stat.isFile() && stat.mtimeMs < cutoffMs && !protectedSet.has(resolve(fullPath))) {
+        try {
+          unlinkSync(fullPath);
+          removedFiles += 1;
+          freedBytes += stat.size;
+        } catch {
+          // ignore deletion failures
+        }
+      }
+    }
+
+    if (isRoot) return false;
+    try {
+      return readdirSync(dirPath).length === 0;
+    } catch {
+      return false;
+    }
+  };
+
+  for (const rootDir of targetRoots) {
+    if (!existsSync(rootDir)) continue;
+    try {
+      if (!lstatSync(rootDir).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    pruneDir(rootDir, true);
+  }
+
+  return { removedFiles, removedDirs, freedBytes };
 }

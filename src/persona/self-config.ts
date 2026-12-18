@@ -17,6 +17,7 @@ import {
   resolveWebBrowserConfig,
   resolveWebFetchConfig,
   resolveWorkerExecutionMode,
+  resolveWorkerExternalCliConfig,
   resolveWorkerVmWorkdir,
   validateHatoConfigObject,
   type HatoConfig,
@@ -119,6 +120,8 @@ export const TIER1_SELF_CONFIG_PATHS = new Set<string>([
   "web.browser.action_timeout_ms",
   "web.browser.idle_timeout_minutes",
   "web.browser.model_slot",
+  "worker.external_cli.timeout_ms",
+  "worker.external_cli.idle_timeout_ms",
 ]);
 
 const EXTERNAL_CLI_CONFIG_KEY_TO_BACKEND: Record<string, ExternalCliBackend> = {
@@ -770,6 +773,8 @@ export async function runSelfConfigAction(
         vm_workdir: resolveWorkerVmWorkdir(cfg),
         enabled_backends: listEnabledWorkerBackends(cfg),
         external_cli: {
+          timeout_ms: resolveWorkerExternalCliConfig(cfg).timeoutMs,
+          idle_timeout_ms: resolveWorkerExternalCliConfig(cfg).idleTimeoutMs,
           "codex-cli": {
             enabled: isWorkerBackendEnabled(cfg, "codex-cli"),
             command: cfg.worker.external_cli.codex_cli?.command ?? "codex-acp",
@@ -1086,6 +1091,7 @@ function buildSanitizedTunableSnapshot(cfg: HatoConfig): Record<string, unknown>
   const search = resolveTavilySearchConfig(cfg);
   const fetchCfg = resolveWebFetchConfig(cfg);
   const browser = resolveWebBrowserConfig(cfg);
+  const extCli = resolveWorkerExternalCliConfig(cfg);
 
   return {
     prompts: {
@@ -1140,6 +1146,12 @@ function buildSanitizedTunableSnapshot(cfg: HatoConfig): Record<string, unknown>
         action_timeout_ms: browser.actionTimeoutMs,
         idle_timeout_minutes: browser.idleTimeoutMinutes,
         model_slot: browser.modelSlot,
+      },
+    },
+    worker: {
+      external_cli: {
+        timeout_ms: extCli.timeoutMs,
+        idle_timeout_ms: extCli.idleTimeoutMs,
       },
     },
   };

@@ -49,6 +49,8 @@ import {
 import type { LiveTraceTracker } from "../stats/live-trace.js";
 import {
   formatLlmRetryNotice,
+  rememberReasoningFallback,
+  resolveCachedReasoningFallback,
   streamSimpleWithRetry,
   type LlmRetryNotice,
 } from "../utils/llm-retry.js";
@@ -233,6 +235,8 @@ export class PersonaRuntime implements IPersonaRuntime {
       streamFn: (model, context, options) => {
         const scopedFetch = this.proxyRouter.createScopedFetch(`llm-calling.${model.provider}`);
         const baseOnPayload = options?.onPayload;
+        const requestedThinking: ModelThinkingLevel = options?.reasoning ?? "off";
+        let effectiveThinking = resolveCachedReasoningFallback(model, requestedThinking);
         return streamSimpleWithRetry(
           () => {
             this.activeCallStartPerf = performance.now();
@@ -241,6 +245,9 @@ export class PersonaRuntime implements IPersonaRuntime {
               Promise.resolve(
                 this.modelRegistry.models.streamSimple(model, context, {
                   ...options,
+                  ...(requestedThinking === "off"
+                    ? {}
+                    : { reasoning: effectiveThinking === "off" ? undefined : effectiveThinking }),
                   ...(supportsCustomFetchOption(model.api) ? { fetch: scopedFetch } : {}),
                   onPayload: async (payload, targetModel) => {
                     const userModified = baseOnPayload
@@ -275,6 +282,17 @@ export class PersonaRuntime implements IPersonaRuntime {
             signal: options?.signal,
             model,
             slot: "PERSONA",
+            onReasoningFallback:
+              requestedThinking === "off"
+                ? undefined
+                : (fallbackLevel) => {
+                    if (fallbackLevel === effectiveThinking) {
+                      return false;
+                    }
+                    effectiveThinking = fallbackLevel;
+                    rememberReasoningFallback(model, requestedThinking, fallbackLevel);
+                    return true;
+                  },
             onFirstDelta: () => {
               if (this.activeCallFirstDeltaPerf === null) {
                 this.activeCallFirstDeltaPerf = performance.now();
@@ -1760,7 +1778,12 @@ export class PersonaRuntime implements IPersonaRuntime {
     const apiKey = this.modelRegistry.resolveApiKeyForProvider(resolved.providerSlug);
     const scopedFetch = this.proxyRouter.createScopedFetch(`llm-calling.${resolved.providerSlug}`);
 
-    const compactionThinking = this.modelRegistry.resolveSlotThinkingLevel("persona");
+    const requestedCompactionThinking: ModelThinkingLevel =
+      this.modelRegistry.resolveSlotThinkingLevel("persona");
+    let effectiveCompactionThinking = resolveCachedReasoningFallback(
+      resolved.model,
+      requestedCompactionThinking,
+    );
 
     const callStartPerf = performance.now();
     let firstDeltaPerf: number | null = null;
@@ -1787,7 +1810,8 @@ export class PersonaRuntime implements IPersonaRuntime {
               disableContinuation: true,
               identity: DEFAULT_AGENT_IDENTITY,
               ...(supportsCustomFetchOption(resolved.model.api) ? { fetch: scopedFetch } : {}),
-              reasoning: compactionThinking === "off" ? undefined : compactionThinking,
+              reasoning:
+                effectiveCompactionThinking === "off" ? undefined : effectiveCompactionThinking,
               onPayload: async (payload, targetModel) => {
                 if (targetModel.api !== "google-generative-ai" || !resolved.explicitCache) {
                   return undefined;
@@ -1804,6 +1828,18 @@ export class PersonaRuntime implements IPersonaRuntime {
             policy: resolveLlmRetryConfig(this.hatoConfig),
             model: resolved.model,
             slot: "COMPACTION",
+            onReasoningFallback: (fallbackLevel) => {
+              if (fallbackLevel === effectiveCompactionThinking) {
+                return false;
+              }
+              effectiveCompactionThinking = fallbackLevel;
+              rememberReasoningFallback(
+                resolved.model,
+                requestedCompactionThinking,
+                fallbackLevel,
+              );
+              return true;
+            },
           },
         );
         for await (const ev of stream) {

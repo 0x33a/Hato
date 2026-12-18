@@ -167,6 +167,13 @@ export interface WebConsoleServerDeps {
     canonicalUserId: string,
     text: string,
   ) => Promise<{ handled: boolean; reply?: string }>;
+  onExternalEvent?: (evt: {
+    source: string;
+    title: string;
+    status: "done" | "failed" | "info";
+    summary: string;
+    channel?: "tg" | "qq" | "web" | "last_active";
+  }) => Promise<void>;
 }
 
 interface WebTurnEntry {
@@ -1080,6 +1087,10 @@ export class WebConsoleServer {
           await handleBrowserInput(this.deps, req, res);
           return;
         }
+        if (pathname === "/api/internal/events" && method === "POST") {
+          await this.handleInternalEvent(req, res);
+          return;
+        }
 
         sendJson(res, 404, { ok: false, error: `Unknown API route: ${method} ${pathname}` });
         return;
@@ -1105,6 +1116,63 @@ export class WebConsoleServer {
         res.end();
       }
     }
+  }
+
+  private async handleInternalEvent(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.deps.onExternalEvent) {
+      sendJson(res, 503, { ok: false, error: "External event callback handler is unavailable" });
+      return;
+    }
+    const rawBody = (await readJsonBody(req)) as Record<string, unknown> | null;
+    if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+      sendJson(res, 400, { ok: false, error: "Request body must be a JSON object" });
+      return;
+    }
+
+    const source = typeof rawBody.source === "string" ? rawBody.source.trim() : "";
+    const title = typeof rawBody.title === "string" ? rawBody.title.trim() : "";
+    const summary = typeof rawBody.summary === "string" ? rawBody.summary.trim() : "";
+    const status =
+      rawBody.status === "done" || rawBody.status === "failed" || rawBody.status === "info"
+        ? rawBody.status
+        : null;
+    const rawChannel = rawBody.channel;
+    const channel =
+      rawChannel === undefined
+        ? undefined
+        : rawChannel === "tg" || rawChannel === "qq" || rawChannel === "web" || rawChannel === "last_active"
+          ? rawChannel
+          : null;
+
+    if (!source || source.length > 64) {
+      sendJson(res, 400, { ok: false, error: "source must be a non-empty string (<= 64 chars)" });
+      return;
+    }
+    if (!title || title.length > 120) {
+      sendJson(res, 400, { ok: false, error: "title must be a non-empty string (<= 120 chars)" });
+      return;
+    }
+    if (!status) {
+      sendJson(res, 400, { ok: false, error: "status must be one of: done, failed, info" });
+      return;
+    }
+    if (!summary || summary.length > 4000) {
+      sendJson(res, 400, { ok: false, error: "summary must be a non-empty string (<= 4000 chars)" });
+      return;
+    }
+    if (channel === null) {
+      sendJson(res, 400, { ok: false, error: "channel must be one of: tg, qq, web, last_active" });
+      return;
+    }
+
+    await this.deps.onExternalEvent({
+      source,
+      title,
+      status,
+      summary,
+      ...(channel ? { channel } : {}),
+    });
+    sendJson(res, 200, { ok: true });
   }
 
   private isAuthorized(

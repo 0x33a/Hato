@@ -39,7 +39,7 @@ import type {
 } from "./types.js";
 
 const QQ_MAX_MESSAGE_LENGTH = 2000;
-const QQ_PASSIVE_WINDOW_MS = 60 * 60 * 1000;
+const QQ_PASSIVE_WINDOW_MS = 5 * 60 * 1000;
 const QQ_MAX_PASSIVE_SEQ = 4;
 
 export const QQ_CAPABILITIES: ChannelCapabilities = {

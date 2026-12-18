@@ -85,6 +85,90 @@ const app = agent({ name: "fake-acp-agent" })
       return { stopReason: "end_turn" };
     }
 
+    if (scenario === "silent_hang") {
+      for (let i = 0; i < 100; i += 1) {
+        if (cancelled) {
+          return { stopReason: "cancelled" };
+        }
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      return { stopReason: "end_turn" };
+    }
+
+    if (scenario === "active_stream_then_done") {
+      const steps = Number(process.env.FAKE_ACP_STEPS ?? "4");
+      const intervalMs = Number(process.env.FAKE_ACP_INTERVAL_MS ?? "50");
+      for (let i = 0; i < steps; i += 1) {
+        if (cancelled) {
+          return { stopReason: "cancelled" };
+        }
+        await new Promise((r) => setTimeout(r, intervalMs));
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: `tc-step-${i}`,
+            title: `Step ${i}`,
+            kind: "execute",
+            status: "in_progress",
+            rawInput: { command: `step ${i}` },
+          },
+        });
+      }
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "ACTIVE_STREAM_DONE" },
+        },
+      });
+      return {
+        stopReason: "end_turn",
+        usage: { inputTokens: 120, outputTokens: 45, cachedReadTokens: 10, totalTokens: 175 },
+      };
+    }
+
+    if (scenario === "preamble_before_tool") {
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Waiting for intermediate tool..." },
+        },
+      });
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-pre-1",
+          title: "Check status",
+          kind: "execute",
+          status: "in_progress",
+          rawInput: { command: "echo ok" },
+        },
+      });
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-pre-1",
+          status: "completed",
+          rawOutput: { stdout: "ok" },
+        },
+      });
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "FINAL_CLEAN_ANSWER" },
+        },
+      });
+      return {
+        stopReason: "end_turn",
+        usage: { inputTokens: 320, outputTokens: 88, cachedReadTokens: 20, totalTokens: 428 },
+      };
+    }
+
     if (scenario === "mcp_echo") {
       await ctx.client.notify(CLIENT_METHODS.session_update, {
         sessionId,

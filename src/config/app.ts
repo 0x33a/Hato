@@ -270,6 +270,7 @@ export const HatoConfigSchema = Type.Object({
       host_mcp_allowlist: Type.Optional(Type.Array(Type.String())),
       permission_preset: Type.Optional(ExternalCliPermissionPresetSchema),
       timeout_ms: Type.Optional(Type.Number({ minimum: 1000 })),
+      idle_timeout_ms: Type.Optional(Type.Number({ minimum: 1000 })),
       env: Type.Optional(Type.Record(Type.String({ minLength: 1 }), Type.String())),
       codex_cli: Type.Optional(
         Type.Object({
@@ -503,7 +504,8 @@ export const HATO_CONFIG_DEFAULTS = {
       reuseHostAuthAndProvider: true,
       inheritHostMcp: false,
       permissionPreset: "auto_safe" as const,
-      timeoutMs: 600_000,
+      timeoutMs: 1_800_000,
+      idleTimeoutMs: 600_000,
     },
   },
   updates: {
@@ -876,6 +878,7 @@ export interface ResolvedWorkerExternalCliConfig {
   hostMcpAllowlist: string[];
   permissionPreset: ExternalCliPermissionPreset;
   timeoutMs: number;
+  idleTimeoutMs: number;
 }
 
 export type WorkerBackendName = HatoConfig["worker"]["default_backend"];
@@ -991,13 +994,16 @@ export function resolveWorkerExternalCliConfig(
 ): ResolvedWorkerExternalCliConfig {
   const ext = config.worker.external_cli;
   const d = HATO_CONFIG_DEFAULTS.worker.externalCli;
+  const timeoutMs = ext.timeout_ms ?? d.timeoutMs;
+  const idleTimeoutMs = Math.min(ext.idle_timeout_ms ?? d.idleTimeoutMs, timeoutMs);
   return {
     allowedRepos: [...ext.allowed_repos],
     reuseHostAuthAndProvider: ext.reuse_host_auth_and_provider ?? d.reuseHostAuthAndProvider,
     inheritHostMcp: ext.inherit_host_mcp ?? d.inheritHostMcp,
     hostMcpAllowlist: [...(ext.host_mcp_allowlist ?? [])],
     permissionPreset: ext.permission_preset ?? d.permissionPreset,
-    timeoutMs: ext.timeout_ms ?? d.timeoutMs,
+    timeoutMs,
+    idleTimeoutMs,
   };
 }
 

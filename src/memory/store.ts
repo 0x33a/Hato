@@ -116,9 +116,12 @@ export function normalizeMemoryEndpointKey(rawUrl: string | undefined | null): s
 const PHATIC_ONLY_RE =
   /^(?:嗯+|哦+|啊+|哈+|嘿+|唔+|噢+|好(?:的|呀|啊|嘛|吧)?|行(?:吧|啊)?|可以|收到|明白|知道(?:了|啦)?|了解|谢谢(?:你|啦)?|多谢|不客气|早(?:安|上好)?|晚安|拜拜|再见|ok|okay|yes|no|yep|nope|thx|thanks|lol|haha+|👍+|👌+|❤️+|😂+|😊+|😭+|🙏+|[?？!！。.~～、,，\s]+)$/i;
 
+const STATUS_CHECK_OR_FILLER_RE =
+  /^(?:(?:现在|目前|任务|那边|这个|那个|它)?(?:什么情况|啥情况|进展|进度)(?:了|呢|啊)?|(?:跑|搞|弄|写|做|下|处理|执行|运行)?(?:完成|结束|出结果|有结果|完|好|成)(?:了|啦)?(?:吗|嘛|没)?|(?:怎么|咋)样(?:了|呢|啊)?|那?(?:这个|那个|它)(?:新的)?呢|然后呢|还有(?:吗|嘛|呢)|(?:继续|接着(?:来|弄|搞)?|试一试|试试|再试试)(?:吧|啊|呀)?|看看(?:进度|进展|情况)|看下(?:进度|进展|情况)|status|progress|done|continue|any\s+updates?)$/i;
+
 /**
  * Lightweight gate for automatic pre-turn memory recall so short phatic acks
- * do not waste quota or add latency.
+ * and status-check follow-ups do not waste quota or add latency.
  */
 export function shouldAutoRecall(text: string, minQueryChars: number): boolean {
   const cleaned = text.trim();
@@ -126,6 +129,11 @@ export function shouldAutoRecall(text: string, minQueryChars: number): boolean {
   if (cleaned.startsWith("/")) return false;
   if (cleaned.length < Math.max(1, minQueryChars)) return false;
   if (PHATIC_ONLY_RE.test(cleaned)) return false;
+  const withoutEdgePunct = cleaned.replace(/^[?？!！。.~～、,，\s]+|[?？!！。.~～、,，\s]+$/g, "");
+  if (!withoutEdgePunct) return false;
+  if (withoutEdgePunct.length <= 16 && STATUS_CHECK_OR_FILLER_RE.test(withoutEdgePunct)) {
+    return false;
+  }
   return true;
 }
 

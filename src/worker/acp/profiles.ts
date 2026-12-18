@@ -3,7 +3,12 @@ import {
   type HatoConfig,
 } from "../../config/app.js";
 import type { ExternalCliBackend } from "../cli-probe.js";
-import type { AcpBackendProfile, AcpLaunchSpec, WorkerExecutionMode } from "./types.js";
+import type {
+  AcpBackendProfile,
+  AcpLaunchOptions,
+  AcpLaunchSpec,
+  WorkerExecutionMode,
+} from "./types.js";
 
 function readExtraAcpArgs(section: unknown): string[] {
   if (!section || typeof section !== "object") return [];
@@ -18,14 +23,15 @@ export const ACP_BACKEND_PROFILES: Record<ExternalCliBackend, AcpBackendProfile>
     defaultCommand: "agy",
     baseArgs: ["acp"],
     installHint: "请安装 Antigravity CLI (agy) 并确保其在 PATH 中，或在设置中指定 command。",
-    buildLaunchArgs(config, executionMode) {
+    buildLaunchArgs(config, executionMode, options) {
       const preset = resolveBackendPermissionPreset(config, "antigravity-cli");
       const agy = config.worker.external_cli.antigravity_cli;
       const args = [...this.baseArgs];
       const shouldSkipPerms =
-        executionMode === "vm_unrestricted" ||
-        agy?.skip_permissions === true ||
-        (agy?.skip_permissions === undefined && preset === "yolo");
+        !options?.enforcePermissionCallbacks &&
+        (executionMode === "vm_unrestricted" ||
+          agy?.skip_permissions === true ||
+          (agy?.skip_permissions === undefined && preset === "yolo"));
       if (shouldSkipPerms) {
         args.push("--dangerously-skip-permissions");
       }
@@ -92,16 +98,23 @@ export const ACP_BACKEND_PROFILES: Record<ExternalCliBackend, AcpBackendProfile>
     desiredEffort(config) {
       return config.worker.external_cli.claude_code?.effort?.trim() || undefined;
     },
-    desiredMode(config, executionMode) {
+    desiredMode(config, executionMode, options) {
       const cc = config.worker.external_cli.claude_code;
-      if (cc?.permission_mode?.trim()) return cc.permission_mode.trim();
+      const explicit = cc?.permission_mode?.trim();
       const preset = resolveBackendPermissionPreset(config, "claude-code");
-      if (executionMode === "vm_unrestricted" || cc?.skip_permissions || preset === "yolo") {
-        return "bypassPermissions";
+      const resolved =
+        explicit ||
+        (executionMode === "vm_unrestricted" || cc?.skip_permissions || preset === "yolo"
+          ? "bypassPermissions"
+          : preset === "read_only"
+            ? "plan"
+            : preset === "auto_safe"
+              ? "acceptEdits"
+              : undefined);
+      if (options?.enforcePermissionCallbacks && resolved === "bypassPermissions") {
+        return "acceptEdits";
       }
-      if (preset === "read_only") return "plan";
-      if (preset === "auto_safe") return "acceptEdits";
-      return undefined;
+      return resolved;
     },
   },
 
@@ -128,13 +141,21 @@ export const ACP_BACKEND_PROFILES: Record<ExternalCliBackend, AcpBackendProfile>
     desiredEffort(config) {
       return config.worker.external_cli.codex_cli?.effort?.trim() || undefined;
     },
-    desiredMode(config, executionMode) {
+    desiredMode(config, executionMode, options) {
       const cx = config.worker.external_cli.codex_cli;
-      if (cx?.approval?.trim()) return cx.approval.trim();
+      const explicit = cx?.approval?.trim();
       const preset = resolveBackendPermissionPreset(config, "codex-cli");
-      if (executionMode === "vm_unrestricted" || preset === "yolo") return "never";
-      if (preset === "read_only") return "read-only";
-      return undefined;
+      const resolved =
+        explicit ||
+        (executionMode === "vm_unrestricted" || preset === "yolo"
+          ? "never"
+          : preset === "read_only"
+            ? "read-only"
+            : undefined);
+      if (options?.enforcePermissionCallbacks && resolved === "never") {
+        return "on-request";
+      }
+      return resolved;
     },
   },
 
@@ -179,15 +200,16 @@ export function resolveAcpLaunchSpec(
   backend: ExternalCliBackend,
   config: HatoConfig,
   executionMode: WorkerExecutionMode = "isolated",
+  options?: AcpLaunchOptions,
 ): AcpLaunchSpec {
   const profile = ACP_BACKEND_PROFILES[backend];
   return {
     backend,
     command: resolveAcpCommand(backend, config),
-    args: profile.buildLaunchArgs(config, executionMode),
+    args: profile.buildLaunchArgs(config, executionMode, options),
     installHint: profile.installHint,
     desiredModel: profile.desiredModel(config),
     desiredEffort: profile.desiredEffort(config),
-    desiredMode: profile.desiredMode(config, executionMode),
+    desiredMode: profile.desiredMode(config, executionMode, options),
   };
 }

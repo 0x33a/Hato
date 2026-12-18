@@ -13,15 +13,27 @@ import type { HatoConfig } from "../../config/app.js";
 
 export type WorkerExecutionMode = "isolated" | "vm_unrestricted";
 
+export interface AcpLaunchOptions {
+  enforcePermissionCallbacks?: boolean;
+}
+
 export interface AcpBackendProfile {
   readonly backend: ExternalCliBackend;
   readonly defaultCommand: string;
   readonly baseArgs: readonly string[];
   readonly installHint: string;
-  buildLaunchArgs(config: HatoConfig, executionMode: WorkerExecutionMode): string[];
+  buildLaunchArgs(
+    config: HatoConfig,
+    executionMode: WorkerExecutionMode,
+    options?: AcpLaunchOptions,
+  ): string[];
   desiredModel(config: HatoConfig): string | undefined;
   desiredEffort(config: HatoConfig): string | undefined;
-  desiredMode(config: HatoConfig, executionMode: WorkerExecutionMode): string | undefined;
+  desiredMode(
+    config: HatoConfig,
+    executionMode: WorkerExecutionMode,
+    options?: AcpLaunchOptions,
+  ): string | undefined;
 }
 
 export interface AcpLaunchSpec {

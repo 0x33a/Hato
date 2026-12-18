@@ -39,6 +39,7 @@ export const MandateSchema = Type.Object({
   is_host_repo: Type.Boolean(),
   network: Type.Union([Type.Literal("none"), Type.Literal("egress")]),
   timeout_ms: Type.Number({ minimum: 1000 }),
+  idle_timeout_ms: Type.Optional(Type.Number({ minimum: 1000 })),
   skills: Type.Array(Type.String()),
   allowed_mcp_servers: Type.Array(Type.String()),
   confirm_before: Type.Array(Type.String()),

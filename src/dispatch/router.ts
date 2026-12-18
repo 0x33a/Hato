@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { AssistantMessage, Message, TextContent } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, ModelThinkingLevel, TextContent } from "@earendil-works/pi-ai";
 import { Value } from "@sinclair/typebox/value";
 import {
   DEFAULT_SKILLS_DIR,
@@ -11,7 +11,11 @@ import {
 } from "../config/app.js";
 import { resolveMcpServerEntries, type McpConfig } from "../config/mcp.js";
 import { supportsCustomFetchOption, type ModelRegistry } from "../config/models.js";
-import { streamSimpleWithRetry } from "../utils/llm-retry.js";
+import {
+  rememberReasoningFallback,
+  resolveCachedReasoningFallback,
+  streamSimpleWithRetry,
+} from "../utils/llm-retry.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
 import type { HatoRepository, RawMessageRecord } from "../db/repo.js";
 import type { MemoryStore } from "../memory/store.js";
@@ -85,23 +89,6 @@ export class NeutralRouter {
     const scripts = this.deps.repo.listScripts(20);
     const openLoops = this.deps.repo.listOpenLoops(params.canonicalUserId, 10);
 
-    let techFactsText = "(无)";
-    const memoryStore = this.deps.getMemoryStore?.();
-    if (memoryStore && memoryStore.isConfigured()) {
-      try {
-        const recalled = await memoryStore.recall(params.canonicalUserId, {
-          bank: "tech",
-          query: params.hint,
-          limit: 5,
-        });
-        if (recalled.items.length > 0) {
-          techFactsText = formatRouterTechFacts(recalled.items);
-        }
-      } catch {
-        techFactsText = "(tech 记忆暂不可用)";
-      }
-    }
-
     const rawEnabledBackends = listEnabledWorkerBackends(cfg);
     const filteredBackends = this.deps.filterAvailableBackends
       ? this.deps.filterAvailableBackends(rawEnabledBackends, cfg)
@@ -121,6 +108,37 @@ export class NeutralRouter {
       );
     }
     const routingMode = cfg.worker.routing_mode ?? "smart";
+
+    const scheduleOpHintRe =
+      /定时|cron|schedule|提醒.*(?:停|删|改|取消|关)|脚本.*(?:停|删|改|取消|关|启)/i;
+    if (
+      routingMode === "always_default" &&
+      workerSkills.length === 0 &&
+      workerMcpServers.length === 0 &&
+      (resolveWorkerExecutionMode(cfg) === "vm_unrestricted" ||
+        cfg.worker.external_cli.allowed_repos.length === 0) &&
+      ((scripts.length === 0 && openLoops.length === 0) || !scheduleOpHintRe.test(params.hint))
+    ) {
+      return buildFallbackTicketDecision(cfg, recentMsgs, params.hint, effectiveDefaultBackend);
+    }
+
+    let techFactsText = "(无)";
+    const memoryStore = this.deps.getMemoryStore?.();
+    if (memoryStore && memoryStore.isConfigured()) {
+      try {
+        const recalled = await memoryStore.recall(params.canonicalUserId, {
+          bank: "tech",
+          query: params.hint,
+          limit: 5,
+        });
+        if (recalled.items.length > 0) {
+          techFactsText = formatRouterTechFacts(recalled.items);
+        }
+      } catch {
+        techFactsText = "(tech 记忆暂不可用)";
+      }
+    }
+
     const requestSearchText = [
       params.hint,
       ...recentMsgs
@@ -285,7 +303,9 @@ export class NeutralRouter {
         `llm-calling.${resolved.model.provider}`,
         async () => {
           const scopedFetch = this.deps.proxyRouter.createScopedFetch(`llm-calling.${resolved.model.provider}`);
-          const thinkingLevel = this.deps.modelRegistry.resolveSlotThinkingLevel("router");
+          const requestedThinking: ModelThinkingLevel =
+            this.deps.modelRegistry.resolveSlotThinkingLevel("router");
+          let effectiveThinking = resolveCachedReasoningFallback(resolved.model, requestedThinking);
           const stream = streamSimpleWithRetry(
             () =>
               this.deps.modelRegistry.models.streamSimple(
@@ -295,7 +315,7 @@ export class NeutralRouter {
                   apiKey: this.deps.modelRegistry.resolveApiKeyForProvider(resolved.model.provider),
                   disableContinuation: true,
                   ...(supportsCustomFetchOption(resolved.model.api) ? { fetch: scopedFetch } : {}),
-                  reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
+                  reasoning: effectiveThinking === "off" ? undefined : effectiveThinking,
                   ...(signal ? { signal } : {}),
                 },
               ),
@@ -303,6 +323,14 @@ export class NeutralRouter {
               model: resolved.model,
               slot: "ROUTER",
               signal,
+              onReasoningFallback: (fallbackLevel) => {
+                if (fallbackLevel === effectiveThinking) {
+                  return false;
+                }
+                effectiveThinking = fallbackLevel;
+                rememberReasoningFallback(resolved.model, requestedThinking, fallbackLevel);
+                return true;
+              },
               onFirstDelta: () => {
                 if (firstDeltaPerf === null) {
                   firstDeltaPerf = performance.now();

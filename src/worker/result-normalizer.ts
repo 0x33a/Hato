@@ -31,6 +31,7 @@ export interface NormalizeExternalCliResultParams {
   confirmRequired?: { key: string; reason: string };
   stopReason?: string;
   timedOut?: boolean;
+  timeoutKind?: "idle" | "wall";
 }
 
 export const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
@@ -253,14 +254,26 @@ function resolveBaseWorkerResult(ctx: {
   }
 
   if (params.timedOut) {
+    const isWallTimeout = params.timeoutKind === "wall";
+    const isIdleTimeout = params.timeoutKind === "idle";
     return {
       ticket_id: params.ticketId,
       status: "failed",
-      narration_hint: "后台执行超时中止，请检查任务范围或分步执行。",
+      narration_hint: isWallTimeout
+        ? "后台执行总时长超出上限中止，请检查任务范围或分步执行。"
+        : isIdleTimeout
+          ? "后台执行长时间无进展（空闲超时被中止），请检查任务是否卡住或分步执行。"
+          : "后台执行超时中止，请检查任务范围或分步执行。",
       verbatim_blocks: buildDiagnosticBlocks(params.finalText, params.stderrText, diffStat),
       artifacts: newFiles,
       required_secrets: [],
-      caveats: ["执行超时被中止"],
+      caveats: [
+        isWallTimeout
+          ? "达到总时长上限被中止"
+          : isIdleTimeout
+            ? "长时间无进展超时被中止"
+            : "执行超时被中止",
+      ],
     };
   }
 

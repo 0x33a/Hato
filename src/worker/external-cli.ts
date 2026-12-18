@@ -6,6 +6,7 @@ import {
   DEFAULT_SKILLS_DIR,
   isWorkerBackendEnabled,
   resolveBackendPermissionPreset,
+  resolveWebConsoleConfig,
   resolveWorkerExternalCliConfig,
   type HatoConfig,
 } from "../config/app.js";
@@ -19,6 +20,7 @@ import {
   AcpSessionConnection,
   abortAllActiveAcpProbes,
   type AcpCloseOutcome,
+  type AcpPromptUsage,
 } from "./acp/client.js";
 import { evaluateAcpPermissionRequest } from "./acp/permission-policy.js";
 import type { WorkerExecutionMode } from "./acp/types.js";
@@ -693,6 +695,14 @@ export class ExternalCliRunner implements ExecutionRunner {
         deniedTools: srv.disabledTools,
         confirmTools: srv.confirmTools,
       }));
+    const enforcePermissionCallbacks =
+      mandate.confirm_before.some((rule) => rule.trim().length > 0) ||
+      workerMcpPolicies.some(
+        (policy) =>
+          policy.confirmTools.length > 0 ||
+          policy.deniedTools.length > 0 ||
+          policy.allowedTools.length > 0,
+      );
 
     const overlay = prepareExternalCliOverlay({
       backend,
@@ -703,6 +713,7 @@ export class ExternalCliRunner implements ExecutionRunner {
       hatoConfig,
       mcpConfig,
       allowedMcpServers: mandate.allowed_mcp_servers,
+      enforcePermissionCallbacks,
       selectedSkills,
       contextMcp,
       workerProxyEnv,
@@ -857,6 +868,9 @@ export class ExternalCliRunner implements ExecutionRunner {
       permissionDeniedReason?: string;
       confirmRequired?: { key: string; reason: string };
       timedOut: boolean;
+      timeoutKind?: "idle" | "wall";
+      usage?: AcpPromptUsage;
+      toolCalls?: string[];
       structuredError?: string;
     } = {
       finalText: "",
@@ -895,6 +909,7 @@ export class ExternalCliRunner implements ExecutionRunner {
               stagedSkillsDir: overlay.stagedSkillsDir,
               skillNames: selectedSkills.map((s) => s.name),
               runEpoch,
+              hatoConfig,
               extraUserNote:
                 params.mode === "resume" ? params.userReply : params.userReplyFallback,
             });
@@ -903,7 +918,9 @@ export class ExternalCliRunner implements ExecutionRunner {
       }
 
       if (!this.isTicketAborted(ticket.ticketId, signal)) {
-        promptResult = await conn.prompt(promptText, mandate.timeout_ms);
+        promptResult = await conn.prompt(promptText, mandate.timeout_ms, {
+          idleTimeoutMs: mandate.idle_timeout_ms ?? extCfg.idleTimeoutMs,
+        });
       }
     } catch (err) {
       const exitInfo = conn.getExitInfo();
@@ -944,7 +961,23 @@ export class ExternalCliRunner implements ExecutionRunner {
       confirmRequired: promptResult.confirmRequired,
       stopReason: promptResult.stopReason,
       timedOut: promptResult.timedOut,
+      timeoutKind: promptResult.timeoutKind,
     });
+
+    const collectedToolCalls = promptResult.toolCalls ?? [];
+    if (promptResult.usage || collectedToolCalls.length > 0) {
+      normalized.trace = {
+        provider: backend,
+        modelId: overlay.desiredModel || backend,
+        api: "worker-cli",
+        inputTokens: promptResult.usage?.inputTokens ?? 0,
+        outputTokens: promptResult.usage?.outputTokens ?? 0,
+        cacheReadTokens: promptResult.usage?.cachedReadTokens ?? 0,
+        cacheWriteTokens: promptResult.usage?.cachedWriteTokens ?? 0,
+        toolCalls: collectedToolCalls,
+        steps: [],
+      };
+    }
 
     if (
       !this.isTicketAborted(ticket.ticketId, signal) &&
@@ -1051,6 +1084,7 @@ export function buildWorkerStartPrompt(params: {
   stagedSkillsDir: string | null;
   skillNames: string[];
   runEpoch?: number;
+  hatoConfig?: HatoConfig;
   extraUserNote?: string;
 }): string {
   const lines = [
@@ -1071,8 +1105,17 @@ export function buildWorkerStartPrompt(params: {
   }
   if (params.mandate.execution_mode === "vm_unrestricted") {
     lines.push(
-      "- 当前处于 `vm_unrestricted`（虚拟机全权模式），工作目录为持久目录，可自由读写虚拟机文件与执行命令；但严格禁止读取、修改或泄露 Hato 的 `.env` / `.env.*` 密钥文件（如 `~/.hato/.env` 或 Hato 仓库 `.env`）。",
+      "- 当前处于 `vm_unrestricted`（虚拟机全权模式），工作目录为持久目录，可自由读写虚拟机文件与执行命令；但严格禁止读取、修改或泄露 Hato 的 `.env` / `.env.*` 密钥文件（如 `~/.hato/.env` 或 Hato 仓库 `.env`）。若配置 HTTP MCP Server 的鉴权令牌（如 `mcp.toml`），必须使用 `bearer_token_env` 引用 `.env` 变量名，禁止在 `headers` 中硬编码明文密钥。",
     );
+    const consoleCfg = params.hatoConfig ? resolveWebConsoleConfig(params.hatoConfig) : null;
+    if (consoleCfg?.enabled) {
+      const authHint = consoleCfg.authTokenEnv
+        ? `（若开启鉴权需携带请求头 \`Authorization: Bearer $${consoleCfg.authTokenEnv}\`）`
+        : "";
+      lines.push(
+        `- 如需启动超出本工单生命周期的脱离式后台脚本或 systemd timer，务必在脚本完成/异常退出前向 \`http://127.0.0.1:${consoleCfg.port}/api/internal/events\` 发送 POST JSON（字段：\`source\`, \`title\`, \`status\`=["done"|"failed"|"info"], \`summary\`）${authHint}，以便 Hato 主动通知用户。`,
+      );
+    }
   }
   if (params.mandate.confirm_before.length > 0) {
     lines.push(

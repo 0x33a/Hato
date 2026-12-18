@@ -84,7 +84,7 @@ export function buildQuickProxyRules(proxyUrl: string): ProxyRuleConfig[] {
     {
       name: "proxy-1",
       url: trimmed,
-      scope: ["gateway", "llm-calling", "web_access", "memory"],
+      scope: ["gateway", "llm-calling", "web_access", "memory", "updates.github"],
     },
   ];
 }

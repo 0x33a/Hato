@@ -15,7 +15,12 @@ import { resolveHatoHomeDir } from "../config/paths.js";
 import { supportsCustomFetchOption, type ModelRegistry } from "../config/models.js";
 import { aggregateAssistantTraceMetrics, formatLlmTelemetryLog } from "../stats/metrics.js";
 import type { LiveTraceTracker } from "../stats/live-trace.js";
-import { streamSimpleWithRetry, type StreamAttemptDeltaEvent } from "../utils/llm-retry.js";
+import {
+  rememberReasoningFallback,
+  resolveCachedReasoningFallback,
+  streamSimpleWithRetry,
+  type StreamAttemptDeltaEvent,
+} from "../utils/llm-retry.js";
 import { logWarn } from "../utils/logger.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
 import type { HatoRepository } from "../db/repo.js";
@@ -429,8 +434,12 @@ export class BuiltinPiRunner implements ExecutionRunner {
         ? WORKER_SYSTEM_PROMPT + VM_UNRESTRICTED_PROMPT_SUFFIX
         : WORKER_SYSTEM_PROMPT;
 
-    let effectiveThinking: ModelThinkingLevel =
+    const requestedThinking: ModelThinkingLevel =
       this.deps.modelRegistry.resolveSlotThinkingLevel("worker");
+    let effectiveThinking: ModelThinkingLevel = resolveCachedReasoningFallback(
+      resolved.model,
+      requestedThinking,
+    );
 
     const agent = new Agent({
       initialState: {
@@ -475,6 +484,7 @@ export class BuiltinPiRunner implements ExecutionRunner {
                 return false;
               }
               effectiveThinking = fallbackLevel;
+              rememberReasoningFallback(model, requestedThinking, fallbackLevel);
               return true;
             },
             onFirstDelta: () => {
@@ -1449,7 +1459,7 @@ export class BuiltinPiRunner implements ExecutionRunner {
     };
 
     const checkConfirmBeforeRule = (actionDesc: string): string | null => {
-      if (isVmUnrestricted || mandate.confirm_before.length === 0) return null;
+      if (mandate.confirm_before.length === 0) return null;
       const lowerDesc = actionDesc.toLowerCase();
       for (const rule of mandate.confirm_before) {
         const trimmed = rule.trim().toLowerCase();
@@ -1860,8 +1870,8 @@ export class BuiltinPiRunner implements ExecutionRunner {
       },
       {
         name: "register_script",
-        label: "注册常驻定时脚本",
-        description: `Register a verified script into Hato's cron script_registry so it runs periodically. IMPORTANT: cron_expr is evaluated in owner timezone "${hatoConfig.owner.timezone}" (do NOT convert local owner hours to UTC).`,
+        label: "注册常驻/一次性定时脚本",
+        description: `Register a verified script into Hato's script_registry so it runs periodically or once. Supports 5-field cron (e.g. "0 9 * * *") or one-shot "once:YYYY-MM-DD HH:MM" evaluated in owner timezone "${hatoConfig.owner.timezone}" (do NOT convert local owner hours to UTC).`,
         parameters: RegisterScriptParams,
         execute: async (_id, input) => {
           if (nextCronTime(input.cron_expr, Date.now(), hatoConfig.owner.timezone) === null) {
@@ -1894,8 +1904,8 @@ export class BuiltinPiRunner implements ExecutionRunner {
       },
       {
         name: "manage_scripts",
-        label: "管理常驻定时脚本",
-        description: `List, pause, resume, reschedule, or delete existing scripts in Hato's script_registry. cron_expr is evaluated in owner timezone "${hatoConfig.owner.timezone}".`,
+        label: "管理常驻/一次性定时脚本",
+        description: `List, pause, resume, reschedule, or delete existing scripts in Hato's script_registry. cron_expr supports 5-field cron or "once:YYYY-MM-DD HH:MM" evaluated in owner timezone "${hatoConfig.owner.timezone}".`,
         parameters: ManageScriptsParams,
         execute: async (_id, input) => {
           const tz = hatoConfig.owner.timezone;

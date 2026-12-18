@@ -247,27 +247,58 @@ export interface WorkerMcpPolicy {
   confirmTools: string[];
 }
 
+function readNonEmptyStringField(rec: Record<string, unknown>, keys: readonly string[]): string {
+  for (const key of keys) {
+    const val = rec[key];
+    if (typeof val === "string" && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return "";
+}
+
+function hasPolicyTool(list: readonly string[], toolName: string): boolean {
+  const lower = toolName.trim().toLowerCase();
+  return Boolean(lower) && list.some((entry) => entry.trim().toLowerCase() === lower);
+}
+
 function matchMcpToolCall(
   request: RequestPermissionRequest,
   policies: readonly WorkerMcpPolicy[],
 ): { policy: WorkerMcpPolicy; toolName: string } | null {
+  const tc = request.toolCall as ExtendedToolCall;
+  if (tc.rawInput && typeof tc.rawInput === "object" && !Array.isArray(tc.rawInput)) {
+    const rawRec = tc.rawInput as Record<string, unknown>;
+    const rawServer = readNonEmptyStringField(rawRec, ["ServerName", "serverName", "server"]);
+    const rawTool = readNonEmptyStringField(rawRec, ["ToolName", "toolName", "tool"]);
+    if (rawServer && rawTool) {
+      const lowerServer = rawServer.toLowerCase();
+      const policy = policies.find((p) => p.name.toLowerCase() === lowerServer);
+      if (policy) {
+        return { policy, toolName: rawTool };
+      }
+    }
+  }
+
   const candidates = [request.toolCall.name, request.toolCall.title].filter(
     (s): s is string => typeof s === "string" && s.trim().length > 0,
   );
   for (const raw of candidates) {
     const trimmed = raw.trim();
+    const lowerTrimmed = trimmed.toLowerCase();
     // Match `mcp__<server>__<tool>` or `<server>:<tool>` or `<server>/<tool>`
     for (const policy of policies) {
-      const prefixUnderscore = `mcp__${policy.name}__`;
-      if (trimmed.startsWith(prefixUnderscore)) {
+      const lowerPolicyName = policy.name.toLowerCase();
+      const prefixUnderscore = `mcp__${lowerPolicyName}__`;
+      if (lowerTrimmed.startsWith(prefixUnderscore)) {
         return { policy, toolName: trimmed.slice(prefixUnderscore.length) };
       }
-      const prefixColon = `${policy.name}:`;
-      if (trimmed.startsWith(prefixColon)) {
+      const prefixColon = `${lowerPolicyName}:`;
+      if (lowerTrimmed.startsWith(prefixColon)) {
         return { policy, toolName: trimmed.slice(prefixColon.length) };
       }
-      const prefixSlash = `${policy.name}/`;
-      if (trimmed.startsWith(prefixSlash)) {
+      const prefixSlash = `${lowerPolicyName}/`;
+      if (lowerTrimmed.startsWith(prefixSlash)) {
         return { policy, toolName: trimmed.slice(prefixSlash.length) };
       }
     }
@@ -337,19 +368,19 @@ export function evaluateAcpPermissionRequest(params: {
     const matchedMcp = matchMcpToolCall(request, workerMcpPolicies);
     if (matchedMcp) {
       const { policy, toolName } = matchedMcp;
-      if (policy.deniedTools.includes(toolName)) {
+      if (hasPolicyTool(policy.deniedTools, toolName)) {
         return {
           response: buildDenyResponse(request.options),
           deniedReason: `MCP 工具 ${policy.name}:${toolName} 已被 denied_tools 策略禁止`,
         };
       }
-      if (policy.allowedTools.length > 0 && !policy.allowedTools.includes(toolName)) {
+      if (policy.allowedTools.length > 0 && !hasPolicyTool(policy.allowedTools, toolName)) {
         return {
           response: buildDenyResponse(request.options),
           deniedReason: `MCP 工具 ${policy.name}:${toolName} 不在 allowed_tools 白名单内`,
         };
       }
-      if (policy.confirmTools.includes(toolName)) {
+      if (hasPolicyTool(policy.confirmTools, toolName)) {
         matchedChecks.push({
           key: `mcp:${policy.name}:${toolName}:${callFingerprint}`,
           reason: `调用高危 MCP 工具 ${policy.name}:${toolName} (${description})`,

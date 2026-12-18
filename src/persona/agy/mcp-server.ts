@@ -15,6 +15,9 @@ export const AGY_CORE_TOOL_NAMES = new Set([
   "inspect_tickets",
   "cancel_ticket",
   "send_file",
+  "read_artifact",
+  "schedule_care",
+  "list_schedules",
   "self_config",
   "agy_usage",
 ]);
@@ -33,6 +36,8 @@ export interface HatoToolsTurnSink {
 export interface HatoToolsHttpMcpServerOptions {
   getTools: () => readonly AgentTool<any>[];
   coreToolsOnly?: boolean;
+  getAlwaysExposedToolNames?: () => ReadonlySet<string>;
+  onToolActivity?: () => void;
 }
 
 function toJsonSchemaObject(parameters: unknown): Record<string, unknown> {
@@ -123,7 +128,8 @@ export class HatoToolsHttpMcpServer {
     if (!this.coreToolsOnly) {
       return all;
     }
-    return all.filter((tool) => AGY_CORE_TOOL_NAMES.has(tool.name));
+    const alwaysExposed = this.options.getAlwaysExposedToolNames?.();
+    return all.filter((tool) => AGY_CORE_TOOL_NAMES.has(tool.name) || alwaysExposed?.has(tool.name));
   }
 
   private finalizeHttpResponse(req: Request, res: Response): Response {
@@ -268,6 +274,13 @@ export class HatoToolsHttpMcpServer {
 
       const callId = `mcp_call_${++this.callSeq}`;
       const controller = new AbortController();
+      this.options.onToolActivity?.();
+      const keepalive = this.options.onToolActivity
+        ? setInterval(() => {
+            this.options.onToolActivity?.();
+          }, 15_000)
+        : null;
+      keepalive?.unref?.();
       try {
         const result = await target.execute(callId, args, controller.signal);
         return {
@@ -283,6 +296,9 @@ export class HatoToolsHttpMcpServer {
           ],
           isError: true,
         };
+      } finally {
+        if (keepalive) clearInterval(keepalive);
+        this.options.onToolActivity?.();
       }
     });
 

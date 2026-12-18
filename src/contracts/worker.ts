@@ -24,6 +24,7 @@ export interface WorkerMandate {
   is_host_repo: boolean;
   network: "none" | "egress";
   timeout_ms: number;
+  idle_timeout_ms?: number;
   skills: string[];
   allowed_mcp_servers: string[];
   confirm_before: string[];

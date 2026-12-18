@@ -1,6 +1,10 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, resolve, sep } from "node:path";
-import type { HatoConfig } from "../config/app.js";
+import {
+  resolveWorkerExecutionMode,
+  resolveWorkerVmWorkdir,
+  type HatoConfig,
+} from "../config/app.js";
 import type { HatoRepository } from "../db/repo.js";
 import { parseWorkerMandate } from "../dispatch/schema.js";
 import { resolveAuthorizedWorkspacePath } from "./workspace-path.js";
@@ -26,6 +30,9 @@ function isSensitiveEnvBasename(name: string): boolean {
   return lower === ".env" || lower.startsWith(".env.");
 }
 
+const PROTECTED_CREDENTIAL_DIRS = new Set([".ssh", ".codex", ".claude", ".gemini", ".aws", ".gnupg"]);
+const AUTH_JSON_PARENT_DIRS = new Set([".codex", ".claude", ".gemini", ".hato", ".config"]);
+
 function isSensitiveCandidatePath(candidate: string): boolean {
   const lower = basename(candidate).toLowerCase();
   if (isSensitiveEnvBasename(lower)) {
@@ -33,7 +40,23 @@ function isSensitiveCandidatePath(candidate: string): boolean {
   }
 
   const segments = candidate.split(/[/\\]+/).map((s) => s.toLowerCase());
-  if (segments.includes(".ssh")) {
+  const parentSegments = segments.slice(0, -1);
+  if (segments.some((s) => PROTECTED_CREDENTIAL_DIRS.has(s))) {
+    return true;
+  }
+
+  if (lower === ".credentials.json" || lower === "oauth_creds.json") {
+    return true;
+  }
+
+  if (
+    lower === "credentials.json" &&
+    parentSegments.some((s) => s.length > 1 && s.startsWith("."))
+  ) {
+    return true;
+  }
+
+  if (lower === "auth.json" && parentSegments.some((s) => AUTH_JSON_PARENT_DIRS.has(s))) {
     return true;
   }
 
@@ -194,11 +217,16 @@ export function authorizePersonaFilePath(params: {
   const dataDir = dirname(resolve(params.hatoConfig.paths.sqlite));
   const inboundRoot = resolve(dataDir, "media", "inbound");
   const notebookRoot = resolve(dataDir, "notebook");
+  const vmWorkdirRoot =
+    resolveWorkerExecutionMode(params.hatoConfig) === "vm_unrestricted"
+      ? resolve(resolveWorkerVmWorkdir(params.hatoConfig))
+      : null;
 
   const inAllowedDir =
     isInsideRoot(realTarget, workspacesRoot) ||
     isInsideRoot(realTarget, inboundRoot) ||
-    isInsideRoot(realTarget, notebookRoot);
+    isInsideRoot(realTarget, notebookRoot) ||
+    (vmWorkdirRoot !== null && isInsideRoot(realTarget, vmWorkdirRoot));
 
   const knownArtifact =
     !inAllowedDir && typeof params.repo?.listTickets === "function"

@@ -34,6 +34,16 @@ export type BusEvent =
       ticketId: string;
       briefTitle: string;
       promptText: string;
+    }
+  | {
+      type: "external_event";
+      canonicalUserId: string;
+      source: string;
+      title: string;
+      status: "done" | "failed" | "info";
+      summary: string;
+      preferredChannel?: ChannelName | "last_active";
+      occurredAtMs: number;
     };
 
 export type BusListener<K extends BusEvent["type"] = BusEvent["type"]> = (

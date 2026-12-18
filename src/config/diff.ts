@@ -17,6 +17,7 @@ export interface ReloadSnapshot {
   availableTargets: readonly string[];
   promptText?: string;
   secretFingerprints?: Readonly<Record<string, string>>;
+  mcpServers?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -51,6 +52,10 @@ export function collectReloadDiff(prev: ReloadSnapshot, next: ReloadSnapshot): s
 
   if (prev.secretFingerprints && next.secretFingerprints) {
     diffSecrets(prev.secretFingerprints, next.secretFingerprints, changes);
+  }
+
+  if (prev.mcpServers && next.mcpServers) {
+    diffMcpServers(prev.mcpServers, next.mcpServers, changes);
   }
 
   return changes;
@@ -189,6 +194,25 @@ function diffSecrets(
       out.push(`密钥 ${key}: 已配置 -> 已清空`);
     } else {
       out.push(`密钥 ${key}: 已更新（已隐藏原值）`);
+    }
+  }
+}
+
+function diffMcpServers(
+  prev: Readonly<Record<string, string>>,
+  next: Readonly<Record<string, string>>,
+  out: string[],
+): void {
+  const names = new Set([...Object.keys(prev), ...Object.keys(next)]);
+  for (const name of [...names].sort()) {
+    const prevSig = prev[name];
+    const nextSig = next[name];
+    if (prevSig === undefined && nextSig !== undefined) {
+      out.push(`MCP ${name}: 新增 (${nextSig})`);
+    } else if (prevSig !== undefined && nextSig === undefined) {
+      out.push(`MCP ${name}: 已移除`);
+    } else if (prevSig !== undefined && nextSig !== undefined && prevSig !== nextSig) {
+      out.push(`MCP ${name}: ${prevSig} -> ${nextSig}`);
     }
   }
 }

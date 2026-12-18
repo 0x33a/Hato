@@ -172,6 +172,11 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
     this.mcpServer = new HatoToolsHttpMcpServer({
       getTools: () => this.allTools,
       coreToolsOnly: options?.mcpCoreToolsOnly ?? loopCfg.agy.coreToolsOnly,
+      getAlwaysExposedToolNames: () =>
+        new Set((this.mcpPool?.getToolsForZone("personal") ?? []).map((tool) => tool.name)),
+      onToolActivity: () => {
+        this.acpSession.touchActivity();
+      },
     });
 
     const savedSession = this.repo.getRuntimeSetting<{ sessionId?: string }>(
@@ -1021,12 +1026,60 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
       },
     });
 
+    const persistNarrationFallback = (text: string): string[] => {
+      const saved = this.repo.appendRawMessage({
+        canonicalUserId: params.canonicalUserId,
+        channel: params.channel,
+        role: "assistant",
+        content: text,
+        createdAt: Date.now(),
+      });
+      trackBoundedId(this.ownPersistedMsgIds, saved.id);
+      params.onAssistantMessagePersisted?.(saved.id);
+      return [text];
+    };
+
     let outcome: AcpPromptOutcome | undefined;
     try {
       await this.acpSession.ensureSession([this.mcpServer.getAcpMcpServerSpec()]);
       outcome = await this.acpSession.sendPrompt(blocks, {
         silentTimeoutMs: loopCfg.agy.silentTimeoutMs,
       });
+      if (
+        !outcome.timedOut &&
+        !outcome.error &&
+        outcome.stopReason !== "cancelled" &&
+        sentBubbles.length === 0 &&
+        !noReplyCalled
+      ) {
+        const deniedList = outcome.deniedBuiltinTools;
+        const nudgeText =
+          deniedList.length > 0
+            ? `[system_notice] Your built-in tool call (${deniedList.join(", ")}) was denied by the permission policy, and you have not called \`reply\` or \`no_reply\` yet. Do not retry denied built-in tools; use \`hato_tools\` (\`read_artifact\`, \`self_config\`, \`delegate\`) instead. Call \`reply\` now to summarize the background event for the user (or \`no_reply\` if truly silent).`
+            : `[system_notice] You did not call \`reply\` or \`no_reply\` for this background event; plain text output is never delivered to the user. Call \`reply\` now to send your message (or \`no_reply\` if truly silent).`;
+        logWarn(
+          "PERSONA",
+          `agy narration ended without reply/no_reply (denied=${deniedList.join(",") || "none"}); sending 1-time compliance nudge`,
+        );
+        const nudgeOutcome = await this.acpSession.sendPrompt([{ type: "text", text: nudgeText }], {
+          silentTimeoutMs: Math.min(loopCfg.agy.silentTimeoutMs, 45_000),
+        });
+        outcome = {
+          ...nudgeOutcome,
+          deniedBuiltinTools: [
+            ...new Set([...deniedList, ...nudgeOutcome.deniedBuiltinTools]),
+          ],
+          usage: {
+            inputTokens: outcome.usage.inputTokens + nudgeOutcome.usage.inputTokens,
+            outputTokens: outcome.usage.outputTokens + nudgeOutcome.usage.outputTokens,
+            cachedReadTokens: outcome.usage.cachedReadTokens + nudgeOutcome.usage.cachedReadTokens,
+            cachedWriteTokens: outcome.usage.cachedWriteTokens + nudgeOutcome.usage.cachedWriteTokens,
+            thoughtTokens: outcome.usage.thoughtTokens + nudgeOutcome.usage.thoughtTokens,
+            totalTokens: outcome.usage.totalTokens + nudgeOutcome.usage.totalTokens,
+            costTotal: outcome.usage.costTotal + nudgeOutcome.usage.costTotal,
+          },
+        };
+      }
       this.recordTurnTraceMetrics({
         canonicalUserId: params.canonicalUserId,
         modelId: loopCfg.agy.model,
@@ -1043,8 +1096,8 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
           `agy narrateBackgroundEvent failed (event=${params.eventSummary.slice(0, 80)})`,
           outcome.error ?? "agy acp silent timeout",
         );
-        if (params.fallbackMessage) return [params.fallbackMessage];
-        if (params.fallbackToSummary) return [params.eventSummary];
+        if (params.fallbackMessage) return persistNarrationFallback(params.fallbackMessage);
+        if (params.fallbackToSummary) return persistNarrationFallback(params.eventSummary);
         return [];
       }
       if (sentBubbles.length > 0) {
@@ -1070,12 +1123,12 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
         "PERSONA",
         `agy narration ended without calling reply or no_reply (stopReason=${outcome.stopReason ?? "unknown"}); event=${params.eventSummary.slice(0, 80)}`,
       );
-      if (params.fallbackMessage) return [params.fallbackMessage];
+      if (params.fallbackMessage) return persistNarrationFallback(params.fallbackMessage);
       return [];
     } catch (err) {
       logWarn("PERSONA", `agy narrateBackgroundEvent failed: ${summarizeError(err)}`);
-      if (params.fallbackMessage) return [params.fallbackMessage];
-      if (params.fallbackToSummary) return [params.eventSummary];
+      if (params.fallbackMessage) return persistNarrationFallback(params.fallbackMessage);
+      if (params.fallbackToSummary) return persistNarrationFallback(params.eventSummary);
       return [];
     } finally {
       this.mcpServer.setTurnSink(null);

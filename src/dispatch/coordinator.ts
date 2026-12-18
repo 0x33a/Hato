@@ -111,6 +111,8 @@ const DEFAULT_MAX_CONCURRENT_TICKETS = 5;
  */
 export class TicketCoordinator {
   private readonly pendingRuns = new Set<Promise<void>>();
+  private readonly sharedWorkspaceLocks = new Map<string, Promise<void>>();
+  private readonly waitingWorkspaceAbort = new Map<string, () => void>();
   private readonly maxConcurrentTickets: number;
 
   constructor(private readonly deps: TicketCoordinatorDeps) {
@@ -177,6 +179,7 @@ export class TicketCoordinator {
       };
     }
     this.emitTicketLiveMeta(ticketId);
+    this.waitingWorkspaceAbort.get(ticketId)?.();
     let processExitUnconfirmed = false;
     try {
       const abortRes = await this.deps.dispatcher.abort(ticketId);
@@ -745,78 +748,109 @@ export class TicketCoordinator {
 
     logInfo("DISPATCH", `ticket=${ticketId} backend=${decision.backend} ctx=${contextId}`);
 
-    const extLiveTraceId =
-      decision.backend !== "builtin-pi" ? `live_worker_${ticketId}` : null;
-    if (extLiveTraceId) {
-      this.deps.liveTraceTracker?.start({
-        id: extLiveTraceId,
-        canonicalUserId,
-        slot: "worker",
-        provider: decision.backend,
-        modelId: decision.backend,
-        api: "worker-cli",
-        userPreview: `[工单 ${ticketId}] ${decision.brief_title}`,
-        startedAt: Date.now(),
-        progressNote: `已派发给 ${decision.backend} 执行`,
-      });
-    }
+    const outcome = await this.withSharedWorkspaceLock(
+      ticketId,
+      mandate,
+      async (waited) => {
+        if (waited) {
+          this.deps.repo.updateTicketIfStatus(ticketId, ["running"], {
+            progressNote: `已派发给 ${decision.backend} 执行`,
+          });
+          this.emitTicketLiveMeta(ticketId);
+        }
 
-    let result: WorkerResult;
-    const workerStartPerf = performance.now();
-    try {
-      result = await this.deps.dispatcher.execute(
-        {
+        const extLiveTraceId =
+          decision.backend !== "builtin-pi" ? `live_worker_${ticketId}` : null;
+        if (extLiveTraceId) {
+          this.deps.liveTraceTracker?.start({
+            id: extLiveTraceId,
+            canonicalUserId,
+            slot: "worker",
+            provider: decision.backend,
+            modelId: decision.backend,
+            api: "worker-cli",
+            userPreview: `[工单 ${ticketId}] ${decision.brief_title}`,
+            startedAt: Date.now(),
+            progressNote: `已派发给 ${decision.backend} 执行`,
+          });
+        }
+
+        let result: WorkerResult;
+        const workerStartPerf = performance.now();
+        try {
+          result = await this.deps.dispatcher.execute(
+            {
+              ticketId,
+              canonicalUserId,
+              backend: decision.backend,
+              briefTitle: decision.brief_title,
+              contextId,
+              externalSessionId: null,
+            },
+            mandate,
+            {
+              onSessionId: (sid) => {
+                this.deps.repo.updateTicketIfStatus(ticketId, ["running"], {
+                  externalSessionId: sid,
+                });
+              },
+              onProgress: (note) => {
+                if (
+                  !this.deps.repo.updateTicketIfStatus(ticketId, ["running"], {
+                    progressNote: note,
+                  })
+                ) {
+                  return;
+                }
+                this.emitTicketLiveMeta(ticketId);
+                if (extLiveTraceId) {
+                  this.deps.liveTraceTracker?.update(extLiveTraceId, { progressNote: note });
+                }
+              },
+            },
+          );
+        } catch (err) {
+          result = {
+            ticket_id: ticketId,
+            status: "failed",
+            narration_hint: `后台执行异常：${summarizeError(err)}`,
+            verbatim_blocks: [],
+            artifacts: [],
+            required_secrets: [],
+            caveats: [summarizeError(err)],
+          };
+        } finally {
+          if (extLiveTraceId) {
+            this.deps.liveTraceTracker?.finish(extLiveTraceId);
+          }
+        }
+
+        this.recordWorkerTrace({
           ticketId,
           canonicalUserId,
           backend: decision.backend,
           briefTitle: decision.brief_title,
-          contextId,
-          externalSessionId: null,
-        },
-        mandate,
-        {
-          onSessionId: (sid) => {
-            this.deps.repo.updateTicketIfStatus(ticketId, ["running"], { externalSessionId: sid });
-          },
-          onProgress: (note) => {
-            if (!this.deps.repo.updateTicketIfStatus(ticketId, ["running"], { progressNote: note })) {
-              return;
-            }
-            this.emitTicketLiveMeta(ticketId);
-            if (extLiveTraceId) {
-              this.deps.liveTraceTracker?.update(extLiveTraceId, { progressNote: note });
-            }
-          },
-        },
-      );
-    } catch (err) {
-      result = {
-        ticket_id: ticketId,
-        status: "failed",
-        narration_hint: `后台执行异常：${summarizeError(err)}`,
-        verbatim_blocks: [],
-        artifacts: [],
-        required_secrets: [],
-        caveats: [summarizeError(err)],
-      };
-    } finally {
-      if (extLiveTraceId) {
-        this.deps.liveTraceTracker?.finish(extLiveTraceId);
-      }
+          mandate,
+          contextRange: decision.context_range,
+          result,
+          latencyMs: Math.max(1, Math.round(performance.now() - workerStartPerf)),
+        });
+
+        return result;
+      },
+    );
+
+    if (!outcome.executed) {
+      return;
     }
 
-    this.recordWorkerTrace({
+    await this.handleWorkerOutcome(
       ticketId,
       canonicalUserId,
-      backend: decision.backend,
-      briefTitle: decision.brief_title,
-      mandate,
-      contextRange: decision.context_range,
-      result,
-      latencyMs: Math.max(1, Math.round(performance.now() - workerStartPerf)),
-    });
-
-    await this.handleWorkerOutcome(ticketId, canonicalUserId, originChannel, decision.brief_title, result);
+      originChannel,
+      decision.brief_title,
+      outcome.result,
+    );
   }
 
   private async runTicketResume(
@@ -827,100 +861,174 @@ export class TicketCoordinator {
     approvedConfirm = false,
   ): Promise<void> {
     this.emitTicketLiveMeta(ticket.ticketId);
-    const extLiveTraceId =
-      ticket.backend !== "builtin-pi" ? `live_worker_${ticket.ticketId}` : null;
-    if (extLiveTraceId) {
-      this.deps.liveTraceTracker?.start({
-        id: extLiveTraceId,
-        canonicalUserId: ticket.canonicalUserId,
-        slot: "worker",
-        provider: ticket.backend,
-        modelId: ticket.backend,
-        api: "worker-cli",
-        userPreview: `[工单 ${ticket.ticketId}] ${ticket.briefTitle}`,
-        startedAt: Date.now(),
-        progressNote: "正在续跑后台任务",
-      });
-    }
-
-    let approvedConfirmKey: string | undefined;
-    if (approvedConfirm) {
-      const row = this.deps.repo.getTicket(ticket.ticketId);
-      if (row?.resultJson) {
-        try {
-          const parsed = JSON.parse(row.resultJson) as { confirm_key?: unknown };
-          if (typeof parsed.confirm_key === "string" && parsed.confirm_key.trim()) {
-            approvedConfirmKey = parsed.confirm_key.trim();
-          }
-        } catch {
-          // ignore malformed stored resultJson
-        }
-      }
-    }
-
-    let result: WorkerResult;
-    const workerStartPerf = performance.now();
-    try {
-      result = await this.deps.dispatcher.resume(ticket, mandate, userReply, {
-        ...(approvedConfirm
-          ? {
-              approvedConfirm: true,
-              ...(approvedConfirmKey ? { approvedConfirmKey } : {}),
-            }
-          : {}),
-        onSessionId: (sid) => {
-          this.deps.repo.updateTicketIfStatus(ticket.ticketId, ["running"], {
-            externalSessionId: sid,
-          });
-        },
-        onProgress: (note) => {
-          if (
-            !this.deps.repo.updateTicketIfStatus(ticket.ticketId, ["running"], {
-              progressNote: note,
-            })
-          ) {
-            return;
-          }
-          this.emitTicketLiveMeta(ticket.ticketId);
-          if (extLiveTraceId) {
-            this.deps.liveTraceTracker?.update(extLiveTraceId, { progressNote: note });
-          }
-        },
-      });
-    } catch (err) {
-      result = {
-        ticket_id: ticket.ticketId,
-        status: "failed",
-        narration_hint: `工单续跑失败：${summarizeError(err)}`,
-        verbatim_blocks: [],
-        artifacts: [],
-        required_secrets: [],
-        caveats: [summarizeError(err)],
-      };
-    } finally {
-      if (extLiveTraceId) {
-        this.deps.liveTraceTracker?.finish(extLiveTraceId);
-      }
-    }
-
-    this.recordWorkerTrace({
-      ticketId: ticket.ticketId,
-      canonicalUserId: ticket.canonicalUserId,
-      backend: ticket.backend,
-      briefTitle: ticket.briefTitle,
+    const outcome = await this.withSharedWorkspaceLock(
+      ticket.ticketId,
       mandate,
-      userReply,
-      result,
-      latencyMs: Math.max(1, Math.round(performance.now() - workerStartPerf)),
-    });
+      async (waited) => {
+        if (waited) {
+          this.deps.repo.updateTicketIfStatus(ticket.ticketId, ["running"], {
+            progressNote: "正在续跑后台任务",
+          });
+          this.emitTicketLiveMeta(ticket.ticketId);
+        }
+
+        const extLiveTraceId =
+          ticket.backend !== "builtin-pi" ? `live_worker_${ticket.ticketId}` : null;
+        if (extLiveTraceId) {
+          this.deps.liveTraceTracker?.start({
+            id: extLiveTraceId,
+            canonicalUserId: ticket.canonicalUserId,
+            slot: "worker",
+            provider: ticket.backend,
+            modelId: ticket.backend,
+            api: "worker-cli",
+            userPreview: `[工单 ${ticket.ticketId}] ${ticket.briefTitle}`,
+            startedAt: Date.now(),
+            progressNote: "正在续跑后台任务",
+          });
+        }
+
+        let approvedConfirmKey: string | undefined;
+        if (approvedConfirm) {
+          const row = this.deps.repo.getTicket(ticket.ticketId);
+          if (row?.resultJson) {
+            try {
+              const parsed = JSON.parse(row.resultJson) as { confirm_key?: unknown };
+              if (typeof parsed.confirm_key === "string" && parsed.confirm_key.trim()) {
+                approvedConfirmKey = parsed.confirm_key.trim();
+              }
+            } catch {
+              // ignore malformed stored resultJson
+            }
+          }
+        }
+
+        let result: WorkerResult;
+        const workerStartPerf = performance.now();
+        try {
+          result = await this.deps.dispatcher.resume(ticket, mandate, userReply, {
+            ...(approvedConfirm
+              ? {
+                  approvedConfirm: true,
+                  ...(approvedConfirmKey ? { approvedConfirmKey } : {}),
+                }
+              : {}),
+            onSessionId: (sid) => {
+              this.deps.repo.updateTicketIfStatus(ticket.ticketId, ["running"], {
+                externalSessionId: sid,
+              });
+            },
+            onProgress: (note) => {
+              if (
+                !this.deps.repo.updateTicketIfStatus(ticket.ticketId, ["running"], {
+                  progressNote: note,
+                })
+              ) {
+                return;
+              }
+              this.emitTicketLiveMeta(ticket.ticketId);
+              if (extLiveTraceId) {
+                this.deps.liveTraceTracker?.update(extLiveTraceId, { progressNote: note });
+              }
+            },
+          });
+        } catch (err) {
+          result = {
+            ticket_id: ticket.ticketId,
+            status: "failed",
+            narration_hint: `工单续跑失败：${summarizeError(err)}`,
+            verbatim_blocks: [],
+            artifacts: [],
+            required_secrets: [],
+            caveats: [summarizeError(err)],
+          };
+        } finally {
+          if (extLiveTraceId) {
+            this.deps.liveTraceTracker?.finish(extLiveTraceId);
+          }
+        }
+
+        this.recordWorkerTrace({
+          ticketId: ticket.ticketId,
+          canonicalUserId: ticket.canonicalUserId,
+          backend: ticket.backend,
+          briefTitle: ticket.briefTitle,
+          mandate,
+          userReply,
+          result,
+          latencyMs: Math.max(1, Math.round(performance.now() - workerStartPerf)),
+        });
+
+        return result;
+      },
+    );
+
+    if (!outcome.executed) {
+      return;
+    }
 
     await this.handleWorkerOutcome(
       ticket.ticketId,
       ticket.canonicalUserId,
       originChannel,
       ticket.briefTitle,
-      result,
+      outcome.result,
     );
+  }
+
+  private async withSharedWorkspaceLock(
+    ticketId: string,
+    mandate: WorkerMandate,
+    fn: (waited: boolean) => Promise<WorkerResult>,
+  ): Promise<{ executed: true; result: WorkerResult } | { executed: false }> {
+    const isSharedWorkspace =
+      mandate.workspace_mode === "host_repo" || mandate.execution_mode === "vm_unrestricted";
+    if (!isSharedWorkspace) {
+      if (this.deps.repo.getTicket(ticketId)?.status === "cancelled") {
+        return { executed: false };
+      }
+      return { executed: true, result: await fn(false) };
+    }
+
+    const lockKey = resolve(mandate.workspace_dir);
+    const prev = this.sharedWorkspaceLocks.get(lockKey);
+    let releaseMine!: () => void;
+    const mineDone = new Promise<void>((r) => {
+      releaseMine = r;
+    });
+    const tail = prev ? prev.then(() => mineDone, () => mineDone) : mineDone;
+    this.sharedWorkspaceLocks.set(lockKey, tail);
+
+    let waited = false;
+    try {
+      if (prev) {
+        waited = true;
+        if (
+          this.deps.repo.updateTicketIfStatus(ticketId, ["running"], {
+            progressNote: "等待同工作区前序任务完成",
+          })
+        ) {
+          this.emitTicketLiveMeta(ticketId);
+        }
+        const abortPromise = new Promise<void>((resolveAbort) => {
+          this.waitingWorkspaceAbort.set(ticketId, resolveAbort);
+        });
+        await Promise.race([prev, abortPromise]);
+        this.waitingWorkspaceAbort.delete(ticketId);
+      }
+
+      if (this.deps.repo.getTicket(ticketId)?.status === "cancelled") {
+        return { executed: false };
+      }
+
+      return { executed: true, result: await fn(waited) };
+    } finally {
+      this.waitingWorkspaceAbort.delete(ticketId);
+      releaseMine();
+      if (this.sharedWorkspaceLocks.get(lockKey) === tail) {
+        this.sharedWorkspaceLocks.delete(lockKey);
+      }
+    }
   }
 
   private recordWorkerTrace(params: {
@@ -1085,6 +1193,7 @@ function buildDefaultMandate(cfg: HatoConfig, ticketId: string): WorkerMandate {
     is_host_repo: false,
     network: "egress",
     timeout_ms: extCfg.timeoutMs,
+    idle_timeout_ms: extCfg.idleTimeoutMs,
     skills: [],
     allowed_mcp_servers: [],
     confirm_before: [],
@@ -1107,6 +1216,7 @@ function buildMandateFromRouterDecision(
       is_host_repo: false,
       network: "egress",
       timeout_ms: extCfg.timeoutMs,
+      idle_timeout_ms: extCfg.idleTimeoutMs,
       skills: decision.skills ?? [],
       allowed_mcp_servers: decision.allowed_mcp_servers ?? [],
       confirm_before: decision.confirm_before ?? [],
@@ -1149,6 +1259,7 @@ function buildMandateFromRouterDecision(
     is_host_repo: isHostRepo,
     network: decision.network ?? "egress",
     timeout_ms: extCfg.timeoutMs,
+    idle_timeout_ms: extCfg.idleTimeoutMs,
     skills: decision.skills ?? [],
     allowed_mcp_servers: decision.allowed_mcp_servers ?? [],
     confirm_before: decision.confirm_before ?? [],

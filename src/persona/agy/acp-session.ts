@@ -462,6 +462,7 @@ export class PersonaAcpSession {
   private customEnv: Record<string, string>;
   private lastConfigOptions: SessionConfigOption[] | null = null;
   private prefsDirty = false;
+  private needsRespawn = false;
 
   constructor(private readonly options: PersonaAcpSessionOptions) {
     this.persistedSessionId = options.initialSessionId ?? null;
@@ -705,6 +706,13 @@ export class PersonaAcpSession {
 
   async ensureSession(mcpServers: McpServer[], signal?: AbortSignal): Promise<string> {
     signal?.throwIfAborted();
+    if (this.needsRespawn) {
+      this.needsRespawn = false;
+      if (this.child || this.connection) {
+        await this.close();
+      }
+      signal?.throwIfAborted();
+    }
     const cancel = { cancellationSignal: signal, stopWaitingOnCancel: true };
     if (!this.isAlive) {
       this.spawnAndConnect();
@@ -952,11 +960,16 @@ export class PersonaAcpSession {
     }
   }
 
+  touchActivity(): void {
+    this.lastActivityAt = Date.now();
+  }
+
   resetSession(): void {
     this.activeSessionId = null;
     this.persistedSessionId = null;
     this.lastConfigOptions = null;
     this.prefsDirty = false;
+    this.needsRespawn = true;
   }
 
   async close(): Promise<void> {
@@ -968,6 +981,7 @@ export class PersonaAcpSession {
     this.activeSessionId = null;
     this.lastConfigOptions = null;
     this.prefsDirty = false;
+    this.needsRespawn = false;
     this.acpLogPath = null;
     this.stderrBuffer = "";
 
