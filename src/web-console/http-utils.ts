@@ -9,6 +9,7 @@ export interface WebConsoleReloadResult {
   slots: Array<{ slot: string; target: string; api: string; baseUrl: string }>;
   proxyCount: number;
   changes?: string[];
+  warnings?: string[];
 }
 
 export class HttpStatusError extends Error {

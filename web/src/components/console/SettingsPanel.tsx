@@ -477,10 +477,11 @@ export function SettingsPanel({
         nextDraft.paths.workspaces_dir !== initialConfig.paths.workspaces_dir ||
         nextDraft.paths.prompts_dir !== initialConfig.paths.prompts_dir ||
         (nextDraft.paths.skills_dir ?? "") !== (initialConfig.paths.skills_dir ?? "");
-      const res = await api.saveHatoConfig(nextDraft);
+      const res = await api.saveHatoConfig(nextDraft, { preserveSections: ["prompts"] });
+      const savedConfig = res.hatoConfig ?? nextDraft;
       setSaveState("success");
-      setDraft(nextDraft);
-      onSavedConfig(nextDraft, res.changes);
+      setDraft(savedConfig);
+      onSavedConfig(savedConfig, res.changes);
       const restartReasons: string[] = [];
       if (consoleChanged) restartReasons.push("Web 控制台监听设置需重启服务生效");
       if (personaLoopChanged) restartReasons.push("主对话引擎切换需重启服务生效");

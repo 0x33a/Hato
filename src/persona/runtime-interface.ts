@@ -120,6 +120,7 @@ export type SendFileHandlerFn = (input: {
   strictChannel?: boolean;
   path: string;
   caption?: string;
+  signal?: AbortSignal;
 }) => Promise<{ ok: boolean; message: string }>;
 
 export type SendMessageHandlerFn = (input: {
@@ -128,6 +129,7 @@ export type SendMessageHandlerFn = (input: {
   text?: string;
   filePath?: string;
   caption?: string;
+  signal?: AbortSignal;
 }) => Promise<{ ok: boolean; message: string }>;
 
 export type BotProfileHandlerFn = (input: {
@@ -235,6 +237,8 @@ export interface IPersonaRuntime {
   refreshTranscriptFromDb(options?: { force?: boolean }): void;
   resetSession(): void;
   handleIncomingDuringActiveTurn(msg: InboundMessage): ActiveTurnInterruptOutcome;
+  hasPendingSteer?(canonicalUserId: string): boolean;
+  getPromptBudgetWarnings?(): string[];
   abortActiveTurn(canonicalUserId?: string): boolean;
   handleUserBatch(
     batch: InboundBatch,

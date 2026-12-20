@@ -45,6 +45,7 @@ export interface PersonaReadOnlyToolsParams {
     path: string;
     caption?: string;
     channel?: "current" | "tg" | "qq";
+    signal?: AbortSignal;
   }) => Promise<{
     ok: boolean;
     message: string;
@@ -54,6 +55,7 @@ export interface PersonaReadOnlyToolsParams {
     text?: string;
     filePath?: string;
     caption?: string;
+    signal?: AbortSignal;
   }) => Promise<{
     ok: boolean;
     message: string;

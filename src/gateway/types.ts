@@ -75,6 +75,12 @@ export interface ChannelAdapter {
     platformUserId: string,
     opts: { fileId?: string; localPath?: string; caption?: string },
   ): Promise<void>;
-  sendFile?(platformUserId: string, localPath: string, filename: string, caption?: string): Promise<void>;
+  sendFile?(
+    platformUserId: string,
+    localPath: string,
+    filename: string,
+    caption?: string,
+    signal?: AbortSignal,
+  ): Promise<void>;
   sendConfirm?(platformUserId: string, confirm: OutboundConfirmAction): Promise<void>;
 }

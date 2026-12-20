@@ -65,6 +65,7 @@ export interface EphemeralTailBuilderInput {
   baseTimezone: string;
   quietHours: { start: string; end: string };
   recalledMemories?: readonly MemoryRecallItem[];
+  activeChannel?: ChannelName;
 }
 
 /**
@@ -249,6 +250,13 @@ export function buildEphemeralContextBlock(input: EphemeralTailBuilderInput): {
   });
 
   const sections: string[] = [];
+
+  if (input.activeChannel) {
+    const channelLabel = input.activeChannel.toUpperCase();
+    sections.push(
+      `<channel>\n当前触发渠道: ${channelLabel}（调用 reply 将发往 ${channelLabel}；如需跨平台发送请使用 send_message）\n</channel>`,
+    );
+  }
 
   if (input.recalledMemories && input.recalledMemories.length > 0) {
     const recalledBlock = formatRecalledMemoriesBlock(input.recalledMemories);

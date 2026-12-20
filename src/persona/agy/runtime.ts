@@ -6,6 +6,8 @@ import type { BrowserRuntime, SendPhotoToUserFn } from "../../browser/runtime.js
 import {
   HATO_CONFIG_DEFAULTS,
   resolvePersonaLoopConfig,
+  resolveWorkerExecutionMode,
+  resolveWorkerVmWorkdir,
   toConfigGetter,
   type HatoConfig,
 } from "../../config/app.js";
@@ -52,11 +54,65 @@ import {
   recordSentFileExecutedEvent,
 } from "../turn-persistence.js";
 import { PersonaAcpSession, type AcpPromptBlock, type AcpPromptOutcome } from "./acp-session.js";
-import { renderAgyPersonaAgentsMd, syncAgyPersonaWorkspace } from "./agent-profile.js";
+import { renderAgyPersonaWorkspaceFiles, syncAgyPersonaWorkspace } from "./agent-profile.js";
 import { HatoToolsHttpMcpServer } from "./mcp-server.js";
 
 const RUNTIME_SETTING_AGY_SESSION_ID = "persona_agy_session_id";
-const EXPLICIT_STOP_RE = /^(停|停下|别说了|闭嘴|stop|cancel)[!！。.\s]*$/i;
+export const EXPLICIT_STOP_RE =
+  /^(停|停下|停停|停停停|停一下|先停|先停一下|别说了|别发了|不要发了|先别发|别传了|不要传了|先别传|不不不+|住手|闭嘴|打住|算了别发了|等一下|先等一下|stop|cancel|abort|halt)[!！。.,，\s]*$/i;
+
+const STEER_PAUSE_SIDE_EFFECT_TOOLS = new Set([
+  "send_file",
+  "send_message",
+  "delegate",
+  "image_gen",
+  "send_sticker",
+]);
+
+/**
+ * Structurally merges two `AcpPromptOutcome` values across primary + steer + nudge prompts
+ * so denied built-in tool records and token usage are never overwritten or lost.
+ */
+export function mergeAcpPromptOutcomes(
+  base: AcpPromptOutcome | undefined,
+  next: AcpPromptOutcome,
+): AcpPromptOutcome {
+  if (!base) {
+    return {
+      ...next,
+      deniedBuiltinTools: [...new Set(next.deniedBuiltinTools)],
+      usage: { ...next.usage },
+    };
+  }
+  const rawText = [base.rawText, next.rawText].filter(Boolean).join("\n");
+  const ttftMs = base.ttftMs !== undefined ? base.ttftMs : next.ttftMs;
+  return {
+    ...next,
+    rawText,
+    ...(ttftMs !== undefined ? { ttftMs } : {}),
+    timedOut: base.timedOut || next.timedOut,
+    error: next.error ?? base.error,
+    deniedBuiltinTools: [
+      ...new Set([...base.deniedBuiltinTools, ...next.deniedBuiltinTools]),
+    ],
+    usage: {
+      inputTokens: base.usage.inputTokens + next.usage.inputTokens,
+      outputTokens: base.usage.outputTokens + next.usage.outputTokens,
+      cachedReadTokens: base.usage.cachedReadTokens + next.usage.cachedReadTokens,
+      cachedWriteTokens: base.usage.cachedWriteTokens + next.usage.cachedWriteTokens,
+      thoughtTokens: base.usage.thoughtTokens + next.usage.thoughtTokens,
+      totalTokens: base.usage.totalTokens + next.usage.totalTokens,
+      costTotal: base.usage.costTotal + next.usage.costTotal,
+    },
+  };
+}
+
+function formatChannelPrefixedText(channel: InboundBatch["originChannel"], text: string): string {
+  const trimmed = text.trim();
+  const tag = `[via ${channel.toUpperCase()}]`;
+  if (!trimmed) return tag;
+  return `${tag} ${trimmed}`;
+}
 
 interface ActiveAgyTurn {
   canonicalUserId: string;
@@ -65,11 +121,14 @@ interface ActiveAgyTurn {
   noReplyCalled: boolean;
   toolCalls: string[];
   initialization: AbortController;
+  turnAbort: AbortController;
   promptStarted: boolean;
   receivedPlatformMessages: Set<string>;
   steerDebounceTimer: ReturnType<typeof setTimeout> | null;
   pendingSteerMessages: InboundMessage[];
   inFlightSteerPromises: Promise<AcpPromptOutcome>[];
+  unconsumedSteer: boolean;
+  inFlightMcpToolCount: number;
   lastUserCreatedAt: number;
 }
 
@@ -141,6 +200,8 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
   private injectedExternalMsgIds = new Set<string>();
   private syncFloorMs = Date.now();
   private externalDbDirty = false;
+  private pendingToolSync = false;
+  private promptBudgetWarnings: string[] = [];
   private activeNarrationToolCalls: string[] | null = null;
   private readonly mcpCoreToolsOnlyOverride?: boolean;
   private readonly getHatoConfig: () => HatoConfig;
@@ -201,6 +262,17 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
       getProxyEnv: () => this.proxyRouter.getWorkerProxyEnv("llm-calling"),
       customEnv: loopCfg.agy.env,
       acpLogFilePath: options?.acpLogFilePath,
+      onModelGenerationActivity: () => {
+        const turn = this.activeTurn;
+        if (
+          turn &&
+          turn.unconsumedSteer &&
+          turn.pendingSteerMessages.length === 0 &&
+          turn.inFlightMcpToolCount === 0
+        ) {
+          turn.unconsumedSteer = false;
+        }
+      },
     });
   }
 
@@ -209,11 +281,18 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
     if (loopCfg.agy.builtinReadonlyPaths !== undefined) {
       return loopCfg.agy.builtinReadonlyPaths;
     }
-    return [
+    const paths = [
       this.workspaceDir,
       config.paths.workspaces_dir,
       join(dirname(config.paths.sqlite), "media"),
     ];
+    if (resolveWorkerExecutionMode(config) === "vm_unrestricted") {
+      const vmWorkdir = resolveWorkerVmWorkdir(config);
+      if (vmWorkdir && !paths.includes(vmWorkdir)) {
+        paths.push(vmWorkdir);
+      }
+    }
+    return paths;
   }
 
   private reloadPromptAndWorkspace(): void {
@@ -222,18 +301,25 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
     this.personalSkills = bundle.personalSkills;
     this.personalSkillsIndexText = bundle.personalSkillsIndexText;
     const bubblesCfg = this.hatoConfig.gateway.bubbles;
-    syncAgyPersonaWorkspace({
-      workspaceDir: this.workspaceDir,
-      agentsMdContent: renderAgyPersonaAgentsMd({
-        basePersonaPrompt: this.basePersonaPrompt,
-        personalSkillsIndexText: this.personalSkillsIndexText,
-        bubbles: {
-          enabled: bubblesCfg.enabled,
-          maxPerTurn: bubblesCfg.max_per_turn,
-          delimiter: bubblesCfg.delimiter,
-        },
-      }),
+    const rendered = renderAgyPersonaWorkspaceFiles({
+      layeredSections: bundle.layeredPrompts.sections,
+      basePersonaPrompt: this.basePersonaPrompt,
+      personalSkillsIndexText: this.personalSkillsIndexText,
+      bubbles: {
+        enabled: bubblesCfg.enabled,
+        maxPerTurn: bubblesCfg.max_per_turn,
+        delimiter: bubblesCfg.delimiter,
+      },
     });
+    const syncRes = syncAgyPersonaWorkspace({
+      workspaceDir: this.workspaceDir,
+      agentsMdContent: rendered.agentsMdContent,
+      ruleFiles: rendered.ruleFiles,
+    });
+    this.promptBudgetWarnings = syncRes.warnings;
+    for (const warning of syncRes.warnings) {
+      logWarn("PERSONA", warning);
+    }
   }
 
   private buildTools(): AgentTool<any>[] {
@@ -344,12 +430,26 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
       customEnv: loopCfg.agy.env,
     });
     this.reloadPromptAndWorkspace();
-    if (!this.activeTurn) {
+    if (!this.activeTurn && this.activeNarrationToolCalls === null) {
+      this.pendingToolSync = false;
       this.allTools = this.buildTools();
+    } else {
+      this.pendingToolSync = true;
     }
     void this.acpSession.syncActiveSessionPreferences().catch((err) => {
       logWarn("PERSONA", `ACP sync preferences failed: ${summarizeError(err)}`);
     });
+  }
+
+  getPromptBudgetWarnings(): string[] {
+    return [...this.promptBudgetWarnings];
+  }
+
+  private flushPendingToolSyncIfIdle(): void {
+    if (this.pendingToolSync && !this.activeTurn && this.activeNarrationToolCalls === null) {
+      this.pendingToolSync = false;
+      this.allTools = this.buildTools();
+    }
   }
 
   setLiveTraceTracker(tracker: LiveTraceTracker | null): void {
@@ -383,6 +483,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
     this.injectedExternalMsgIds.clear();
     this.syncFloorMs = Date.now();
     this.externalDbDirty = false;
+    this.reloadPromptAndWorkspace();
   }
 
   private collectExternalContextBlock(
@@ -539,6 +640,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
     trackBoundedId(this.ownPersistedMsgIds, savedSteer.id);
     turn.receivedPlatformMessages.add(messageKey);
     turn.pendingSteerMessages.push(msg);
+    turn.unconsumedSteer = true;
     if (turn.steerDebounceTimer) clearTimeout(turn.steerDebounceTimer);
     const debounceMs = resolvePersonaLoopConfig(this.hatoConfig).agy.steerDebounceMs;
     if (debounceMs <= 0) {
@@ -550,11 +652,29 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
     return { action: "steered", shouldSendAck: false };
   }
 
+  private hasUnconsumedSteer(turn: ActiveAgyTurn | null): boolean {
+    if (!turn || turn.abortedByStop) return false;
+    return turn.pendingSteerMessages.length > 0 || turn.unconsumedSteer;
+  }
+
+  hasPendingSteer(canonicalUserId: string): boolean {
+    const turn = this.activeTurn;
+    if (!turn || turn.canonicalUserId !== canonicalUserId) return false;
+    return this.hasUnconsumedSteer(turn);
+  }
+
   private flushSteer(turn: ActiveAgyTurn): void {
     if (turn.steerDebounceTimer) clearTimeout(turn.steerDebounceTimer);
     turn.steerDebounceTimer = null;
     if (!turn.promptStarted || turn.abortedByStop || !turn.pendingSteerMessages.length) return;
-    const text = turn.pendingSteerMessages.splice(0).map((msg) => msg.text).join("\n");
+    const text = turn.pendingSteerMessages
+      .splice(0)
+      .map((msg) => formatChannelPrefixedText(msg.channel, msg.text))
+      .join("\n");
+    if (!this.acpSession.hasInFlightPrompt && turn.inFlightMcpToolCount === 0) {
+      // Sequential steer after the prior prompt already completed: allow the steer's own reply immediately.
+      turn.unconsumedSteer = false;
+    }
     const { silentTimeoutMs } = resolvePersonaLoopConfig(this.hatoConfig).agy;
     turn.inFlightSteerPromises.push(this.acpSession.sendPrompt([{ type: "text", text }], { silentTimeoutMs }));
   }
@@ -565,14 +685,18 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
     if (canonicalUserId && turn.canonicalUserId !== canonicalUserId) {
       return false;
     }
+    const alreadyAborted = turn.abortedByStop;
     turn.abortedByStop = true;
+    turn.unconsumedSteer = false;
     turn.initialization.abort();
+    turn.turnAbort.abort(new Error("Turn aborted by user"));
+    this.mcpServer.abortInFlightTools(new Error("Turn aborted by user"));
     if (turn.steerDebounceTimer) {
       clearTimeout(turn.steerDebounceTimer);
       turn.steerDebounceTimer = null;
     }
     turn.pendingSteerMessages.length = 0;
-    if (turn.sentBubbles.length > 0) {
+    if (!alreadyAborted && turn.sentBubbles.length > 0) {
       this.pendingCancelBackfillBubbles.push(...turn.sentBubbles);
     }
     void this.acpSession.cancelActiveTurn();
@@ -614,6 +738,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
       canonicalUserId,
       baseTimezone: this.hatoConfig.owner.timezone,
       quietHours: this.hatoConfig.owner.quiet_hours,
+      activeChannel: batch.originChannel,
     });
 
     const tailParts: string[] = [];
@@ -641,7 +766,8 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
       formattedUserMsg.role === "hato_user_batch"
         ? formattedUserMsg.text
         : batch.combinedText.trim();
-    const promptText = [userPromptText.trim(), ...tailParts].filter(Boolean).join("\n\n");
+    const taggedUserPromptText = formatChannelPrefixedText(batch.originChannel, userPromptText);
+    const promptText = [taggedUserPromptText, ...tailParts].filter(Boolean).join("\n\n");
     const blocks: AcpPromptBlock[] = [];
     for (const img of loadedImages.slice(0, 4)) {
       blocks.push({ type: "image", data: img.data, mimeType: img.mimeType });
@@ -655,11 +781,14 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
       noReplyCalled: false,
       toolCalls: [],
       initialization: new AbortController(),
+      turnAbort: new AbortController(),
       promptStarted: false,
       receivedPlatformMessages: new Set([`${batch.originChannel}:${batch.latestPlatformMsgId}`]),
       steerDebounceTimer: null,
       pendingSteerMessages: [],
       inFlightSteerPromises: [],
+      unconsumedSteer: false,
+      inFlightMcpToolCount: 0,
       lastUserCreatedAt: savedUserMsg.createdAt,
     };
     this.activeTurn = turnState;
@@ -696,13 +825,31 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
     const allowSilent = shouldAllowSilentNoReply(batch.combinedText);
 
     this.mcpServer.setTurnSink({
+      signal: turnState.turnAbort.signal,
+      onBeforeToolCall: (toolName) => {
+        if (turnState.abortedByStop || turnState.turnAbort.signal.aborted) {
+          return {
+            shortCircuitText: `[aborted_by_user] Turn was stopped by the user; cancelled ${toolName}.`,
+          };
+        }
+        if (this.hasUnconsumedSteer(turnState) && STEER_PAUSE_SIDE_EFFECT_TOOLS.has(toolName)) {
+          return {
+            shortCircuitText: `[paused_by_user_message] User sent a follow-up message; pause remaining ${toolName} calls and read the user's latest message before proceeding.`,
+          };
+        }
+        turnState.inFlightMcpToolCount += 1;
+        return;
+      },
+      onAfterToolCall: () => {
+        turnState.inFlightMcpToolCount = Math.max(0, turnState.inFlightMcpToolCount - 1);
+      },
       onReply: async (text) => {
         const trimmed = text.trim();
         if (!trimmed) return;
         if (turnState.abortedByStop) {
           return { suppressed: true, reason: "aborted_by_user" };
         }
-        if (options?.shouldSuppressSend?.()) {
+        if (this.hasUnconsumedSteer(turnState) || options?.shouldSuppressSend?.()) {
           return { suppressed: true, reason: "superseded_by_new_user_message" };
         }
         if (isNoReplyOutput(trimmed)) {
@@ -723,6 +870,10 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
         if (options?.sendBubblesToUser) {
           await options.sendBubblesToUser(parts);
         }
+        return {
+          deliveredTo: batch.originChannel,
+          bubbles: parts.length,
+        };
       },
       onNoReply: () => {
         if (turnState.sentBubbles.length > 0) return;
@@ -747,13 +898,16 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
         turnState.promptStarted = true;
         const first = this.acpSession.sendPrompt(blocks, { silentTimeoutMs: loopCfg.agy.silentTimeoutMs });
         if (!turnState.steerDebounceTimer) this.flushSteer(turnState);
-        outcome = await first;
+        outcome = mergeAcpPromptOutcomes(outcome, await first);
         // A reply can finish inside the debounce window. Drain all accepted input
         // before releasing the turn, including input arriving during a prior steer.
         this.flushSteer(turnState);
         while (turnState.inFlightSteerPromises.length) {
-          outcome = await turnState.inFlightSteerPromises.shift()!;
+          outcome = mergeAcpPromptOutcomes(outcome, await turnState.inFlightSteerPromises.shift()!);
           this.flushSteer(turnState);
+        }
+        if (turnState.pendingSteerMessages.length === 0) {
+          turnState.unconsumedSteer = false;
         }
 
         if (
@@ -771,7 +925,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
           const noReplyHint = allowSilent ? " (or call `no_reply` if no reply is needed)" : "";
           const nudgeText =
             deniedList.length > 0
-              ? `[system_notice] Your built-in tool call (${deniedList.join(", ")}) was denied by the permission policy, and you have not called \`reply\` or \`no_reply\` yet. Do not retry denied built-in tools; use \`self_config\` for Hato settings or \`delegate\` to run commands. Call \`reply\` now to briefly inform the user${noReplyHint}.`
+              ? `[system_notice] Your built-in tool call (${deniedList.join(", ")}) was denied by the permission policy, and you have not called \`reply\` or \`no_reply\` yet. Do not retry denied built-in tools; use \`read_artifact\` to inspect files, \`self_config\` for Hato settings, or \`delegate\` to run commands. Call \`reply\` now to briefly inform the user${noReplyHint}.`
               : `[system_notice] You did not call \`reply\` or \`no_reply\` in this turn; plain text output is never delivered to the user. Call \`reply\` now to send your message${noReplyHint}.`;
           logWarn(
             "PERSONA",
@@ -780,25 +934,14 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
           const nudgeOutcome = await this.acpSession.sendPrompt([{ type: "text", text: nudgeText }], {
             silentTimeoutMs: Math.min(loopCfg.agy.silentTimeoutMs, 45_000),
           });
-          outcome = {
-            ...nudgeOutcome,
-            deniedBuiltinTools: [
-              ...new Set([...deniedList, ...nudgeOutcome.deniedBuiltinTools]),
-            ],
-            usage: {
-              inputTokens: outcome.usage.inputTokens + nudgeOutcome.usage.inputTokens,
-              outputTokens: outcome.usage.outputTokens + nudgeOutcome.usage.outputTokens,
-              cachedReadTokens: outcome.usage.cachedReadTokens + nudgeOutcome.usage.cachedReadTokens,
-              cachedWriteTokens: outcome.usage.cachedWriteTokens + nudgeOutcome.usage.cachedWriteTokens,
-              thoughtTokens: outcome.usage.thoughtTokens + nudgeOutcome.usage.thoughtTokens,
-              totalTokens: outcome.usage.totalTokens + nudgeOutcome.usage.totalTokens,
-              costTotal: outcome.usage.costTotal + nudgeOutcome.usage.costTotal,
-            },
-          };
+          outcome = mergeAcpPromptOutcomes(outcome, nudgeOutcome);
           this.flushSteer(turnState);
           while (turnState.inFlightSteerPromises.length) {
-            outcome = await turnState.inFlightSteerPromises.shift()!;
+            outcome = mergeAcpPromptOutcomes(outcome, await turnState.inFlightSteerPromises.shift()!);
             this.flushSteer(turnState);
+          }
+          if (turnState.pendingSteerMessages.length === 0) {
+            turnState.unconsumedSteer = false;
           }
         }
       }
@@ -815,6 +958,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
       this.activePhotoSender = null;
       this.browserRuntime?.setPhotoSender(null);
       this.liveTraceTracker?.finish(liveTraceId);
+      this.flushPendingToolSyncIfIdle();
     }
 
     const latencyMs = Math.max(1, Math.round(performance.now() - turnStartPerf));
@@ -850,6 +994,20 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
     }
 
     if (!outcome || turnState.abortedByStop || outcome.stopReason === "cancelled") {
+      if (turnState.sentBubbles.length > 0) {
+        const persistedContent = joinPersistedBubbles(turnState.sentBubbles, {
+          enabled: this.hatoConfig.gateway.bubbles.enabled,
+          delimiter: this.hatoConfig.gateway.bubbles.delimiter,
+        });
+        const savedAssistant = this.repo.appendRawMessage({
+          canonicalUserId,
+          channel: batch.originChannel,
+          role: "assistant",
+          content: persistedContent,
+          createdAt: Math.max(Date.now(), turnState.lastUserCreatedAt + 1),
+        });
+        trackBoundedId(this.ownPersistedMsgIds, savedAssistant.id);
+      }
       const cancelTiming = this.computeOutcomeTiming(outcome, turnStartPerf);
       return {
         rawText: "",
@@ -968,6 +1126,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
       canonicalUserId: params.canonicalUserId,
       baseTimezone: this.hatoConfig.owner.timezone,
       quietHours: this.hatoConfig.owner.quiet_hours,
+      activeChannel: params.channel,
     });
     const narrationParts = [
       params.persistEvent !== false
@@ -1017,6 +1176,10 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
         const parts = this.splitAgyReplyText(trimmed, sentBubbles.length);
         if (parts.length > 0) {
           sentBubbles.push(...parts);
+          return {
+            deliveredTo: params.channel,
+            bubbles: parts.length,
+          };
         }
       },
       onNoReply: () => {
@@ -1064,21 +1227,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
         const nudgeOutcome = await this.acpSession.sendPrompt([{ type: "text", text: nudgeText }], {
           silentTimeoutMs: Math.min(loopCfg.agy.silentTimeoutMs, 45_000),
         });
-        outcome = {
-          ...nudgeOutcome,
-          deniedBuiltinTools: [
-            ...new Set([...deniedList, ...nudgeOutcome.deniedBuiltinTools]),
-          ],
-          usage: {
-            inputTokens: outcome.usage.inputTokens + nudgeOutcome.usage.inputTokens,
-            outputTokens: outcome.usage.outputTokens + nudgeOutcome.usage.outputTokens,
-            cachedReadTokens: outcome.usage.cachedReadTokens + nudgeOutcome.usage.cachedReadTokens,
-            cachedWriteTokens: outcome.usage.cachedWriteTokens + nudgeOutcome.usage.cachedWriteTokens,
-            thoughtTokens: outcome.usage.thoughtTokens + nudgeOutcome.usage.thoughtTokens,
-            totalTokens: outcome.usage.totalTokens + nudgeOutcome.usage.totalTokens,
-            costTotal: outcome.usage.costTotal + nudgeOutcome.usage.costTotal,
-          },
-        };
+        outcome = mergeAcpPromptOutcomes(outcome, nudgeOutcome);
       }
       this.recordTurnTraceMetrics({
         canonicalUserId: params.canonicalUserId,
@@ -1136,6 +1285,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
       this.browserRuntime?.setPhotoSender(null);
       this.activeNarrationToolCalls = null;
       this.liveTraceTracker?.finish(liveTraceId);
+      this.flushPendingToolSyncIfIdle();
     }
   }
 

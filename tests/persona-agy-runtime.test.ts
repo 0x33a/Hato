@@ -875,7 +875,9 @@ hindsight_llm = "faux-provider/faux-persona-1"
       writeFileSync(seenPromptsPath + ".finish-prompt", "");
       expect((await turn).bubbles).toEqual(["收到插话"]);
       const seen: string[] = JSON.parse(readFileSync(seenPromptsPath, "utf8"));
-      expect(seen.filter((entry) => entry.includes(message.text))).toEqual([message.text]);
+      expect(seen.filter((entry) => entry.includes(message.text))).toEqual([
+        `[via TG] ${message.text}`,
+      ]);
       expect(repo.listRecentMessages("owner").filter((entry) => entry.platformMsgId === message.platformMsgId)).toHaveLength(1);
     } finally {
       await close();
@@ -896,7 +898,7 @@ hindsight_llm = "faux-provider/faux-persona-1"
       expect(next.bubbles).toEqual(["第一条", "第二条"]);
       const seen: string[] = JSON.parse(readFileSync(seenPromptsPath, "utf8"));
       expect(seen).toHaveLength(1);
-      expect(seen[0]).toStartWith("next turn");
+      expect(seen[0]).toStartWith("[via TG] next turn");
     } finally {
       await close();
     }

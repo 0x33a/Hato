@@ -328,6 +328,7 @@ export interface PersonaAcpSessionOptions {
   getProxyEnv?: () => Record<string, string>;
   customEnv?: Record<string, string>;
   acpLogFilePath?: string;
+  onModelGenerationActivity?: () => void;
 }
 
 const ACP_EXECUTOR_ERROR_RE =
@@ -516,6 +517,23 @@ export class PersonaAcpSession {
     return this.activePromptSeq;
   }
 
+  /**
+   * Resolves the seq slot that should receive asynchronous notifications/permission denials
+   * even when an overlapping steer prompt settles earlier than the primary prompt.
+   */
+  private resolveCurrentInFlightSeq(): number | null {
+    if (this.deniedToolsBySeq.has(this.activePromptSeq)) {
+      return this.activePromptSeq;
+    }
+    let latest: number | null = null;
+    for (const seq of this.deniedToolsBySeq.keys()) {
+      if (latest === null || seq > latest) {
+        latest = seq;
+      }
+    }
+    return latest;
+  }
+
   private spawnAndConnect(): void {
     const args = this.options.extraArgs
       ? [...this.options.extraArgs]
@@ -551,7 +569,8 @@ export class PersonaAcpSession {
       if (this.stderrBuffer.length > 4096) {
         this.stderrBuffer = this.stderrBuffer.slice(-4096);
       }
-      const seqLines = this.stderrLinesBySeq.get(this.activePromptSeq);
+      const targetSeq = this.resolveCurrentInFlightSeq();
+      const seqLines = targetSeq !== null ? this.stderrLinesBySeq.get(targetSeq) : undefined;
       if (!seqLines) return;
       for (const line of lines) {
         const trimmed = line.trim();
@@ -570,34 +589,40 @@ export class PersonaAcpSession {
         this.lastActivityAt = Date.now();
         const update = ctx.params.update as unknown as Record<string, unknown>;
         const kind = update.sessionUpdate;
+        const targetSeq = this.resolveCurrentInFlightSeq();
         if (
-          this.activePromptSeq > 0 &&
-          !this.updateErrorBySeq.has(this.activePromptSeq) &&
+          targetSeq !== null &&
+          !this.updateErrorBySeq.has(targetSeq) &&
           ((typeof kind === "string" && /error/i.test(kind)) || Boolean(update.error))
         ) {
           const msg = extractSessionUpdateErrorMessage(update);
           if (msg) {
-            this.updateErrorBySeq.set(this.activePromptSeq, msg);
+            this.updateErrorBySeq.set(targetSeq, msg);
           }
         }
         if (
-          this.textDeltasBySeq.has(this.activePromptSeq) &&
-          !this.firstTokenAtBySeq.has(this.activePromptSeq) &&
+          targetSeq !== null &&
+          this.textDeltasBySeq.has(targetSeq) &&
+          !this.firstTokenAtBySeq.has(targetSeq) &&
           (kind === "agent_thought_chunk" ||
             kind === "agent_message_chunk" ||
             kind === "tool_call" ||
             kind === "tool_call_update")
         ) {
-          this.firstTokenAtBySeq.set(this.activePromptSeq, Date.now());
+          this.firstTokenAtBySeq.set(targetSeq, Date.now());
+        }
+        if (kind === "agent_thought_chunk" || kind === "agent_message_chunk") {
+          this.options.onModelGenerationActivity?.();
         }
         if (
+          targetSeq !== null &&
           kind === "agent_message_chunk" &&
           update.content &&
           typeof update.content === "object"
         ) {
           const content = update.content as { type?: string; text?: string };
           if (content.type === "text" && typeof content.text === "string") {
-            const buf = this.textDeltasBySeq.get(this.activePromptSeq);
+            const buf = this.textDeltasBySeq.get(targetSeq);
             if (buf) buf.push(content.text);
           }
         }
@@ -620,7 +645,8 @@ export class PersonaAcpSession {
           }
         } else {
           logWarn("PERSONA", `ACP denied builtin tool (${decision.toolLabel})`);
-          const denied = this.deniedToolsBySeq.get(this.activePromptSeq);
+          const targetSeq = this.resolveCurrentInFlightSeq();
+          const denied = targetSeq !== null ? this.deniedToolsBySeq.get(targetSeq) : undefined;
           if (denied && !denied.includes(decision.toolLabel)) {
             denied.push(decision.toolLabel);
           }

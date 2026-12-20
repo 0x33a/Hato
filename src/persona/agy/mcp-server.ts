@@ -15,6 +15,7 @@ export const AGY_CORE_TOOL_NAMES = new Set([
   "inspect_tickets",
   "cancel_ticket",
   "send_file",
+  "send_message",
   "read_artifact",
   "schedule_care",
   "list_schedules",
@@ -24,13 +25,28 @@ export const AGY_CORE_TOOL_NAMES = new Set([
 
 export type HatoReplyOutcome =
   | void
-  | { suppressed?: boolean; reason?: string; rejected?: boolean; message?: string };
+  | {
+      suppressed?: boolean;
+      reason?: string;
+      rejected?: boolean;
+      message?: string;
+      deliveredTo?: string;
+      bubbles?: number;
+    };
 
 export type HatoNoReplyOutcome = void | { rejected?: boolean; message?: string };
+
+export type HatoBeforeToolCallOutcome = void | { shortCircuitText: string };
 
 export interface HatoToolsTurnSink {
   onReply: (text: string) => Promise<HatoReplyOutcome> | HatoReplyOutcome;
   onNoReply: (reason?: string) => Promise<HatoNoReplyOutcome> | HatoNoReplyOutcome;
+  onBeforeToolCall?: (
+    toolName: string,
+    args: Record<string, unknown>,
+  ) => Promise<HatoBeforeToolCallOutcome> | HatoBeforeToolCallOutcome;
+  onAfterToolCall?: (toolName: string) => void;
+  signal?: AbortSignal;
 }
 
 export interface HatoToolsHttpMcpServerOptions {
@@ -79,6 +95,7 @@ function formatAgentToolResultText(result: unknown): string {
 export class HatoToolsHttpMcpServer {
   private readonly bearerToken = randomBytes(24).toString("hex");
   private readonly transports = new Map<string, WebStandardStreamableHTTPServerTransport>();
+  private readonly activeToolControllers = new Set<AbortController>();
   private readonly server: ReturnType<typeof Bun.serve>;
   private coreToolsOnly: boolean;
   private turnSink: HatoToolsTurnSink | null = null;
@@ -108,6 +125,16 @@ export class HatoToolsHttpMcpServer {
 
   setTurnSink(sink: HatoToolsTurnSink | null): void {
     this.turnSink = sink;
+  }
+
+  abortInFlightTools(reason?: unknown): number {
+    const controllers = [...this.activeToolControllers];
+    for (const controller of controllers) {
+      if (!controller.signal.aborted) {
+        controller.abort(reason ?? new Error("Tool call aborted"));
+      }
+    }
+    return controllers.length;
   }
 
   setCoreToolsOnly(value: boolean): void {
@@ -243,6 +270,12 @@ export class HatoToolsHttpMcpServer {
             ],
           };
         }
+        if (outcome && (outcome.deliveredTo || outcome.bubbles !== undefined)) {
+          const metaParts: string[] = [];
+          if (outcome.deliveredTo) metaParts.push(`delivered_to=${outcome.deliveredTo}`);
+          if (outcome.bubbles !== undefined) metaParts.push(`bubbles=${outcome.bubbles}`);
+          return { content: [{ type: "text", text: `ok (${metaParts.join(", ")})` }] };
+        }
         return { content: [{ type: "text", text: "ok" }] };
       }
 
@@ -272,8 +305,33 @@ export class HatoToolsHttpMcpServer {
         };
       }
 
+      const sink = this.turnSink;
+      const preCheck = await sink?.onBeforeToolCall?.(name, args);
+      if (preCheck?.shortCircuitText) {
+        this.options.onToolActivity?.();
+        return {
+          content: [{ type: "text", text: preCheck.shortCircuitText }],
+        };
+      }
+
       const callId = `mcp_call_${++this.callSeq}`;
       const controller = new AbortController();
+      this.activeToolControllers.add(controller);
+
+      const turnSignal = sink?.signal;
+      const onTurnAbort = () => {
+        if (!controller.signal.aborted) {
+          controller.abort(turnSignal?.reason ?? new Error("Turn aborted"));
+        }
+      };
+      if (turnSignal) {
+        if (turnSignal.aborted) {
+          onTurnAbort();
+        } else {
+          turnSignal.addEventListener("abort", onTurnAbort, { once: true });
+        }
+      }
+
       this.options.onToolActivity?.();
       const keepalive = this.options.onToolActivity
         ? setInterval(() => {
@@ -298,6 +356,11 @@ export class HatoToolsHttpMcpServer {
         };
       } finally {
         if (keepalive) clearInterval(keepalive);
+        if (turnSignal) {
+          turnSignal.removeEventListener("abort", onTurnAbort);
+        }
+        this.activeToolControllers.delete(controller);
+        sink?.onAfterToolCall?.(name);
         this.options.onToolActivity?.();
       }
     });
@@ -306,6 +369,7 @@ export class HatoToolsHttpMcpServer {
   }
 
   async close(): Promise<void> {
+    this.abortInFlightTools(new Error("MCP server closed"));
     for (const transport of this.transports.values()) {
       try {
         await transport.close();

@@ -196,6 +196,7 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
             path: string;
             caption?: string;
             channel?: "current" | "tg" | "qq";
+            signal?: AbortSignal;
           }) => {
             const explicit = input.channel && input.channel !== "current" ? input.channel : undefined;
             const targetChannel = explicit ?? deps.getActiveTurnOriginChannel();
@@ -204,6 +205,7 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
               strictChannel: Boolean(explicit),
               path: input.path,
               caption: input.caption,
+              signal: input.signal,
             });
             if (res.ok) {
               deps.onSentFile({
@@ -225,6 +227,7 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
             text?: string;
             filePath?: string;
             caption?: string;
+            signal?: AbortSignal;
           }) => {
             const res = await host.sendMessage!({
               canonicalUserId,
@@ -232,6 +235,7 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
               text: input.text,
               filePath: input.filePath,
               caption: input.caption,
+              signal: input.signal,
             });
             if (res.ok && input.filePath && input.channel !== "web") {
               deps.onSentFile({

@@ -342,9 +342,10 @@ export class QqAdapter implements ChannelAdapter {
     logInfo("QQ", "QQ Official Bot gateway stopped");
   }
 
-  private async runWithRetry<T>(fn: () => Promise<T>): Promise<T> {
+  private async runWithRetry<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     return retryWithBackoff(fn, {
       policy: resolveGatewayRetryConfig(this.config),
+      signal,
     });
   }
 
@@ -511,24 +512,38 @@ export class QqAdapter implements ChannelAdapter {
     localPath: string,
     filename: string,
     caption?: string,
+    signal?: AbortSignal,
   ): Promise<void> {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error("QQ sendFile aborted");
+    }
     const buf = readFileSync(localPath);
     const isImage = /\.(png|jpe?g|webp|gif)$/i.test(filename);
     const fileType = isImage ? QQ_MEDIA_TYPE_IMAGE : QQ_MEDIA_TYPE_FILE;
-    const uploaded = await this.runWithRetry(() =>
-      this.client.uploadC2CMediaChunked(platformUserId, buf, filename, fileType),
+    const uploaded = await this.runWithRetry(
+      () => this.client.uploadC2CMediaChunked(platformUserId, buf, filename, fileType, signal),
+      signal,
     );
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error("QQ sendFile aborted");
+    }
     const passive = this.resolvePassiveReply(platformUserId);
-    await this.runWithRetry(() =>
-      this.client.sendC2CMessage(platformUserId, {
-        content: caption ?? "",
-        msg_type: 7,
-        media: {
-          file_type: fileType,
-          file_info: uploaded.file_info,
-        },
-        ...(passive ? passive : {}),
-      }),
+    await this.runWithRetry(
+      () =>
+        this.client.sendC2CMessage(
+          platformUserId,
+          {
+            content: caption ?? "",
+            msg_type: 7,
+            media: {
+              file_type: fileType,
+              file_info: uploaded.file_info,
+            },
+            ...(passive ? passive : {}),
+          },
+          signal,
+        ),
+      signal,
     );
     console.log(
       formatGatewayMessageLog({

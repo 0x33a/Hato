@@ -218,7 +218,13 @@ export function buildDeliveryTools(params: PersonaReadOnlyToolsParams): AgentToo
       description:
         "Send a local file to the current chat or a target channel (tg / qq). Call when the user requests a file or when delivering a generated artifact. If you provide a caption, do not repeat the same wording in your follow-up chat bubbles.",
       parameters: SendFileParams,
-      async execute(_toolCallId, input) {
+      async execute(_toolCallId, input, signal) {
+        if (signal?.aborted) {
+          return {
+            content: [{ type: "text", text: "文件发送已取消。" }],
+            details: { ok: false, aborted: true, path: resolve(input.path.trim() || ".") },
+          };
+        }
         try {
           const checked = await authorizeOutboundFile(params, {
             rawPath: input.path,
@@ -232,12 +238,19 @@ export function buildDeliveryTools(params: PersonaReadOnlyToolsParams): AgentToo
             path: checked.resolved,
             caption: input.caption,
             channel: input.channel,
+            signal,
           });
           return {
             content: [{ type: "text", text: res.message }],
             details: { ok: res.ok, path: checked.resolved, channel: input.channel ?? "current" },
           };
         } catch (err) {
+          if (signal?.aborted) {
+            return {
+              content: [{ type: "text", text: "文件发送已取消。" }],
+              details: { ok: false, aborted: true, path: resolve(input.path.trim() || ".") },
+            };
+          }
           return {
             content: [
               {
@@ -260,7 +273,13 @@ export function buildDeliveryTools(params: PersonaReadOnlyToolsParams): AgentToo
       description:
         "Send a text message and/or local file (image, attachment) to a target channel (tg, qq, or web), useful for cross-platform delivery.",
       parameters: SendMessageParams,
-      async execute(_toolCallId, input) {
+      async execute(_toolCallId, input, signal) {
+        if (signal?.aborted) {
+          return {
+            content: [{ type: "text", text: "跨平台发送已取消。" }],
+            details: { ok: false, aborted: true, channel: input.channel },
+          };
+        }
         const text = input.text?.trim() || undefined;
         const rawFile = input.file_path?.trim();
         let resolvedFile: string | undefined;
@@ -289,12 +308,19 @@ export function buildDeliveryTools(params: PersonaReadOnlyToolsParams): AgentToo
             text,
             filePath: resolvedFile,
             caption: input.caption?.trim() || undefined,
+            signal,
           });
           return {
             content: [{ type: "text", text: res.message }],
             details: { ok: res.ok, channel: input.channel, path: resolvedFile },
           };
         } catch (err) {
+          if (signal?.aborted) {
+            return {
+              content: [{ type: "text", text: "跨平台发送已取消。" }],
+              details: { ok: false, aborted: true, channel: input.channel, path: resolvedFile },
+            };
+          }
           return {
             content: [
               {

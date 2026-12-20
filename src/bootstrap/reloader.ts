@@ -117,6 +117,7 @@ export function captureReloadSnapshot(
   const mcpServers = mcpConfig
     ? Object.fromEntries(mcpEntries.map((entry) => [entry.name, buildMcpServerSignature(entry)]))
     : undefined;
+  const promptRuleWarnings = personaRuntime.getPromptBudgetWarnings?.() ?? [];
   return {
     hatoConfig: config,
     slots: resolveEffectiveSlotViews(config, modelRegistry).map((s) => ({
@@ -130,6 +131,7 @@ export function captureReloadSnapshot(
     })),
     availableTargets: modelRegistry.listTargets(),
     promptText: personaRuntime.getBasePersonaPrompt(),
+    ...(promptRuleWarnings.length > 0 ? { promptRuleWarnings } : {}),
     secretFingerprints,
     ...(mcpServers !== undefined ? { mcpServers } : {}),
   };
@@ -240,6 +242,9 @@ export function createRuntimeReloader(deps: RuntimeReloaderDeps) {
       })),
       proxyCount: nextConfig.network?.proxies?.length ?? 0,
       changes,
+      ...(nextSnapshot.promptRuleWarnings?.length
+        ? { warnings: [...nextSnapshot.promptRuleWarnings] }
+        : {}),
     };
   };
 }

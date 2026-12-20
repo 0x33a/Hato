@@ -372,7 +372,7 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
       },
     },
 
-    sendFile: async ({ channel, strictChannel, path, caption }) => {
+    sendFile: async ({ channel, strictChannel, path, caption, signal }) => {
       if (channel === "web") {
         return {
           ok: false,
@@ -388,7 +388,7 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
           message: `${channel.toUpperCase()} 网关未就绪或未绑定 owner，无法发送文件: ${path}`,
         };
       }
-      await outbound.adapter.sendFile(outbound.targetId, path, basename(path), caption);
+      await outbound.adapter.sendFile(outbound.targetId, path, basename(path), caption, signal);
       deps.narrationSentFilesByTarget.get(`${outbound.channel}:${outbound.targetId}`)?.add(resolve(path));
       return {
         ok: true,
@@ -396,7 +396,7 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
       };
     },
 
-    sendMessage: async ({ canonicalUserId, channel, text, filePath, caption }) => {
+    sendMessage: async ({ canonicalUserId, channel, text, filePath, caption, signal }) => {
       const trimmedText = text?.trim();
       if (channel === "web") {
         if (trimmedText) {
@@ -408,6 +408,7 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
             createdAt: Date.now(),
           });
           deps.getPersonaRuntime().refreshTranscriptFromDb();
+          deps.getWebConsoleServer()?.notifyChatHistoryUpdated("send_message");
         }
         if (filePath && !trimmedText) {
           return {
@@ -443,7 +444,7 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
             message: `${channel.toUpperCase()} 网关当前不支持发送文件: ${filePath}`,
           };
         }
-        await outbound.adapter.sendFile(outbound.targetId, filePath, basename(filePath), caption);
+        await outbound.adapter.sendFile(outbound.targetId, filePath, basename(filePath), caption, signal);
         deps.narrationSentFilesByTarget
           .get(`${outbound.channel}:${outbound.targetId}`)
           ?.add(resolve(filePath));

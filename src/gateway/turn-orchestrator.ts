@@ -32,7 +32,8 @@ export interface TurnOrchestratorDeps {
   >;
   ticketCoordinator: Pick<TicketCoordinator, "tryRouteInboundToTicket">;
   stickerService: Pick<StickerService, "isCollectMode" | "saveFromLocalFile">;
-  memoryCurator: Pick<MemoryCurator, "recordInteraction">;
+  memoryCurator: Pick<MemoryCurator, "recordInteraction"> &
+    Partial<Pick<MemoryCurator, "recordInterruption">>;
 }
 
 export interface InboundMessageDispatchParams {
@@ -53,7 +54,8 @@ export class TurnOrchestrator {
   hasPendingInput(canonicalUserId: string): boolean {
     return (
       this.deps.debouncer.hasPending(canonicalUserId) ||
-      (this.queuedBatchesByUser.get(canonicalUserId)?.length ?? 0) > 0
+      (this.queuedBatchesByUser.get(canonicalUserId)?.length ?? 0) > 0 ||
+      Boolean(this.deps.getPersonaRuntime().hasPendingSteer?.(canonicalUserId))
     );
   }
 
@@ -186,6 +188,7 @@ export class TurnOrchestrator {
                 earlySentIds,
               );
             }
+            this.deps.memoryCurator.recordInterruption?.(uid);
             logInfo("PERSONA", `aborted active turn by /stop for ${uid}`);
             return;
           }

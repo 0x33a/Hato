@@ -582,6 +582,7 @@ export class PersonaRuntime implements IPersonaRuntime {
    * Reset in-memory session transcript and cached turn snapshot after /new.
    */
   resetSession(): void {
+    this.reloadPrompt();
     this.lastTimeCardSnapshot = "";
     this.lastCompletedEphemeralTail = null;
     this.sessionInjectedMemoryIds.clear();

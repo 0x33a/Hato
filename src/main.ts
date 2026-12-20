@@ -398,6 +398,9 @@ async function main(): Promise<void> {
       dedup.set("persona_turn", { id: "persona_turn", briefTitle: "当前主脑回复/工具调用" });
     }
     const stopped = [...dedup.values()];
+    if (stopped.length > 0) {
+      memoryCurator.recordInterruption(canonicalUserId);
+    }
     const nonCancellable = coordRes.nonCancellable;
     const exitUnconfirmed = coordRes.exitUnconfirmed ?? [];
     const message = formatBulkStopMessage(stopped, nonCancellable, exitUnconfirmed);
@@ -668,7 +671,7 @@ async function main(): Promise<void> {
         baseUrl: updated.model.baseUrl,
       };
     },
-    reloadAll,
+    reloadAll: () => configMutation.reloadRuntime(),
     forceCompact: (uid: string) => compactionManager.runIdleCommit(uid),
     renderMarkdownImage: (markdown: string, options?: { theme?: "light" | "dark" }) =>
       markdownRenderer.render(markdown, options),

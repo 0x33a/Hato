@@ -29,6 +29,8 @@ import {
   deletePromptBlock,
   loadLayeredPrompts,
   normalizePromptBlockFilename,
+  syncPromptConfigAfterDeleteBlock,
+  syncPromptConfigAfterUpsertBlock,
   upsertPromptBlock,
 } from "../persona/prompts.js";
 import { formatSkillsIndexBlock, loadZoneSkills } from "../skills/loader.js";
@@ -166,7 +168,25 @@ export async function handleSaveHato(
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
-  const payload = (await readJsonBody(req)) as { config?: unknown };
+  const payload = (await readJsonBody(req)) as {
+    config?: unknown;
+    preserveSections?: unknown;
+  };
+  const preserveSet = new Set(
+    Array.isArray(payload.preserveSections)
+      ? payload.preserveSections
+          .filter((item): item is string => typeof item === "string")
+          .map((item) => item.trim().toLowerCase())
+      : [],
+  );
+  const rawConfigRecord =
+    payload.config && typeof payload.config === "object" && !Array.isArray(payload.config)
+      ? (payload.config as Record<string, unknown>)
+      : null;
+  const shouldPreservePrompts =
+    preserveSet.has("prompts") ||
+    (rawConfigRecord !== null && rawConfigRecord.prompts === undefined);
+
   const validated = validateHatoConfigObject(payload.config, deps.hatoConfigPath);
   try {
     assertAgyPersonaCompliance(validated);
@@ -181,11 +201,27 @@ export async function handleSaveHato(
       "Set the Web Console token before saving this authentication or bind configuration.",
     );
   }
-  const writeRes = await deps.configMutation.writeHatoConfigAndReload(validated, { backup: true });
+  const writeRes = await deps.configMutation.patchHatoConfigAndReload(
+    (base) => {
+      if (!shouldPreservePrompts) {
+        return validated;
+      }
+      const merged: HatoConfig = {
+        ...validated,
+        ...(base.prompts !== undefined ? { prompts: structuredClone(base.prompts) } : {}),
+      };
+      if (base.prompts === undefined) {
+        delete merged.prompts;
+      }
+      return validateHatoConfigObject(merged, deps.hatoConfigPath);
+    },
+    { backup: true },
+  );
   sendJson(res, 200, {
     ok: true,
     path: writeRes.path,
     backupPath: writeRes.backupPath,
+    hatoConfig: writeRes.config,
     ...writeRes.reload,
   });
 }
@@ -428,29 +464,18 @@ export async function handleUpsertPromptBlock(
   const { blockRes, reloadRes } = await deps.configMutation.runExclusive(async () => {
     const hato = deps.getConfig();
     const writtenBlock = upsertPromptBlock(hato.paths.prompts_dir, rawName, content);
-    const token = `block:${writtenBlock.name}`;
-    const bare = writtenBlock.name.endsWith(".md") ? writtenBlock.name.slice(0, -3) : writtenBlock.name;
+    const synced = syncPromptConfigAfterUpsertBlock({
+      order: resolvePromptOrder(hato),
+      disabled: resolvePromptDisabled(hato),
+      blockFilename: writtenBlock.name,
+      enabled: typeof enabledInput === "boolean" ? enabledInput : undefined,
+    });
 
-    const currentOrder = resolvePromptOrder(hato);
-    const nextOrder = [...currentOrder];
-    const hasWildcard = nextOrder.includes("blocks");
-    const hasExplicit = nextOrder.some((t) => t === token || t === `block:${bare}`);
-    if (!hasWildcard && !hasExplicit) {
-      nextOrder.push(token);
-    }
-
-    let nextDisabled = [...resolvePromptDisabled(hato)];
-    if (typeof enabledInput === "boolean") {
-      nextDisabled = nextDisabled.filter(
-        (t) => t !== token && t !== `block:${bare}` && t !== writtenBlock.name && t !== bare,
-      );
-      if (!enabledInput) {
-        nextDisabled.push(token);
-      }
-    }
-
-    if (nextOrder.length !== currentOrder.length || typeof enabledInput === "boolean") {
-      persistPromptsSectionUnqueued(deps, { order: nextOrder, disabled: nextDisabled });
+    if (synced.changed) {
+      persistPromptsSectionUnqueued(deps, {
+        order: synced.order,
+        disabled: synced.disabled,
+      });
     }
     const reload = await deps.reloadAll();
     return { blockRes: writtenBlock, reloadRes: reload };
@@ -491,23 +516,20 @@ export async function handleDeletePromptBlock(
   const out = await deps.configMutation.runExclusive(async () => {
     const hato = deps.getConfig();
     const filename = normalizePromptBlockFilename(rawName);
-    const bare = filename.endsWith(".md") ? filename.slice(0, -3) : filename;
-    const token = `block:${filename}`;
     const delRes = deletePromptBlock(hato.paths.prompts_dir, filename);
     if (!delRes.deleted) {
       return { missing: true as const, filename };
     }
 
-    const currentOrder = resolvePromptOrder(hato);
-    const currentDisabled = resolvePromptDisabled(hato);
-    const isMatch = (t: string) =>
-      t === token || t === `block:${bare}` || t === filename || t === bare;
-    const nextOrder = currentOrder.filter((t) => !isMatch(t));
-    const nextDisabled = currentDisabled.filter((t) => !isMatch(t));
-    if (nextOrder.length !== currentOrder.length || nextDisabled.length !== currentDisabled.length) {
+    const synced = syncPromptConfigAfterDeleteBlock({
+      order: resolvePromptOrder(hato),
+      disabled: resolvePromptDisabled(hato),
+      blockFilename: filename,
+    });
+    if (synced.changed) {
       persistPromptsSectionUnqueued(deps, {
-        order: nextOrder.length > 0 ? nextOrder : ["blocks", "system", "soul"],
-        disabled: nextDisabled,
+        order: synced.order,
+        disabled: synced.disabled,
       });
     }
     const reloadRes = await deps.reloadAll();

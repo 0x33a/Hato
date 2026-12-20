@@ -376,6 +376,9 @@ export class WebConsoleServer {
 
             if (this.stopped || output.abortedByStop || turnEntry?.cancelled) {
               if (turnEntry) turnEntry.status = "cancelled";
+              if (!this.stopped) {
+                deps.getMemoryCurator?.()?.recordInterruption(uid);
+              }
               safeEmit({ type: "aborted", turnId: turnEntry?.turnId });
               return;
             }

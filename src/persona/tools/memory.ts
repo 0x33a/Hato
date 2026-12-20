@@ -88,7 +88,7 @@ export function buildMemoryTools(params: PersonaReadOnlyToolsParams): AgentTool<
             const roleLabel =
               m.role === "user" ? "用户" : m.role === "assistant" ? "助手" : "事件";
             const clipped = m.content.replace(/\s+/g, " ").trim().slice(0, 260);
-            lines.push(`- [${m.sessionId} · ${stamp}] ${roleLabel}: ${clipped}`);
+            lines.push(`- [${m.sessionId} · ${stamp} · ${m.channel}] ${roleLabel}: ${clipped}`);
           }
         }
 

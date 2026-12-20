@@ -16,6 +16,7 @@ export interface ReloadSnapshot {
   slots: readonly ReloadSlotSnapshot[];
   availableTargets: readonly string[];
   promptText?: string;
+  promptRuleWarnings?: readonly string[];
   secretFingerprints?: Readonly<Record<string, string>>;
   mcpServers?: Readonly<Record<string, string>>;
 }
@@ -47,7 +48,19 @@ export function collectReloadDiff(prev: ReloadSnapshot, next: ReloadSnapshot): s
   );
 
   if (prev.promptText !== undefined && next.promptText !== undefined && prev.promptText !== next.promptText) {
-    changes.push(`人设提示词: 已更新（${prev.promptText.length} -> ${next.promptText.length} 字符）`);
+    const prevBytes = Buffer.byteLength(prev.promptText, "utf8");
+    const nextBytes = Buffer.byteLength(next.promptText, "utf8");
+    changes.push(
+      `人设提示词: 已更新（${prev.promptText.length} -> ${next.promptText.length} 字符，${prevBytes} -> ${nextBytes} B）`,
+    );
+  }
+
+  if (next.promptRuleWarnings && next.promptRuleWarnings.length > 0) {
+    for (const warning of new Set(next.promptRuleWarnings)) {
+      if (warning.trim()) {
+        changes.push(warning.trim());
+      }
+    }
   }
 
   if (prev.secretFingerprints && next.secretFingerprints) {

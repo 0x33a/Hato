@@ -13,8 +13,9 @@ Strictly follow these rules:
    - `persona`: Personal life facts, daily routines, food/entertainment/lifestyle preferences, relationships, emotional states, personal plans, and non-technical agreements.
    - `tech`: Operating system, programming languages, libraries/frameworks, server/network setup, project architecture preferences, and coding/automation habits.
    - Never place personal life/emotional details into `tech`, and never place pure technical environment details into `persona`.
-4. **Denoise & Concise Third-Person Phrasing**:
+4. **Denoise, Ignore Misunderstandings & Concise Third-Person Phrasing**:
    - Ignore pure phatic greetings/acks ("good morning", "haha", "ok", "早安", "收到"), temporary slips, and low-value conversational filler.
+   - **NEVER** extract long-term preferences or facts from cancelled/aborted turns, unresolved misunderstandings, or utterances immediately contradicted/corrected by `[USER]` (e.g. "不不不", "不是不是", "搞错了", "不是这个意思", `/stop`). Only retain stable, clearly confirmed user preferences.
    - Write each fact as a standalone, self-contained third-person objective statement (in the user's primary language, e.g. Chinese if the conversation is in Chinese), leaving no dangling pronouns ("this", "that"). If nothing in the segment is worth long-term retention, return empty arrays `[]` for both banks.
 5. **Proactive Care Follow-ups (`open_loops`, optional)**:
    - Only add an item to `open_loops` when `[USER]` explicitly mentions an upcoming personal event, appointment, exam, trip, illness/recovery, or explicitly asks to be reminded/checked in on later.

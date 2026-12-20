@@ -1337,11 +1337,14 @@ export const api = {
       sessionId ? `/api/chat/history?sessionId=${encodeURIComponent(sessionId)}` : "/api/chat/history",
     ),
   getConfig: () => requestJson<ConfigSnapshotResponse>("/api/config"),
-  saveHatoConfig: (config: HatoConfig) =>
+  saveHatoConfig: (config: HatoConfig, opts?: { preserveSections?: Array<"prompts"> }) =>
     requestJson<SaveConfigResponse>("/api/config/hato", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ config }),
+      body: JSON.stringify({
+        config,
+        ...(opts?.preserveSections?.length ? { preserveSections: opts.preserveSections } : {}),
+      }),
     }),
   saveModelsConfig: (config: ModelsFileConfig) =>
     requestJson<SaveConfigResponse>("/api/config/models", {

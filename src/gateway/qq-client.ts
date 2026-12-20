@@ -365,11 +365,13 @@ export class QqOpenApiClient {
   async sendC2CMessage(
     userOpenId: string,
     req: QqSendMessageRequest,
+    signal?: AbortSignal,
   ): Promise<QqSendMessageResponse> {
     return this.request<QqSendMessageResponse>(
       "POST",
       `/v2/users/${encodeURIComponent(userOpenId)}/messages`,
       req,
+      signal,
     );
   }
 
@@ -382,7 +384,15 @@ export class QqOpenApiClient {
     data: Buffer,
     filename: string,
     fileType: number,
+    signal?: AbortSignal,
   ): Promise<QqUploadFileResponse> {
+    const throwIfAborted = () => {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error("QQ upload aborted");
+      }
+    };
+    throwIfAborted();
+
     const basePath = `/v2/users/${encodeURIComponent(userOpenId)}`;
     const md5Hex = createHash("md5").update(data).digest("hex");
     const sha1Hex = createHash("sha1").update(data).digest("hex");
@@ -401,6 +411,7 @@ export class QqOpenApiClient {
         sha1: sha1Hex,
         md5_10m: md510mHex,
       },
+      signal,
     );
 
     if (!prep.upload_id) {
@@ -410,33 +421,48 @@ export class QqOpenApiClient {
     const parts = [...(prep.parts ?? [])].sort((a, b) => a.index - b.index);
 
     for (const part of parts) {
+      throwIfAborted();
       const start = (part.index - 1) * blockSize;
       const end = Math.min(data.length, start + blockSize);
       const chunk = data.subarray(start, end);
       const chunkMd5 = createHash("md5").update(chunk).digest("hex");
 
       await this.proxyRouter.runWithScope("gateway.qq", async () => {
+        const timeoutSignal = AbortSignal.timeout(120_000);
+        const combinedSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
         const putResp = await fetch(part.presigned_url, {
           method: "PUT",
           body: new Uint8Array(chunk),
-          signal: AbortSignal.timeout(120_000),
+          signal: combinedSignal,
         });
         if (!putResp.ok) {
           throw new Error(`QQ presigned part ${part.index} PUT failed: HTTP ${putResp.status}`);
         }
       });
 
-      await this.request<unknown>("POST", `${basePath}/upload_part_finish`, {
-        upload_id: prep.upload_id,
-        part_index: part.index,
-        block_size: chunk.length,
-        md5: chunkMd5,
-      });
+      throwIfAborted();
+      await this.request<unknown>(
+        "POST",
+        `${basePath}/upload_part_finish`,
+        {
+          upload_id: prep.upload_id,
+          part_index: part.index,
+          block_size: chunk.length,
+          md5: chunkMd5,
+        },
+        signal,
+      );
     }
 
-    const done = await this.request<QqUploadFileResponse>("POST", `${basePath}/files`, {
-      upload_id: prep.upload_id,
-    });
+    throwIfAborted();
+    const done = await this.request<QqUploadFileResponse>(
+      "POST",
+      `${basePath}/files`,
+      {
+        upload_id: prep.upload_id,
+      },
+      signal,
+    );
     if (!done.file_info) {
       throw new Error("QQ files completion did not return file_info");
     }

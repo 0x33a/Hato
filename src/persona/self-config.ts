@@ -29,7 +29,11 @@ import {
 } from "../config/effective-slots.js";
 import type { ModelRegistry } from "../config/models.js";
 import { ConfigMutationService } from "../config/mutation.js";
-import { updateModelSlotInFile, updateModelSlotThinkingInFile } from "../config/store.js";
+import {
+  updateModelSlotInFile,
+  updateModelSlotThinkingInFile,
+  writeHatoConfig,
+} from "../config/store.js";
 import type { HatoRepository } from "../db/repo.js";
 import { logInfo } from "../utils/logger.js";
 import {
@@ -41,6 +45,8 @@ import {
 import {
   deletePromptBlock,
   loadLayeredPrompts,
+  syncPromptConfigAfterDeleteBlock,
+  syncPromptConfigAfterUpsertBlock,
   upsertPromptBlock,
   writeFileWithBackup,
 } from "./prompts.js";
@@ -987,21 +993,56 @@ export async function runSelfConfigAction(
     });
   }
 
+  const persistSyncedPromptsConfig = (
+    activeCfg: HatoConfig,
+    nextPrompts: { order: string[]; disabled: string[] },
+  ): void => {
+    const absConfigPath = resolve(deps.hatoConfigPath);
+    const base = existsSync(absConfigPath) ? loadHatoConfig(deps.hatoConfigPath) : activeCfg;
+    const cleanedOrder = nextPrompts.order.map((s) => s.trim()).filter(Boolean);
+    const cleanedDisabled = nextPrompts.disabled.map((s) => s.trim()).filter(Boolean);
+    const nextConfig: HatoConfig = {
+      ...base,
+      prompts: {
+        order: cleanedOrder,
+        ...(cleanedDisabled.length > 0 ? { disabled: cleanedDisabled } : {}),
+      },
+    };
+    const validated = validateHatoConfigObject(nextConfig, deps.hatoConfigPath);
+    writeHatoConfig(deps.hatoConfigPath, validated, { backup: true });
+  };
+
   if (input.action === "upsert_prompt_block") {
     const blockName = input.block_name!.trim();
     const content = input.content!.trim();
     return runWithPromptLock(async () => {
       const activeCfg = deps.getHatoConfig();
       const res = upsertPromptBlock(activeCfg.paths.prompts_dir, blockName, content);
+      const synced = syncPromptConfigAfterUpsertBlock({
+        order: resolvePromptOrder(activeCfg),
+        disabled: resolvePromptDisabled(activeCfg),
+        blockFilename: res.name,
+      });
+      if (synced.changed) {
+        persistSyncedPromptsConfig(activeCfg, {
+          order: synced.order,
+          disabled: synced.disabled,
+        });
+      }
       await deps.onReloadRuntime();
-      const summary = `已写入提示词块 blocks/${res.name} 并立即生效。`;
+      const summary = synced.changed
+        ? `已写入提示词块 blocks/${res.name}、同步 prompts.order 并立即生效。`
+        : `已写入提示词块 blocks/${res.name} 并立即生效。`;
       logInfo("SELF_CONFIG", `upserted prompt block blocks/${res.name} (${content.length} chars)`);
       return finishMutated({
         tier: 1,
         summary,
-        diff: [{ path: `prompts.blocks.${res.name}`, chars: content.length }],
+        diff: [
+          { path: `prompts.blocks.${res.name}`, chars: content.length },
+          ...(synced.changed ? [{ path: "prompts.order", after: synced.order }] : []),
+        ],
         backupPath: res.backupPath ?? null,
-        details: { ok: true, ...res },
+        details: { ok: true, ...res, orderUpdated: synced.changed },
       });
     });
   }
@@ -1018,15 +1059,33 @@ export async function runSelfConfigAction(
           details: { ok: false, ...res },
         };
       }
+      const synced = syncPromptConfigAfterDeleteBlock({
+        order: resolvePromptOrder(activeCfg),
+        disabled: resolvePromptDisabled(activeCfg),
+        blockFilename: res.name,
+      });
+      if (synced.changed) {
+        persistSyncedPromptsConfig(activeCfg, {
+          order: synced.order,
+          disabled: synced.disabled,
+        });
+      }
       await deps.onReloadRuntime();
-      const summary = `已删除提示词块 blocks/${res.name}（原文件已备份为 .bak）并热重载。`;
+      const summary = synced.changed
+        ? `已删除提示词块 blocks/${res.name}（原文件已备份为 .bak）、同步清理 prompts.order/disabled 并热重载。`
+        : `已删除提示词块 blocks/${res.name}（原文件已备份为 .bak）并热重载。`;
       logInfo("SELF_CONFIG", `deleted prompt block blocks/${res.name}`);
       return finishMutated({
         tier: 1,
         summary,
-        diff: [{ path: `prompts.blocks.${res.name}`, deleted: true }],
+        diff: [
+          { path: `prompts.blocks.${res.name}`, deleted: true },
+          ...(synced.changed
+            ? [{ path: "prompts.order", after: synced.order, disabled: synced.disabled }]
+            : []),
+        ],
         backupPath: res.backupPath ?? null,
-        details: { ok: true, ...res },
+        details: { ok: true, ...res, orderUpdated: synced.changed },
       });
     });
   }

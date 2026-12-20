@@ -12,11 +12,29 @@ export interface RetryExecutionOptions {
   getRetryAfterMs?: (err: unknown) => number | undefined;
   sleepFn?: (ms: number) => Promise<void>;
   randomFn?: () => number;
+  signal?: AbortSignal;
 }
 
-function defaultSleep(ms: number): Promise<void> {
+function toAbortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new Error("Operation aborted");
+}
+
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(toAbortError(signal));
+  }
   if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(toAbortError(signal!));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 /**
@@ -61,12 +79,19 @@ export async function retryWithBackoff<T>(
   options: RetryExecutionOptions,
 ): Promise<T> {
   const maxRetries = Math.max(0, Math.floor(options.policy.maxRetries));
-  const sleepFn = options.sleepFn ?? defaultSleep;
+  const signal = options.signal;
+  const sleepFn = options.sleepFn ?? ((ms: number) => defaultSleep(ms, signal));
 
   for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) {
+      throw toAbortError(signal);
+    }
     try {
       return await fn(attempt);
     } catch (err) {
+      if (signal?.aborted) {
+        throw err;
+      }
       if (attempt >= maxRetries) {
         throw err;
       }

@@ -10,6 +10,15 @@ export interface PromptBlockEntry {
   defaultDisabled?: boolean;
 }
 
+export interface LayeredPromptSection {
+  /** Logical layer identifier, e.g. `block:01-user.md`, `system`, `soul`. */
+  key: string;
+  /** Human-readable filename/label, e.g. `01-user.md`, `system.md`, `soul.md`. */
+  label: string;
+  /** Trimmed markdown content for this layer. */
+  content: string;
+}
+
 export interface LoadedLayeredPrompts {
   promptsDir: string;
   blocksDir: string;
@@ -21,6 +30,7 @@ export interface LoadedLayeredPrompts {
   order: string[];
   disabled: string[];
   mode: "layered";
+  sections: LayeredPromptSection[];
   combinedText: string;
 }
 
@@ -70,13 +80,14 @@ export function loadLayeredPrompts(
   const soulText = hasSoul ? readFileSync(soulPath, "utf8").trim() : "";
 
   const effectiveOrder = order.length > 0 ? [...order] : [...DEFAULT_PROMPT_ORDER];
-  const combinedText = assembleLayeredPromptText({
+  const sections = resolveLayeredPromptSections({
     blocks,
     systemText,
     soulText,
     order: effectiveOrder,
     disabled: effectiveDisabled,
   });
+  const combinedText = sections.map((s) => s.content).join("\n\n");
 
   return {
     promptsDir: absPromptsDir,
@@ -89,17 +100,18 @@ export function loadLayeredPrompts(
     order: effectiveOrder,
     disabled: effectiveDisabled,
     mode: "layered",
+    sections,
     combinedText,
   };
 }
 
-export function assembleLayeredPromptText(params: {
+export function resolveLayeredPromptSections(params: {
   blocks: readonly PromptBlockEntry[];
   systemText: string;
   soulText: string;
   order: readonly string[];
   disabled?: readonly string[];
-}): string {
+}): LayeredPromptSection[] {
   const byName = new Map<string, PromptBlockEntry>();
   for (const b of params.blocks) {
     byName.set(b.name, b);
@@ -131,7 +143,7 @@ export function assembleLayeredPromptText(params: {
     }
   }
 
-  const sections: string[] = [];
+  const sections: LayeredPromptSection[] = [];
   const emittedBlocks = new Set<string>();
   let emittedSystem = false;
   let emittedSoul = false;
@@ -152,7 +164,13 @@ export function assembleLayeredPromptText(params: {
           continue;
         }
         emittedBlocks.add(b.name);
-        if (b.content.trim()) sections.push(b.content.trim());
+        if (b.content.trim()) {
+          sections.push({
+            key: `block:${b.name}`,
+            label: b.name,
+            content: b.content.trim(),
+          });
+        }
       }
       continue;
     }
@@ -162,7 +180,13 @@ export function assembleLayeredPromptText(params: {
       const matched = byName.get(ref) ?? byName.get(ref.endsWith(".md") ? ref : `${ref}.md`);
       if (matched && !emittedBlocks.has(matched.name) && !isBlockDisabled(matched.name)) {
         emittedBlocks.add(matched.name);
-        if (matched.content.trim()) sections.push(matched.content.trim());
+        if (matched.content.trim()) {
+          sections.push({
+            key: `block:${matched.name}`,
+            label: matched.name,
+            content: matched.content.trim(),
+          });
+        }
       }
       continue;
     }
@@ -170,7 +194,11 @@ export function assembleLayeredPromptText(params: {
     if (token === "system") {
       if (!disabledSet.has("system") && !emittedSystem && params.systemText.trim()) {
         emittedSystem = true;
-        sections.push(params.systemText.trim());
+        sections.push({
+          key: "system",
+          label: "system.md",
+          content: params.systemText.trim(),
+        });
       }
       continue;
     }
@@ -178,12 +206,94 @@ export function assembleLayeredPromptText(params: {
     if (token === "soul") {
       if (!disabledSet.has("soul") && !emittedSoul && params.soulText.trim()) {
         emittedSoul = true;
-        sections.push(params.soulText.trim());
+        sections.push({
+          key: "soul",
+          label: "soul.md",
+          content: params.soulText.trim(),
+        });
       }
     }
   }
 
-  return sections.join("\n\n");
+  return sections;
+}
+
+export function assembleLayeredPromptText(params: {
+  blocks: readonly PromptBlockEntry[];
+  systemText: string;
+  soulText: string;
+  order: readonly string[];
+  disabled?: readonly string[];
+}): string {
+  return resolveLayeredPromptSections(params)
+    .map((s) => s.content)
+    .join("\n\n");
+}
+
+/**
+ * Computes updated `[prompts].order` and `[prompts].disabled` after upserting a prompt block,
+ * matching Web Console behavior (registers `block:<filename>` when `"blocks"` wildcard is absent).
+ */
+export function syncPromptConfigAfterUpsertBlock(params: {
+  order: readonly string[];
+  disabled: readonly string[];
+  blockFilename: string;
+  enabled?: boolean;
+}): { order: string[]; disabled: string[]; changed: boolean } {
+  const filename = normalizePromptBlockFilename(params.blockFilename);
+  const bare = filename.endsWith(".md") ? filename.slice(0, -3) : filename;
+  const token = `block:${filename}`;
+
+  const nextOrder = [...params.order];
+  const hasWildcard = nextOrder.includes("blocks");
+  const hasExplicit = nextOrder.some((t) => t === token || t === `block:${bare}`);
+  if (!hasWildcard && !hasExplicit) {
+    nextOrder.push(token);
+  }
+
+  let nextDisabled = [...params.disabled];
+  if (typeof params.enabled === "boolean") {
+    nextDisabled = nextDisabled.filter(
+      (t) => t !== token && t !== `block:${bare}` && t !== filename && t !== bare,
+    );
+    if (!params.enabled) {
+      nextDisabled.push(token);
+    }
+  }
+
+  const changed =
+    nextOrder.length !== params.order.length ||
+    nextOrder.some((v, idx) => v !== params.order[idx]) ||
+    nextDisabled.length !== params.disabled.length ||
+    nextDisabled.some((v, idx) => v !== params.disabled[idx]);
+
+  return { order: nextOrder, disabled: nextDisabled, changed };
+}
+
+/**
+ * Computes updated `[prompts].order` and `[prompts].disabled` after deleting a prompt block,
+ * pruning stale references from both lists and falling back to default order if empty.
+ */
+export function syncPromptConfigAfterDeleteBlock(params: {
+  order: readonly string[];
+  disabled: readonly string[];
+  blockFilename: string;
+}): { order: string[]; disabled: string[]; changed: boolean } {
+  const filename = normalizePromptBlockFilename(params.blockFilename);
+  const bare = filename.endsWith(".md") ? filename.slice(0, -3) : filename;
+  const token = `block:${filename}`;
+  const isMatch = (t: string) =>
+    t === token || t === `block:${bare}` || t === filename || t === bare;
+
+  const filteredOrder = params.order.filter((t) => !isMatch(t));
+  const nextOrder = filteredOrder.length > 0 ? filteredOrder : [...DEFAULT_PROMPT_ORDER];
+  const nextDisabled = params.disabled.filter((t) => !isMatch(t));
+
+  const changed =
+    filteredOrder.length !== params.order.length ||
+    nextDisabled.length !== params.disabled.length;
+
+  return { order: nextOrder, disabled: nextDisabled, changed };
 }
 
 export function writeFileWithBackup(absPath: string, content: string): { path: string; backupPath?: string } {

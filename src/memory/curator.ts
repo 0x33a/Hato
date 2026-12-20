@@ -36,13 +36,27 @@ import { normalizeMemoryEndpointKey, type MemoryStore } from "./store.js";
 
 export { isBackgroundTicketOpenLoop, type CuratorOpenLoopItem } from "./open-loop-extractor.js";
 
+/** Cooldown before immediate batch extraction after `/stop` or explicit user denial/correction. */
+export const DEFAULT_CURATOR_VOLATILE_COOLDOWN_MS = 2 * 60_000;
+
+const VOLATILE_CORRECTION_RE =
+  /(?:不不不|不是不是|不对|搞错了|理解错了|弄错了|别发了|不要发了|先别发|别传了|停下|住手|不是这个意思|我说的是|重新来|\/stop\b|\/cancel\b)/i;
+
+const SHORT_STOP_UTTERANCE_RE = /^(?:停|停一下|先停|stop|cancel|abort)[!！。.\s]*$/i;
+
+export interface MemoryCuratorOptions {
+  volatileCooldownMs?: number;
+  nowFn?: () => number;
+}
+
 const DEFAULT_CURATOR_PROMPT = `You are Hato's neutral, asynchronous Memory Curator. Objectively extract facts worth retaining long-term from timestamped conversation logs and route them strictly into two isolated banks: persona (personal life, preferences, events) and tech (tech stack, environment, engineering habits), plus optional upcoming proactive care follow-ups (open_loops).
 Rules:
 1. [CHAT_RELAY] lines are ONLY for coreference disambiguation; never record the assistant's own banter, suggestions, or unconfirmed claims as user facts or open_loops.
 2. Resolve relative time expressions (tomorrow, next week, etc.) into explicit YYYY-MM-DD dates using each message's timestamp.
 3. Ignore low-value greetings/filler; write concise standalone third-person objective statements in the user's primary language.
-4. Only add an item to open_loops when [USER] explicitly mentions an upcoming personal event, appointment, exam, trip, illness/recovery, or personal life follow-up worth checking in on later, with resolved local "due_at" ("YYYY-MM-DD HH:mm"). NEVER add background worker tickets, file processing/conversion, coding/research tasks, bug fixes, tool execution status, or ongoing work-in-progress requests to open_loops.
-5. Output JSON only: { "persona": [{ "fact": "...", "occurred_at": "YYYY-MM-DD HH:mm" }], "tech": [...], "open_loops": [{ "content": "...", "due_at": "YYYY-MM-DD HH:mm" }] }.`;
+4. Do NOT extract preferences or long-term facts from unresolved misunderstandings, cancelled/aborted turns, or statements immediately followed by user denials/corrections (e.g. "不不不", "不是不是", "搞错了", "/stop"). Only retain clear, stable, user-confirmed facts.
+5. Only add an item to open_loops when [USER] explicitly mentions an upcoming personal event, appointment, exam, trip, illness/recovery, or personal life follow-up worth checking in on later, with resolved local "due_at" ("YYYY-MM-DD HH:mm"). NEVER add background worker tickets, file processing/conversion, coding/research tasks, bug fixes, tool execution status, or ongoing work-in-progress requests to open_loops.
+6. Output JSON only: { "persona": [{ "fact": "...", "occurred_at": "YYYY-MM-DD HH:mm" }], "tech": [...], "open_loops": [{ "content": "...", "due_at": "YYYY-MM-DD HH:mm" }] }.`;
 
 export interface CuratorFactItem {
   fact: string;
@@ -92,6 +106,7 @@ export class MemoryCurator {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly userLocks = new Map<string, Promise<unknown>>();
   private readonly inflightTasks = new Set<Promise<unknown>>();
+  private readonly lastInterruptionByUser = new Map<string, number>();
   private readonly storeFactory: MemoryStoreFactory;
   private disposed = false;
   private disposePromise: Promise<void> | null = null;
@@ -99,6 +114,8 @@ export class MemoryCurator {
   private curatorPrompt = DEFAULT_CURATOR_PROMPT;
   private readonly getHatoConfig: () => HatoConfig;
   private readonly getMemoryStore: () => MemoryStore | null;
+  private readonly volatileCooldownMs: number;
+  private readonly nowFn: () => number;
 
   constructor(
     hatoConfigOrGetter: HatoConfig | (() => HatoConfig),
@@ -108,9 +125,15 @@ export class MemoryCurator {
     memoryStoreOrGetter: MemoryStore | null | (() => MemoryStore | null),
     providerStores?: readonly MemoryStore[],
     storeFactory?: MemoryStoreFactory,
+    options?: MemoryCuratorOptions,
   ) {
     this.getHatoConfig = toConfigGetter(hatoConfigOrGetter);
     this.getMemoryStore = toConfigGetter(memoryStoreOrGetter);
+    this.volatileCooldownMs = Math.max(
+      0,
+      options?.volatileCooldownMs ?? DEFAULT_CURATOR_VOLATILE_COOLDOWN_MS,
+    );
+    this.nowFn = options?.nowFn ?? (() => Date.now());
     this.storeFactory =
       storeFactory ??
       new MemoryStoreFactory({
@@ -224,8 +247,51 @@ export class MemoryCurator {
   }
 
   /**
+   * Records a recent `/stop` or explicit interruption for the user so immediate batch
+   * extraction enters a brief cooldown window while the user clarifies intent.
+   */
+  recordInterruption(canonicalUserId: string, atMs = this.nowFn()): void {
+    this.lastInterruptionByUser.set(canonicalUserId, atMs);
+  }
+
+  private getVolatileCooldownRemainingMs(
+    canonicalUserId: string,
+    pending: readonly RawMessageRecord[],
+  ): number {
+    if (this.volatileCooldownMs <= 0) return 0;
+    const now = this.nowFn();
+    let remainingMs = 0;
+
+    const lastInt = this.lastInterruptionByUser.get(canonicalUserId);
+    if (lastInt !== undefined) {
+      const elapsed = now - lastInt;
+      if (elapsed >= 0 && elapsed < this.volatileCooldownMs) {
+        remainingMs = Math.max(remainingMs, this.volatileCooldownMs - elapsed);
+      } else if (elapsed >= this.volatileCooldownMs) {
+        this.lastInterruptionByUser.delete(canonicalUserId);
+      }
+    }
+
+    const recentTail = pending.slice(-4);
+    for (const msg of recentTail) {
+      if (msg.role !== "user") continue;
+      const trimmed = msg.content.trim();
+      if (!trimmed) continue;
+      if (!VOLATILE_CORRECTION_RE.test(trimmed) && !SHORT_STOP_UTTERANCE_RE.test(trimmed)) {
+        continue;
+      }
+      const elapsed = now - msg.createdAt;
+      if (elapsed >= 0 && elapsed < this.volatileCooldownMs) {
+        remainingMs = Math.max(remainingMs, this.volatileCooldownMs - elapsed);
+      }
+    }
+
+    return remainingMs;
+  }
+
+  /**
    * Schedule idle extraction or trigger immediate batch extraction once pending messages
-   * exceed `batch_message_threshold`.
+   * exceed `batch_message_threshold` (deferring briefly after `/stop` or user denials/corrections).
    */
   recordInteraction(canonicalUserId: string): void {
     this.clearUserTimer(canonicalUserId);
@@ -233,7 +299,31 @@ export class MemoryCurator {
 
     const cfg = this.getCuratorConfig();
     const pending = this.repo.listMessagesPendingRetain(canonicalUserId, cfg.batchMessageThreshold + 1);
+    const idleMs = Math.max(1, cfg.idleRetainAfterMinutes) * 60_000;
+
     if (pending.length >= cfg.batchMessageThreshold) {
+      const cooldownRemainingMs = this.getVolatileCooldownRemainingMs(canonicalUserId, pending);
+      if (cooldownRemainingMs > 0) {
+        const deferMs = Math.min(idleMs, Math.max(1_000, cooldownRemainingMs));
+        logInfo(
+          "CURATOR",
+          `deferring batch retain for ${canonicalUserId} by ${Math.ceil(deferMs / 1000)}s due to recent interruption/correction`,
+        );
+        const timer = setTimeout(() => {
+          this.timers.delete(canonicalUserId);
+          if (this.disposed) return;
+          void this.retainPending(canonicalUserId).catch((err) => {
+            logWarn(
+              "CURATOR",
+              `deferred batch retain failed for ${canonicalUserId}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
+        }, deferMs);
+        timer.unref();
+        this.timers.set(canonicalUserId, timer);
+        return;
+      }
+
       void this.retainPending(canonicalUserId).catch((err) => {
         logWarn(
           "CURATOR",
@@ -243,7 +333,6 @@ export class MemoryCurator {
       return;
     }
 
-    const idleMs = Math.max(1, cfg.idleRetainAfterMinutes) * 60_000;
     const timer = setTimeout(() => {
       this.timers.delete(canonicalUserId);
       if (this.disposed) return;
