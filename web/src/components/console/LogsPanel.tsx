@@ -255,7 +255,7 @@ export function LogsPanel({ onToast }: LogsPanelProps) {
                 <div
                   key={entry.id}
                   className={cn(
-                    "flex items-start gap-2 rounded px-1.5 py-0.5 hover:bg-muted/50",
+                    "flex flex-wrap items-start gap-x-2 gap-y-0.5 rounded px-1.5 py-1 sm:flex-nowrap sm:py-0.5 hover:bg-muted/50",
                     entry.category === "ERR" && "bg-red-500/5",
                     entry.category === "WARN" && "bg-amber-500/5",
                   )}
@@ -272,12 +272,12 @@ export function LogsPanel({ onToast }: LogsPanelProps) {
                   >
                     {entry.category}
                   </span>
-                  <span className="shrink-0 font-semibold text-foreground/80">
+                  <span className="min-w-0 font-semibold break-all text-foreground/80">
                     [{entry.scope}]
                   </span>
                   <span
                     className={cn(
-                      "min-w-0 flex-1 whitespace-pre-wrap break-all",
+                      "min-w-0 basis-full whitespace-pre-wrap [overflow-wrap:anywhere] sm:flex-1",
                       entry.category === "ERR"
                         ? "text-red-600 dark:text-red-400"
                         : entry.category === "WARN"

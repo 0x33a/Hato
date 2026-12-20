@@ -403,8 +403,8 @@ export function AddModelModal({
             </h3>
             <span className="rounded-full bg-zinc-100 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
               {activeTab === "upstream" && cachedUpstream
-                ? allMergedRows.length
-                : provider.models.length}
+                ? `共 ${allMergedRows.length} 个`
+                : `已配置 ${provider.models.length} 个`}
             </span>
           </div>
 
@@ -683,6 +683,9 @@ export function AddModelModal({
                                           {item.name}
                                         </span>
                                       ) : null}
+                                      {item.isAdded && (
+                                        <span className="text-[11px] text-emerald-700 dark:text-emerald-400">已添加</span>
+                                      )}
                                       {item.isStale ? (
                                         <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-400">
                                           失效
@@ -727,6 +730,7 @@ export function AddModelModal({
                                       }`}
                                     >
                                       <Minus className="h-3.5 w-3.5" />
+                                      <span className="sr-only">移除 {item.id}</span>
                                     </button>
                                   ) : (
                                     <button
@@ -736,6 +740,7 @@ export function AddModelModal({
                                       className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-emerald-500/15 hover:text-emerald-600 dark:text-zinc-300 dark:hover:text-emerald-300"
                                     >
                                       <Plus className="h-3.5 w-3.5" />
+                                      <span className="sr-only">添加 {item.id}</span>
                                     </button>
                                   )}
                                 </div>
@@ -767,7 +772,7 @@ export function AddModelModal({
                   type="text"
                   value={mdQuery}
                   onChange={(e) => setMdQuery(e.target.value)}
-                  placeholder="搜索 models.dev，如 gpt-4.1、claude-sonnet、gemini-2.5..."
+                  placeholder="搜索模型，如 gpt-4.1"
                   className="h-8 w-full rounded-lg border border-zinc-200 bg-white pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none dark:border-zinc-800 dark:bg-[#131a1f] dark:text-zinc-100"
                 />
               </div>

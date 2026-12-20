@@ -15,6 +15,10 @@ import {
 import { AnimatedBadge } from "@/components/motion/animated-badge";
 import { Button } from "@/components/motion/button";
 
+function revealDetails(row: HTMLTableRowElement | null) {
+  row?.scrollIntoView({ block: "nearest" });
+}
+
 const DEFAULT_SLOT_OPTIONS = [
   { value: "__all__", label: "全部调用" },
   ...SLOT_DEFINITIONS.map((slot) => ({
@@ -501,9 +505,9 @@ export function StaticsPanel({ onToast, sessionEpoch = 0, sessionId = null }: St
               筛选条件下暂无调用记录。
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[1140px] table-fixed border-collapse text-left text-xs">
-                <colgroup>
+            <div className="@container">
+              <table className="w-full table-fixed border-collapse text-left text-xs">
+                <colgroup className="hidden @min-[1140px]:table-column-group">
                   <col className="w-8" />
                   <col className="w-[74px]" />
                   <col className="w-[260px]" />
@@ -516,7 +520,7 @@ export function StaticsPanel({ onToast, sessionEpoch = 0, sessionId = null }: St
                   <col className="w-[72px]" />
                   <col className="w-[120px]" />
                 </colgroup>
-                <thead className="sticky top-0 z-10 bg-background text-[11px] text-muted-foreground">
+                <thead className="sticky top-0 z-10 hidden @min-[1140px]:table-header-group bg-background text-[11px] text-muted-foreground">
                   <tr className="border-b border-border">
                     <th className="py-2 pl-3" />
                     <th className="whitespace-nowrap py-2 pr-3 font-medium">时间</th>
@@ -537,11 +541,35 @@ export function StaticsPanel({ onToast, sessionEpoch = 0, sessionId = null }: St
                     const promptTotal = tr.inputTokens + tr.cacheReadTokens + tr.cacheWriteTokens;
                     const expanded = expandedRowId === tr.id;
                     const traceError = extractTraceError(tr.stepsJson);
+                    const toggle = () => setExpandedRowId(expanded ? null : tr.id);
                     return (
                       <Fragment key={tr.id}>
+                        <tr className="@min-[1140px]:hidden">
+                          <td colSpan={11}>
+                            <button
+                              type="button"
+                              onClick={toggle}
+                              aria-expanded={expanded}
+                              className="flex w-full items-center gap-2 px-3 py-3 text-left hover:bg-muted/30 aria-expanded:bg-primary/5"
+                            >
+                              {expanded ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate font-medium">{tr.provider}/{tr.modelId}</span>
+                                <span className="text-[11px] text-muted-foreground">
+                                  {new Date(tr.createdAt).toLocaleTimeString("zh-CN")} · {tr.slot}
+                                  {traceError && <span className="text-destructive"> · 失败</span>}
+                                </span>
+                              </span>
+                              <span className="tabular-nums">{formatDurationMs(tr.latencyMs)}</span>
+                              <span className="text-muted-foreground tabular-nums">
+                                {typeof tr.costUsd === "number" ? formatUsd(tr.costUsd) : "—"}
+                              </span>
+                            </button>
+                          </td>
+                        </tr>
                         <tr
-                          onClick={() => setExpandedRowId((prev) => (prev === tr.id ? null : tr.id))}
-                          className={`cursor-pointer align-middle transition-colors ${
+                          onClick={toggle}
+                          className={`hidden @min-[1140px]:table-row cursor-pointer align-middle transition-colors ${
                             expanded
                               ? "bg-primary/8"
                               : traceError
@@ -645,9 +673,19 @@ export function StaticsPanel({ onToast, sessionEpoch = 0, sessionId = null }: St
                           </td>
                         </tr>
                         {expanded && (
-                          <tr className="bg-muted/15">
+                          <tr
+                            className="bg-muted/15"
+                            ref={revealDetails}
+                          >
                             <td colSpan={11} className="px-4 py-2.5">
                               <div className="flex flex-col gap-2">
+                                <div className="space-y-1 break-words text-xs text-muted-foreground @min-[1140px]:hidden">
+                                  <p className="text-foreground">{tr.userPreview || "—"}</p>
+                                  <p>{tr.provider}/{tr.modelId} · {tr.api}</p>
+                                  <p>提示词 {promptTotal.toLocaleString()} · 缓存读 {tr.cacheReadTokens.toLocaleString()} · 命中 {(tr.cacheHitRate * 100).toFixed(1)}%</p>
+                                  <p>输出 {tr.outputTokens.toLocaleString()} · 首字 {tr.ttftMs === null ? "—" : formatDurationMs(tr.ttftMs)}{tr.tps !== null && ` · ${tr.tps.toFixed(0)}/s`}</p>
+                                  <p>工具 {tools.join("、") || "—"}</p>
+                                </div>
                                 {traceError && (
                                   <pre className="max-h-40 w-full max-w-full min-w-0 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] border-l-2 border-rose-500/70 bg-rose-500/10 px-3 py-2 font-mono text-[11px] leading-relaxed text-rose-700 dark:text-rose-300">
                                     {traceError}

@@ -19,8 +19,9 @@ import {
   type ProxyRuleConfig,
   type TelegramUserProfile,
 } from "@/api";
-import { ConsoleInput } from "@/components/console/ConsolePrimitives";
+import { ConsoleInput, revealActiveTab } from "@/components/console/ConsolePrimitives";
 import { SecretsAndProbePanel } from "@/components/console/SecretsAndProbePanel";
+import { SettingsSearchContext } from "@/components/console/settings/Primitives";
 import { GatewaySection } from "@/components/console/settings/GatewaySection";
 import { GeneralSection } from "@/components/console/settings/GeneralSection";
 import {
@@ -733,6 +734,11 @@ export function SettingsPanel({
 
   const normalizedSearch = searchQuery.trim().toLowerCase();
   const isSearching = normalizedSearch.length > 0;
+  const contentRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    contentRef.current?.scrollTo({ top: 0 });
+  }, [activeSection, normalizedSearch]);
 
   const matchingNavItems = useMemo(() => {
     if (!isSearching) return SETTINGS_NAV_ITEMS;
@@ -854,10 +860,10 @@ export function SettingsPanel({
     }
   };
 
-  const renderSaveActions = (showSaveWhenClean: boolean) => {
-    if (!isDirty && !showSaveWhenClean) return null;
+  const renderSaveActions = () => {
+    if (!isDirty && saveState === "idle") return null;
     return (
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-background px-4 py-3 sm:px-8">
         {isDirty && (
           <Button
             type="button"
@@ -873,9 +879,8 @@ export function SettingsPanel({
         <StatefulButton
           type="button"
           size="sm"
-          variant={isDirty || saveState !== "idle" ? undefined : "secondary"}
-          disabled={!isDirty && saveState === "idle"}
           state={saveState}
+          disabled={!isDirty}
           loadingText="保存中…"
           successText="已保存"
           errorText="保存失败"
@@ -997,6 +1002,8 @@ export function SettingsPanel({
                       <button
                         key={item.id}
                         type="button"
+                        aria-current={isActive ? "page" : undefined}
+                        ref={isActive ? revealActiveTab : undefined}
                         onClick={() => {
                           setSearchQuery("");
                           onSectionChange(item.id);
@@ -1033,8 +1040,11 @@ export function SettingsPanel({
       </motion.aside>
 
       {/* Right Settings Content Pane */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[880px] flex-col gap-7 px-4 py-4 sm:px-8 md:py-7">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div
+          ref={contentRef}
+          className="mx-auto flex min-h-0 w-full max-w-[880px] flex-1 flex-col gap-7 overflow-y-auto px-4 py-4 sm:px-8 md:py-7"
+        >
           {isSearching ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1046,7 +1056,6 @@ export function SettingsPanel({
                     匹配「{searchQuery.trim()}」的设置分组（{matchingNavItems.length}）
                   </p>
                 </div>
-                {renderSaveActions(false)}
               </div>
 
               {matchingNavItems.length === 0 ? (
@@ -1074,7 +1083,9 @@ export function SettingsPanel({
                           <ArrowUpRight className="size-3.5" />
                         </button>
                       </div>
-                      {renderSectionBody(item.id, true)}
+                      <SettingsSearchContext.Provider value={normalizedSearch}>
+                        {renderSectionBody(item.id, true)}
+                      </SettingsSearchContext.Provider>
                     </div>
                   ))}
                 </div>
@@ -1088,7 +1099,7 @@ export function SettingsPanel({
                 animate={{ opacity: 1, y: 0 }}
                 exit={reduceMotion ? undefined : { opacity: 0, y: -4, transition: { duration: 0.12, ease: EASE_OUT } }}
                 transition={reduceMotion ? { duration: 0 } : SPRING_LAYOUT}
-                className="flex flex-col gap-7"
+                className="flex shrink-0 flex-col gap-7"
               >
                 {activeSection !== "secrets" && (
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1102,7 +1113,11 @@ export function SettingsPanel({
                         </AnimatedBadge>
                       )}
                     </div>
-                    {renderSaveActions(true)}
+                    {!isDirty && saveState === "idle" && (
+                      <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                        <Check className="size-3.5" />已保存
+                      </span>
+                    )}
                   </div>
                 )}
 
@@ -1111,6 +1126,7 @@ export function SettingsPanel({
             </AnimatePresence>
           )}
         </div>
+        {renderSaveActions()}
       </div>
 
       {/* Paseo-style Diagnostics Modal */}

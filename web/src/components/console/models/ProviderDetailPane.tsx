@@ -214,7 +214,7 @@ export function ProviderDetailPane({
                     !envName
                       ? "请先在齿轮设置中配置环境变量名"
                       : keyInfo.status === "configured"
-                        ? "••••••••（已配置于 .env，输入新值可覆盖）"
+                        ? "••••••••"
                         : "输入 API Key..."
                   }
                   className="h-9 w-full rounded-xl border border-zinc-200 bg-zinc-50/70 pl-3 pr-9 font-mono text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:bg-white focus:outline-none disabled:opacity-50 dark:border-zinc-800 dark:bg-[#0b1014] dark:text-zinc-100 dark:focus:bg-[#0d1216]"
@@ -248,6 +248,9 @@ export function ProviderDetailPane({
                 <span>检测</span>
               </button>
             </div>
+            {keyInfo.status === "configured" && (
+              <p className="text-xs text-muted-foreground">留空保留现有密钥，输入新值后保存即可替换。</p>
+            )}
           </div>
         ) : null}
 

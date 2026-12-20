@@ -539,7 +539,7 @@ export function WorkerSection({
                         status={probe.installed ? "danger" : "warning"}
                         size="sm"
                       >
-                        {probe.installed ? "版本不兼容" : "未安装"}
+                        {probe.installed ? "版本不兼容" : "待安装"}
                       </AnimatedBadge>
                     )}
                   </div>

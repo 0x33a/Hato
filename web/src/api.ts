@@ -1079,8 +1079,10 @@ export type TraceStreamEvent =
   | { type: "trace_inserted"; traceId: string; slot: string; createdAt: number };
 
 const TOKEN_STORAGE_KEY = "hato_console_token";
+let tabToken: string | undefined;
 
 export function getStoredToken(): string {
+  if (tabToken !== undefined) return tabToken;
   try {
     return localStorage.getItem(TOKEN_STORAGE_KEY) ?? "";
   } catch {
@@ -1089,19 +1091,20 @@ export function getStoredToken(): string {
 }
 
 export function setStoredToken(token: string): void {
+  const value = token.trim();
   try {
-    if (token.trim()) {
-      localStorage.setItem(TOKEN_STORAGE_KEY, token.trim());
+    if (value) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, value);
     } else {
       localStorage.removeItem(TOKEN_STORAGE_KEY);
     }
+    tabToken = undefined;
   } catch {
-    // ignore storage failures
+    tabToken = value;
   }
 }
 
-function authHeaders(extra?: Record<string, string>): Record<string, string> {
-  const token = getStoredToken();
+function authHeaders(extra?: Record<string, string>, token = getStoredToken()): Record<string, string> {
   return {
     ...(token ? { Authorization: `Bearer ${token}`, "X-Hato-Token": token } : {}),
     ...extra,
@@ -1117,10 +1120,10 @@ export class ApiError extends Error {
   }
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function requestJson<T>(url: string, init?: RequestInit, token?: string): Promise<T> {
   const res = await fetch(url, {
     ...init,
-    headers: authHeaders(init?.headers as Record<string, string> | undefined),
+    headers: authHeaders(init?.headers as Record<string, string> | undefined, token),
   });
   const text = await res.text();
   let parsed: Record<string, unknown> = {};
@@ -1336,7 +1339,13 @@ export const api = {
     requestJson<ChatHistoryResponse>(
       sessionId ? `/api/chat/history?sessionId=${encodeURIComponent(sessionId)}` : "/api/chat/history",
     ),
-  getConfig: () => requestJson<ConfigSnapshotResponse>("/api/config"),
+  getConfig: async (token?: string, signal?: AbortSignal) => {
+    const snap = await requestJson<ConfigSnapshotResponse>("/api/config", { signal }, token);
+    if (!snap.ok || !snap.hatoConfig || !snap.modelsConfig) {
+      throw new Error("控制台配置响应无效");
+    }
+    return snap;
+  },
   saveHatoConfig: (config: HatoConfig, opts?: { preserveSections?: Array<"prompts"> }) =>
     requestJson<SaveConfigResponse>("/api/config/hato", {
       method: "PUT",

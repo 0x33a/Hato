@@ -90,12 +90,12 @@ export function GatewaySection({ draft, setDraft, retryCfg }: GatewaySectionProp
             }
           />
         </SettingsRow>
-        <SettingsRow title="QQ OpenAPI 地址" description="默认 https://api.bot.qq.com，可按需填写沙箱或反代地址">
+        <SettingsRow title="QQ OpenAPI 地址" description="默认 https://api.sgroup.qq.com，可按需填写沙箱或反代地址">
           <div className="w-full sm:w-72">
             <ConsoleInput
               size="sm"
               value={draft.gateway.qq.base_url}
-              placeholder="https://api.bot.qq.com"
+              placeholder="https://api.sgroup.qq.com"
               onChange={(v) =>
                 setDraft((p) => ({
                   ...p,
@@ -293,7 +293,7 @@ export function GatewaySection({ draft, setDraft, retryCfg }: GatewaySectionProp
         </SettingsRow>
         <SettingsRow
           title="气泡分隔符 (delimiter)"
-          description="模型输出中用于拆分多条气泡的标记（默认 |||，不能为空）"
+          description="模型输出中用于拆分多条气泡的标记（默认 [SPLIT]，不能为空）"
         >
           <div className="w-full sm:w-44">
             <ConsoleInput
@@ -314,12 +314,12 @@ export function GatewaySection({ draft, setDraft, retryCfg }: GatewaySectionProp
                     ...p,
                     gateway: {
                       ...p.gateway,
-                      bubbles: { ...p.gateway.bubbles, delimiter: "|||" },
+                      bubbles: { ...p.gateway.bubbles, delimiter: "[SPLIT]" },
                     },
                   }));
                 }
               }}
-              placeholder="|||"
+              placeholder="[SPLIT]"
               className="font-mono"
             />
           </div>

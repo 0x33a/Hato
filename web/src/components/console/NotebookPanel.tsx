@@ -514,7 +514,7 @@ export function NotebookPanel({ onToast }: NotebookPanelProps) {
                         type="button"
                         onClick={() => setViewing(entry)}
                         title="查看详情"
-                        className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                        className="inline-flex size-8 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
                       >
                         <Eye className="size-3.5" />
                       </button>
@@ -522,7 +522,7 @@ export function NotebookPanel({ onToast }: NotebookPanelProps) {
                         type="button"
                         onClick={() => openEditModal(entry)}
                         title="编辑"
-                        className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                        className="inline-flex size-8 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
                       >
                         <Edit3 className="size-3.5" />
                       </button>
@@ -530,7 +530,7 @@ export function NotebookPanel({ onToast }: NotebookPanelProps) {
                         type="button"
                         onClick={() => void handleDelete(entry)}
                         title="删除"
-                        className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                        className="ml-1 inline-flex size-8 items-center justify-center rounded text-destructive hover:bg-destructive/10"
                       >
                         <Trash2 className="size-3.5" />
                       </button>
@@ -744,6 +744,7 @@ export function NotebookPanel({ onToast }: NotebookPanelProps) {
                     type="button"
                     variant="outline"
                     size="sm"
+                    className="ml-3 border-destructive/30 text-destructive hover:bg-destructive/10"
                     onClick={() => void handleDelete(viewing)}
                   >
                     <Trash2 className="size-3.5" />
@@ -863,7 +864,7 @@ export function NotebookPanel({ onToast }: NotebookPanelProps) {
                 </label>
 
                 <div className="flex flex-col gap-1.5">
-                  <span className="font-medium">图片附件（支持点击上传、拖拽或 Ctrl/Cmd+V 粘贴）</span>
+                  <span className="font-medium">图片附件<span className="hidden sm:inline">（支持拖拽或 Ctrl/Cmd+V 粘贴）</span></span>
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -941,7 +942,7 @@ export function NotebookPanel({ onToast }: NotebookPanelProps) {
                         className="flex flex-col items-center gap-1.5 py-2 text-muted-foreground hover:text-foreground"
                       >
                         <Upload className="size-5" />
-                        <span>点击选择图片，或直接拖入 / 粘贴图片（≤12MB）</span>
+                        <span>点击选择图片（≤12 MB）</span>
                       </button>
                     )}
                   </div>

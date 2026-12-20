@@ -178,7 +178,7 @@ export function FunctionSlotsPanel({
   return (
     <section
       aria-labelledby="function-slots-heading"
-      className="rounded-xl border border-zinc-200 bg-white dark:border-zinc-800/90 dark:bg-[#0f1418]"
+      className="@container rounded-xl border border-zinc-200 bg-white dark:border-zinc-800/90 dark:bg-[#0f1418]"
     >
       <button
         type="button"
@@ -215,8 +215,8 @@ export function FunctionSlotsPanel({
             className="overflow-hidden"
           >
             {/* Desktop Routing Table */}
-            <div className="hidden md:block">
-        <table className="w-full border-collapse text-left text-xs">
+            <div className="hidden overflow-x-auto @min-[54rem]:block">
+        <table className="w-full border-collapse text-left text-xs @max-[58rem]:[&_td]:px-2 @max-[58rem]:[&_th]:px-2">
           <thead>
             <tr className="border-b border-zinc-200/80 text-zinc-500 dark:border-zinc-800/80 dark:text-zinc-400">
               <th className="px-5 py-2.5 font-medium">槽位</th>
@@ -438,7 +438,7 @@ export function FunctionSlotsPanel({
       </div>
 
       {/* Mobile Compact Cards */}
-      <div className="divide-y divide-zinc-200/70 md:hidden dark:divide-zinc-800/70">
+      <div className="divide-y divide-zinc-200/70 @min-[54rem]:hidden dark:divide-zinc-800/70">
         {visibleSlots.map((slot) => {
           const rawValue = slots[slot.key] ?? "";
           const effectiveValue = rawValue || (slot.key === "vision" ? slots.persona : "");

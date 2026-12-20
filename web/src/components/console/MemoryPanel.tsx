@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   Brain,
-  CheckCircle2,
   Database,
   Loader2,
   RefreshCw,
@@ -313,10 +312,10 @@ export function MemoryPanel({ onToast }: MemoryPanelProps) {
       </div>
 
       {/* Stats + Vault Strip */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
         <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-[#11171c]">
           <div className="text-[11px] text-zinc-500 dark:text-zinc-400">已同步条目</div>
-          <div className="mt-1 flex items-baseline gap-2">
+          <div className="mt-1 flex flex-wrap items-baseline gap-x-2">
             <span className="text-xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
               {stats?.synced ?? 0}
             </span>
@@ -328,7 +327,7 @@ export function MemoryPanel({ onToast }: MemoryPanelProps) {
 
         <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-[#11171c]">
           <div className="text-[11px] text-zinc-500 dark:text-zinc-400">待提炼对话消息</div>
-          <div className="mt-1 flex items-baseline gap-2">
+          <div className="mt-1 flex flex-wrap items-baseline gap-x-2">
             <span className="text-xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
               {stats?.pendingRawMessages ?? 0}
             </span>
@@ -338,7 +337,7 @@ export function MemoryPanel({ onToast }: MemoryPanelProps) {
 
         <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-[#11171c]">
           <div className="text-[11px] text-zinc-500 dark:text-zinc-400">降级 / 异常</div>
-          <div className="mt-1 flex items-baseline gap-2">
+          <div className="mt-1 flex flex-wrap items-baseline gap-x-2">
             <span
               className={`text-xl font-semibold tabular-nums ${
                 issueCount > 0
@@ -514,7 +513,7 @@ export function MemoryPanel({ onToast }: MemoryPanelProps) {
                           </span>
                           {rec.externalMemoryId ? (
                             <span className="truncate font-mono text-[10px] text-zinc-400">
-                              ext:{rec.externalMemoryId}
+                              外部 ID · {rec.externalMemoryId}
                             </span>
                           ) : null}
                         </div>
@@ -588,7 +587,7 @@ export function MemoryPanel({ onToast }: MemoryPanelProps) {
                 type="text"
                 value={recallQuery}
                 onChange={(e) => setRecallQuery(e.target.value)}
-                placeholder="输入问题或关键词，测试 MemoryEcho / Hindsight 实际召回结果..."
+                placeholder="输入问题或关键词…"
                 className="h-9 w-full rounded-lg border border-zinc-200 bg-white pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none dark:border-zinc-800 dark:bg-[#11171c] dark:text-zinc-100"
               />
             </div>
@@ -674,8 +673,8 @@ export function MemoryPanel({ onToast }: MemoryPanelProps) {
               )}
             </div>
           ) : (
-            <div className="flex h-40 items-center justify-center rounded-xl border border-dashed border-zinc-200 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-              输入查询内容后点击「召回查询」，可实时验证线上语义召回条目
+            <div className="flex h-28 items-center justify-center rounded-xl border border-dashed border-zinc-200 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+              查询后将在这里显示召回结果
             </div>
           )}
         </div>
@@ -687,7 +686,6 @@ export function MemoryPanel({ onToast }: MemoryPanelProps) {
               <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">
                 用户画像 (userProfile)
               </h3>
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
             </div>
             <pre className="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
               {overview?.workingMemory.userProfile?.trim() || "（暂无用户画像记录）"}

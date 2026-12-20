@@ -448,6 +448,7 @@ export function ProviderDrawer({
                         <button
                           key={preset.id}
                           type="button"
+                          aria-pressed={active}
                           onClick={() => handleApplyPreset(preset)}
                           className={`inline-flex h-7 items-center rounded-md border px-2.5 text-xs font-medium transition-colors ${
                             active
@@ -606,7 +607,7 @@ export function ProviderDrawer({
                         apiKeyEnv: e.target.value,
                       }));
                     }}
-                    placeholder="例如 DEEPSEEK_API_KEY"
+                    placeholder={deriveEnvName(form.name) || "输入环境变量名"}
                     className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500 focus:outline-none dark:border-zinc-800 dark:bg-[#090d10] dark:text-zinc-100 dark:placeholder:text-zinc-600"
                   />
                 </div>
@@ -646,7 +647,7 @@ export function ProviderDrawer({
                             displayName: e.target.value,
                           }))
                         }
-                        placeholder="例如 DeepSeek 官方"
+                        placeholder="输入供应商显示名称"
                         className="h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500 focus:outline-none dark:border-zinc-800 dark:bg-[#0f1418] dark:text-zinc-100 dark:placeholder:text-zinc-600"
                       />
                     </div>
@@ -744,7 +745,7 @@ export function ProviderDrawer({
                                 initialModelId: e.target.value,
                               }));
                             }}
-                            placeholder="例如 deepseek-chat"
+                            placeholder="输入上游模型 ID"
                             className="h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500 focus:outline-none dark:border-zinc-800 dark:bg-[#0f1418] dark:text-zinc-100 dark:placeholder:text-zinc-600"
                           />
                         </div>
@@ -766,7 +767,7 @@ export function ProviderDrawer({
                                 initialModelName: e.target.value,
                               }))
                             }
-                            placeholder="例如 DeepSeek Chat"
+                            placeholder="可选，默认使用模型 ID"
                             className="h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500 focus:outline-none dark:border-zinc-800 dark:bg-[#0f1418] dark:text-zinc-100 dark:placeholder:text-zinc-600"
                           />
                         </div>
@@ -847,7 +848,7 @@ export function ProviderDrawer({
                   {isEdit ? (
                     <>
                       <Check className="h-3.5 w-3.5" />
-                      <span>保存基本设置</span>
+                      <span>保存供应商配置</span>
                     </>
                   ) : (
                     <>

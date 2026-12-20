@@ -15,7 +15,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { motion } from "motion/react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import type { ExternalCliModelOption, HatoConfig } from "@/api";
 import {
   ConsoleInput,
@@ -73,22 +73,28 @@ export const THEME_OPTIONS = [
   { value: "light", label: "浅色", icon: <Sun className="size-3.5 text-muted-foreground" /> },
 ];
 
+export const SettingsSearchContext = createContext("");
+
 export function SettingsCardGroup({
+  id,
   title,
   description,
   actions,
   children,
 }: {
+  id?: string;
   title: string;
   description?: string;
   actions?: ReactNode;
   children: ReactNode;
 }) {
+  const query = useContext(SettingsSearchContext);
+  const matches = query && title.toLowerCase().includes(query);
   return (
-    <motion.section layout className="flex flex-col gap-2.5">
+    <motion.section id={id} layout className={cn("flex scroll-mt-4 flex-col gap-2.5", matches && "order-first")}>
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
+          <h3 className={cn("text-xs font-medium text-muted-foreground", matches && "text-primary")}>{title}</h3>
           {description ? (
             <p className="mt-0.5 text-[11px] text-muted-foreground/80">{description}</p>
           ) : null}
@@ -113,10 +119,14 @@ export function SettingsRow({
   children: ReactNode;
   alignTop?: boolean;
 }) {
+  const query = useContext(SettingsSearchContext);
+  const matches = query && [title, description].some((text) => text?.toLowerCase().includes(query));
   return (
     <div
       className={cn(
         "flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:justify-between sm:gap-6",
+        "has-[[role=switch]]:flex-row has-[[role=switch]]:items-center",
+        matches && "bg-primary/5",
         alignTop ? "sm:items-start" : "sm:items-center",
       )}
     >

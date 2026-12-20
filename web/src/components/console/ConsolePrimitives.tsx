@@ -14,6 +14,10 @@ import {
 import { EASE_OUT } from "@/lib/ease";
 import { cn } from "@/lib/utils";
 
+export function revealActiveTab(button: HTMLButtonElement | null) {
+  button?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
 export interface ConsolePageHeaderProps {
   title: string;
   description?: ReactNode;

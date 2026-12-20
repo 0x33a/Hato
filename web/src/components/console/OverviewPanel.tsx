@@ -534,7 +534,7 @@ export function OverviewPanel({
         <div>
           <h2 className="text-base font-semibold tracking-tight text-foreground">系统概览</h2>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 [&_button]:whitespace-nowrap">
           {overview ? (
             <AnimatedBadge status="neutral" size="md" showIcon={false}>
               <span className="inline-flex items-center gap-1.5 font-mono">
@@ -564,10 +564,12 @@ export function OverviewPanel({
             variant="outline"
             size="sm"
             disabled={refreshing}
+            aria-label="刷新"
+            className="max-sm:size-8 max-sm:p-0"
             onClick={() => void loadOverview(false)}
           >
             <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
-            刷新
+            <span className="hidden sm:inline">刷新</span>
           </Button>
         </div>
       </div>

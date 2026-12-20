@@ -220,7 +220,7 @@ export function StickersPanel({ onToast }: StickersPanelProps) {
                   />
                 </div>
                 <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1">
                       <AnimatedBadge
                         status={
@@ -250,7 +250,7 @@ export function StickersPanel({ onToast }: StickersPanelProps) {
                         type="button"
                         onClick={() => openEditor(item)}
                         title="编辑标签"
-                        className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                        className="inline-flex size-8 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
                       >
                         <Edit3 className="size-3.5" />
                       </button>
@@ -258,7 +258,7 @@ export function StickersPanel({ onToast }: StickersPanelProps) {
                         type="button"
                         onClick={() => void handleDelete(item)}
                         title="删除"
-                        className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                        className="ml-1 inline-flex size-8 items-center justify-center rounded text-destructive hover:bg-destructive/10"
                       >
                         <Trash2 className="size-3.5" />
                       </button>
@@ -332,7 +332,7 @@ export function StickersPanel({ onToast }: StickersPanelProps) {
                 />
               </div>
               <div className="text-xs text-muted-foreground">
-                <div className="font-mono">{editing.id}</div>
+                <div className="font-mono">ID · {editing.id}</div>
                 {editing.setName ? <div>贴纸包：{editing.setName}</div> : null}
               </div>
             </div>

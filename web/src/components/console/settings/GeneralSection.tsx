@@ -13,6 +13,17 @@ import { Button } from "@/components/motion/button";
 import { Switch } from "@/components/motion/switch";
 import { cn } from "@/lib/utils";
 
+const generalGroups = {
+  owner: "主人与身份",
+  context: "上下文压缩与热区清空",
+  thresholds: "上下文与记忆高级阈值",
+  telegram: "Telegram 白名单",
+  console: "外观与控制台",
+  retry: "LLM 调用重试 (llm_retry)",
+  updates: "版本更新检查 (updates)",
+  paths: "数据与目录路径 (paths)",
+};
+
 export interface GeneralSectionProps {
   draft: HatoConfig;
   setDraft: Dispatch<SetStateAction<HatoConfig>>;
@@ -48,7 +59,20 @@ export function GeneralSection({
 }: GeneralSectionProps) {
   return (
     <div className="flex flex-col gap-6">
-      <SettingsCardGroup title="主人与身份">
+      <select
+        aria-label="跳转到常规设置分组"
+        className="h-9 w-full rounded-lg border border-input bg-background px-3 text-xs sm:w-64"
+        value=""
+        onChange={(event) => {
+          document.getElementById(`general-${event.target.value}`)?.scrollIntoView({ block: "start" });
+        }}
+      >
+        <option value="" disabled>跳转到设置分组…</option>
+        {Object.entries(generalGroups).map(([id, title]) => (
+          <option key={id} value={id}>{title}</option>
+        ))}
+      </select>
+      <SettingsCardGroup id="general-owner" title={generalGroups.owner}>
         <SettingsRow title="主人账号标识" description="默认会话关联的主人 ID">
           <div className="w-full sm:w-64">
             <ConsoleInput
@@ -160,7 +184,8 @@ export function GeneralSection({
       </SettingsCardGroup>
 
       <SettingsCardGroup
-        title="上下文压缩与热区清空"
+        id="general-context"
+        title={generalGroups.context}
         description="控制上下文摘要压缩方式，以及工作记忆热区何时归档长期记忆并清空"
       >
         <SettingsRow
@@ -317,7 +342,8 @@ export function GeneralSection({
       </SettingsCardGroup>
 
       <SettingsCardGroup
-        title="上下文与记忆高级阈值"
+        id="general-thresholds"
+        title={generalGroups.thresholds}
         description="控制热区消息水位、时间分割标记、历史回看窗口及 Open Loops 触发策略"
       >
         <SettingsRow
@@ -508,7 +534,8 @@ export function GeneralSection({
       </SettingsCardGroup>
 
       <SettingsCardGroup
-        title="Telegram 白名单"
+        id="general-telegram"
+        title={generalGroups.telegram}
         description="仅列表中的账号可通过 Telegram Bot 发起私聊"
         actions={
           <Button
@@ -629,7 +656,7 @@ export function GeneralSection({
         )}
       </SettingsCardGroup>
 
-      <SettingsCardGroup title="外观与控制台">
+      <SettingsCardGroup id="general-console" title={generalGroups.console}>
         <SettingsRow title="界面外观" description="切换控制台浅色、深色或跟随系统主题">
           <div className="w-full sm:w-44">
             <ConsoleSelect
@@ -686,7 +713,8 @@ export function GeneralSection({
       </SettingsCardGroup>
 
       <SettingsCardGroup
-        title="LLM 调用重试 (llm_retry)"
+        id="general-retry"
+        title={generalGroups.retry}
         description="主对话与功能模型调用遇到临时错误或限流时的指数退避重试策略"
       >
         <SettingsRow title="最大重试次数 (max_retries)" description="允许重试的次数上限（0 - 10，默认 5）">
@@ -792,7 +820,8 @@ export function GeneralSection({
       </SettingsCardGroup>
 
       <SettingsCardGroup
-        title="版本更新检查 (updates)"
+        id="general-updates"
+        title={generalGroups.updates}
         description="自动检查 Hato 新版本发布并决定是否通过 IM 通知"
       >
         <SettingsRow title="自动检查更新 (check_enabled)" description="定期检查 GitHub Release 是否有新版本">
@@ -863,7 +892,8 @@ export function GeneralSection({
       </SettingsCardGroup>
 
       <SettingsCardGroup
-        title="数据与目录路径 (paths)"
+        id="general-paths"
+        title={generalGroups.paths}
         description="底层存储与目录位置（修改后需重启 Hato 服务生效，请确保目标路径存在或可写）"
       >
         <SettingsRow title="SQLite 数据库 (sqlite)" description="主数据库文件路径">

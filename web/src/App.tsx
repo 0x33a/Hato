@@ -1,11 +1,12 @@
 import {
   AlertTriangle,
-  ArrowLeft,
   BookMarked,
   Bot,
   Brain,
   Compass,
   Cpu,
+  Eye,
+  EyeOff,
   FileText,
   History,
   LayoutDashboard,
@@ -24,13 +25,14 @@ import { ThemeProvider } from "next-themes";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
+  ApiError,
   type ChatSessionRecord,
   type ConfigSnapshotResponse,
   getStoredToken,
   type HealthResponse,
   setStoredToken,
 } from "@/api";
-import { ConsoleInput } from "@/components/console/ConsolePrimitives";
+import { ConsoleInput, revealActiveTab } from "@/components/console/ConsolePrimitives";
 import {
   type SettingsSectionId,
   VALID_SETTINGS_SECTIONS,
@@ -229,7 +231,9 @@ function ConsoleShell() {
   const [sessions, setSessions] = useState<ChatSessionRecord[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [authNeeded, setAuthNeeded] = useState(false);
-  const [tokenInput, setTokenInput] = useState(getStoredToken);
+  const [loginError, setLoginError] = useState("");
+  const [loggingIn, setLoggingIn] = useState(false);
+  const [showToken, setShowToken] = useState(false);
   const [reloadState, setReloadState] = useState<ButtonState>("idle");
   const reloadTimerRef = useRef<number | null>(null);
   const [modelsDirty, setModelsDirty] = useState(false);
@@ -317,6 +321,39 @@ function ConsoleShell() {
     }
   }, []);
 
+  const login = async (token: string) => {
+    if (!token) {
+      setLoginError("请输入访问令牌");
+      return;
+    }
+    setLoggingIn(true);
+    setLoginError("");
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    try {
+      const snap = await api.getConfig(token, controller.signal);
+      setStoredToken(token);
+      setConfigSnap(snap);
+      setHealthOffline(false);
+      setConfigError(null);
+      setShowToken(false);
+      setAuthNeeded(false);
+      void refreshSessions();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setLoginError("访问令牌无效，请检查后重试。");
+      } else if (controller.signal.aborted) {
+        setLoginError("验证超时，请检查网络连接后重试。");
+      } else {
+        const status = err instanceof ApiError ? `（HTTP ${err.status}）` : "";
+        setLoginError(`无法验证令牌${status}，请检查服务连接后重试。`);
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      setLoggingIn(false);
+    }
+  };
+
   const loadHealthAndConfig = useCallback(async () => {
     setConfigError(null);
     try {
@@ -339,7 +376,8 @@ function ConsoleShell() {
       setAuthNeeded(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes("Unauthorized") || msg.includes("401")) {
+      if (err instanceof ApiError && err.status === 401) {
+        setLoginError("已保存的访问令牌无效，请重新输入。");
         setAuthNeeded(true);
       } else {
         setHealthOffline(true);
@@ -429,7 +467,7 @@ function ConsoleShell() {
 
   if (authNeeded) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background px-6 py-12">
+      <div className="flex min-h-dvh items-start justify-center bg-background px-6 py-[12dvh] sm:items-center sm:py-8">
         <Card className="w-full max-w-sm border-b-0">
           <CardHeader className="border-b border-border/75 pb-4">
             <div className="mb-1.5 flex items-center gap-2 text-primary">
@@ -439,27 +477,42 @@ function ConsoleShell() {
             <CardTitle as="h2" className="text-lg tracking-tight">
               验证访问令牌
             </CardTitle>
-            <CardDescription>请输入控制台访问令牌以继续。</CardDescription>
+            <CardDescription>请输入服务端 web.console.auth_token_env 指定的环境变量值。</CardDescription>
           </CardHeader>
           <CardContent className="pt-1">
             <form
               className="flex flex-col gap-4"
               onSubmit={(e) => {
                 e.preventDefault();
-                setStoredToken(tokenInput);
-                void loadHealthAndConfig();
+                const token = new FormData(e.currentTarget).get("token") as string;
+                void login(token.trim());
               }}
             >
               <ConsoleInput
-                type="password"
+                name="token"
+                type={showToken ? "text" : "password"}
                 label="访问令牌"
-                value={tokenInput}
-                onChange={setTokenInput}
+                autoComplete="current-password"
+                autoCapitalize="none"
+                spellCheck={false}
                 placeholder="输入访问令牌"
-                autoFocus
+                className="[&_input]:text-base [&_[data-state]]:h-11"
+                error={loginError}
+                onChange={() => setLoginError("")}
+                readOnly={loggingIn}
+                rightIcon={
+                  <button
+                    type="button"
+                    aria-label={showToken ? "隐藏令牌" : "显示令牌"}
+                    onClick={() => setShowToken((shown) => !shown)}
+                    className="grid size-9 place-items-center"
+                  >
+                    {showToken ? <EyeOff /> : <Eye />}
+                  </button>
+                }
               />
-              <Button type="submit" className="w-full">
-                进入控制台
+              <Button type="submit" className="w-full" disabled={loggingIn} aria-busy={loggingIn}>
+                {loggingIn ? "验证中…" : "进入控制台"}
               </Button>
             </form>
           </CardContent>
@@ -473,17 +526,7 @@ function ConsoleShell() {
     <div className="flex h-dvh flex-col bg-background text-foreground">
       <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-background px-3 sm:gap-3 sm:px-4">
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
-          {activeTab === "settings" ? (
-            <button
-              type="button"
-              onClick={() => setActiveTab(lastNonSettingsTab)}
-              title="返回控制台"
-              aria-label="返回控制台"
-              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:hidden"
-            >
-              <ArrowLeft className="size-4" />
-            </button>
-          ) : (
+          {!isSettings && (
             <button
               type="button"
               onClick={toggleSidebar}
@@ -508,8 +551,9 @@ function ConsoleShell() {
                 服务连接断开
               </AnimatedBadge>
             ) : health?.ok ? (
-              <AnimatedBadge status="success" size="sm">
-                {health.console.host}:{health.console.port}
+              <AnimatedBadge status="success" size="sm" title={`${health.console.host}:${health.console.port}`}>
+                <span className="sm:hidden">在线</span>
+                <span className="hidden max-w-40 truncate sm:block">{health.console.host}:{health.console.port}</span>
               </AnimatedBadge>
             ) : (
               <AnimatedBadge status="neutral" size="sm">
@@ -541,7 +585,7 @@ function ConsoleShell() {
             <svg viewBox="0 0 16 16" className="size-3.5 fill-current" aria-hidden="true">
               <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
             </svg>
-            <span>{health?.version ? `v${health.version}` : "GitHub"}</span>
+            <span className="hidden sm:inline">{health?.version ? `v${health.version}` : "GitHub"}</span>
           </a>
           {health?.update?.hasUpdate && health.update.latestTag ? (
             <a
@@ -649,6 +693,8 @@ function ConsoleShell() {
                   type="button"
                   title={item.label}
                   aria-label={item.label}
+                  aria-current={isActive ? "page" : undefined}
+                  ref={isActive ? revealActiveTab : undefined}
                   onClick={() => {
                     navigateToTab(item.id, item.id === "chat" ? { sessionId: null } : undefined);
                   }}

@@ -782,7 +782,7 @@ export function ChatPanel({
     >
       {/* Flat Top Header: 对话 | 轨迹 | 统计 + Model & Quick Actions */}
       <div className="relative flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-1 sm:px-4">
-        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
+        <div className="flex min-w-[232px] flex-1 flex-wrap items-center gap-2 sm:gap-3">
           <TabsList wrapperClassName="w-auto shrink-0" className="shrink-0 border-b-0">
             <TabsTrigger value="chat" className="py-2 text-xs">对话</TabsTrigger>
             <TabsTrigger value="trajectory" className="py-2 text-xs">轨迹</TabsTrigger>
@@ -790,7 +790,7 @@ export function ChatPanel({
           </TabsList>
 
           {personaSlot && (
-            <div className="hidden min-w-0 items-center gap-1.5 sm:flex">
+            <div className="hidden min-w-0 items-center gap-1.5 sm:flex sm:max-lg:order-last sm:max-lg:basis-full">
               <SlotBadge slot={personaSlot.slot} />
               <span
                 className="truncate font-mono text-[11px] font-medium text-foreground"
@@ -858,7 +858,7 @@ export function ChatPanel({
         </div>
 
         {subTab === "chat" && (
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="ml-auto flex flex-wrap items-center gap-1">
             {readonlySession ? (
               <Button
                 type="button"
@@ -878,7 +878,7 @@ export function ChatPanel({
                       variant="ghost"
                       size="sm"
                       aria-expanded={hoverTraceOpen}
-                      className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                      className="hidden sm:inline-flex h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
                       onClick={() => {
                         setHoverMemoryOpen(false);
                         setMoreMenuOpen(false);
@@ -967,7 +967,7 @@ export function ChatPanel({
                       variant="ghost"
                       size="sm"
                       aria-expanded={hoverMemoryOpen}
-                      className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                      className="hidden sm:inline-flex h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
                       disabled={streaming || slashBusy}
                       onClick={() => {
                         setHoverTraceOpen(false);
@@ -1031,6 +1031,28 @@ export function ChatPanel({
 
                     {moreMenuOpen && (
                       <div className="absolute right-0 top-full z-50 mt-1 w-40 rounded-lg border border-border bg-popover p-1 text-xs shadow-md">
+                        <button
+                          type="button"
+                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-2.5 hover:bg-muted sm:hidden"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            setHoverTraceOpen(true);
+                            void loadLatestTrace();
+                          }}
+                        >
+                          <Activity className="size-3.5" />最近调用 Trace
+                        </button>
+                        <button
+                          type="button"
+                          disabled={streaming || slashBusy}
+                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-2.5 hover:bg-muted disabled:opacity-50 sm:hidden"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            setHoverMemoryOpen(true);
+                          }}
+                        >
+                          <Database className="size-3.5" />工作记忆
+                        </button>
                         <button
                           type="button"
                           disabled={historyState === "loading" || streaming}
@@ -1381,7 +1403,7 @@ export function ChatPanel({
 
         {readonlySession ? (
           <div className="shrink-0 border-t border-border/70 bg-background px-3 py-2.5 text-center text-xs text-muted-foreground sm:px-6">
-            历史会话仅支持只读浏览（主对话中也可让 Hato 自动检索往期记录）。
+            历史会话只读，可在当前会话中继续对话。
           </div>
         ) : (
           <div className="shrink-0 border-t border-border/60 bg-background px-3 py-2.5 sm:px-6">

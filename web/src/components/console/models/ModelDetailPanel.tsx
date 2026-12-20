@@ -688,7 +688,7 @@ export function ModelDetailPanel({
                     {slot.key}
                   </span>
                 </span>
-                <span className="min-w-0 flex-1 truncate text-right text-[11px] text-zinc-400 dark:text-zinc-500">
+                <span className="min-w-0 flex-1 text-right text-[11px] [overflow-wrap:anywhere] text-zinc-400 dark:text-zinc-500">
                   {isAssignedHere
                     ? isOptionalSlot
                       ? "取消将回退"

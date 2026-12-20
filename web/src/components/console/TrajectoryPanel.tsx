@@ -18,6 +18,7 @@ import {
   type TurnTraceRecord,
 } from "@/api";
 import { ApiBadge, ConsoleSelect, SlotBadge } from "@/components/console/ConsolePrimitives";
+import { MarkdownContent } from "@/components/console/MarkdownContent";
 import { SLOT_DEFINITIONS } from "@/components/console/models/types";
 import {
   Alert,
@@ -1394,9 +1395,7 @@ export function TrajectoryPanel({
                                   );
                                 }
                                 return (
-                                  <div className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">
-                                    {block.text}
-                                  </div>
+                                  <MarkdownContent content={block.text} className="break-words text-xs leading-relaxed" />
                                 );
                               })() : block.toolCalls.length > 0 ? (
                                 <div className="border-l-2 border-dashed border-border pl-2.5 py-0.5 text-[11px] text-muted-foreground">
@@ -1460,8 +1459,8 @@ export function TrajectoryPanel({
                               {block.errorMessage || "请求失败"}
                             </pre>
                           )}
-                          <div className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">
-                            {block.text ||
+                          <div className="break-words text-xs leading-relaxed text-foreground">
+                            {block.text ? <MarkdownContent content={block.text} /> :
                               (block.toolCalls.length > 0
                                 ? `（仅调用工具：${block.toolCalls.map((c) => c.name).join(", ")}）`
                                 : block.stopReason === "error" || block.errorMessage

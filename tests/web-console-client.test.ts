@@ -1,11 +1,53 @@
 import { expect, spyOn, test } from "bun:test";
-import { api } from "../web/src/api.js";
+import { api, getStoredToken, setStoredToken } from "../web/src/api.js";
 import { mergeStoredWithLocalImages, type ChatItemLike } from "../web/src/components/console/chat-merge.js";
 
 function mockFrames(frames: string[] | null) {
   const body = frames && frames.map((frame) => `data: ${frame}\n\n`).join("");
   return spyOn(globalThis, "fetch").mockResolvedValue(new Response(body));
 }
+
+test("console login verifies the submitted token before replacing the current one", async () => {
+  const request = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ ok: false, error: "invalid" }, { status: 401 }))
+    .mockResolvedValueOnce(new Response("<html>Sign in</html>"));
+  const previous = getStoredToken();
+  try {
+    await expect(api.getConfig("candidate")).rejects.toMatchObject({ status: 401 });
+    const headers = new Headers(request.mock.calls[0]?.[1]?.headers);
+    expect(headers.get("Authorization")).toBe("Bearer candidate");
+    expect(headers.get("X-Hato-Token")).toBe("candidate");
+    await expect(api.getConfig("candidate")).rejects.toThrow("控制台配置响应无效");
+    expect(getStoredToken()).toBe(previous);
+  } finally {
+    request.mockRestore();
+  }
+});
+
+test("console requests keep using the verified token when storage writes are blocked", async () => {
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const request = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ ok: true, sessions: [] }));
+  let stored: string | null = "stale";
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: () => stored,
+      setItem() { throw new DOMException("blocked", "QuotaExceededError"); },
+      removeItem() { stored = null; },
+    },
+  });
+  try {
+    setStoredToken(" verified ");
+    await api.getSessions();
+    expect(new Headers(request.mock.calls[0]?.[1]?.headers).get("Authorization")).toBe("Bearer verified");
+    expect(stored).toBe("stale");
+  } finally {
+    setStoredToken("");
+    request.mockRestore();
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
 
 test("sendChatStream propagates the slash handler error for a valid server error frame", async () => {
   const request = mockFrames([JSON.stringify({ type: "error", message: "reset failed" })]);

@@ -154,6 +154,7 @@ export function SecretsAndProbePanel({
   };
 
   const commitSecretClear = async (key: string) => {
+    if (!window.confirm(`确定清除密钥 ${key} 吗？依赖该密钥的服务可能无法连接，恢复时需重新输入密钥。`)) return;
     const targetId = `clear:${key}`;
     setTargetSaveState(targetId, "loading");
     try {
@@ -476,7 +477,7 @@ export function SecretsAndProbePanel({
             return (
               <div
                 key={key}
-                className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                className="flex items-start justify-between gap-3 px-4 py-3.5 sm:items-center"
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">

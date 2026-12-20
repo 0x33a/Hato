@@ -750,7 +750,7 @@ export function PromptPanel({
         {/* Left Pane: Ordered Prompt Layers */}
         <section
           aria-label="提示词层级列表"
-          className="flex flex-col md:h-full md:min-h-0"
+          className={`${viewMode === "preview" ? "hidden md:flex" : "flex"} flex-col md:h-full md:min-h-0`}
         >
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3">
             <h2 className="text-xs font-semibold tracking-wide text-foreground">
@@ -947,7 +947,7 @@ export function PromptPanel({
                 }`}
               >
                 <FileCode2 className="size-3.5" />
-                <span>当前选中项</span>
+                <span>{selectedItem?.kind === "system" || selectedItem?.kind === "injected" ? "查看只读层" : "编辑当前层"}</span>
               </button>
               <button
                 type="button"
@@ -1273,7 +1273,7 @@ export function PromptPanel({
                   ) : (
                     <>
                       <Plus className="size-3.5" />
-                      <span>创建提示词</span>
+                      <span>{newBlockEnabled ? "创建并启用" : "仅创建"}</span>
                     </>
                   )}
                 </Button>
