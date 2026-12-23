@@ -39,7 +39,7 @@ jobs:
           bun run typecheck:tests
 
       - name: Run tests
-        run: bun test --timeout 20000 tests/
+        run: bun test --timeout 20000 tests/ web/tests/
 
       - name: Build Web Console
         run: bun run build:web

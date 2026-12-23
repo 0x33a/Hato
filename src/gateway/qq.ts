@@ -1,44 +1,57 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import type { ImageContent } from "@earendil-works/pi-ai";
 import { resolveGatewayRetryConfig, toConfigGetter, type HatoConfig } from "../config/app.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
 import { logError, logInfo, logWarn, summarizeError } from "../utils/logger.js";
 import { retryWithBackoff } from "../utils/retry.js";
-import {
-  convertBufferToModelImage,
-  detectMediaMimeType,
-  saveInboundMediaBuffer,
-  saveInboundMediaStream,
-} from "./media.js";
 import { formatGatewayMessageLog } from "./msg-log.js";
 import {
-  QQ_INTENT_GROUP_AND_C2C,
   QQ_MEDIA_TYPE_FILE,
   QQ_MEDIA_TYPE_IMAGE,
   QQ_OP_DISPATCH,
-  QQ_OP_HEARTBEAT,
   QQ_OP_HEARTBEAT_ACK,
   QQ_OP_HELLO,
-  QQ_OP_IDENTIFY,
   QQ_OP_INVALID_SESSION,
   QQ_OP_RECONNECT,
-  QQ_OP_RESUME,
   QqApiError,
   QqOpenApiClient,
   type QqSendMessageRequest,
   type QqSendMessageResponse,
 } from "./qq-client.js";
+import {
+  QQ_MAX_MESSAGE_LENGTH,
+  buildQqConfirmCardPayloads,
+  buildQqEffectiveInboundText,
+  buildQqGatewayAuthPayload,
+  buildQqHeartbeatPayload,
+  containsQqMarkdownSyntax,
+  extractQqAuthorOpenId,
+  formatQqArkSummary,
+  parseQqForwardPayload,
+  parseQqGatewayPayload,
+  parseQqSethomeCommand,
+  processQqInboundAttachments,
+  sleepAbortable,
+  splitQqText,
+  type PassiveReplyState,
+  type QqC2CMessageEvent,
+  type QqGatewayPayload,
+} from "./qq-format.js";
 import type {
   ChannelAdapter,
   ChannelCapabilities,
-  InboundAttachment,
   InboundMessage,
   OutboundConfirmAction,
 } from "./types.js";
 
-const QQ_MAX_MESSAGE_LENGTH = 2000;
+export {
+  cleanQqFaceTags,
+  containsQqMarkdownSyntax,
+  parseQqForwardPayload,
+  splitQqText,
+} from "./qq-format.js";
+
 const QQ_PASSIVE_WINDOW_MS = 5 * 60 * 1000;
 const QQ_MAX_PASSIVE_SEQ = 4;
 
@@ -65,184 +78,9 @@ export interface QqAdapterDeps {
   tokenUrl?: string;
 }
 
-interface QqGatewayPayload {
-  op: number;
-  d?: unknown;
-  s?: number;
-  t?: string;
-  id?: string;
-}
-
-interface QqC2CAttachment {
-  content_type?: string;
-  filename?: string;
-  url?: string;
-  size?: number;
-}
-
-interface QqC2CMessageEvent {
-  id: string;
-  content?: string;
-  timestamp?: string;
-  message_reference?: {
-    message_id?: string;
-  };
-  ark?: {
-    template_id?: number;
-    kv?: Array<{
-      key?: string;
-      value?: string;
-      obj?: Array<{
-        obj_kv?: Array<{ key?: string; value?: string }>;
-      }>;
-    }>;
-  };
-  author?: {
-    id?: string;
-    user_openid?: string;
-    union_openid?: string;
-  };
-  attachments?: QqC2CAttachment[];
-}
-
-const MAX_INBOUND_FILE_BYTES = 100 * 1024 * 1024;
-const MAX_MODEL_IMAGE_BYTES = 20 * 1024 * 1024;
-
-function inferExtensionFromContentType(mime?: string, filename?: string): string {
-  if (filename && /\.[A-Za-z0-9]{1,8}$/.test(filename)) {
-    return filename;
-  }
-  const lower = (mime ?? "").toLowerCase();
-  if (lower.includes("pdf")) return ".pdf";
-  if (lower.includes("json")) return ".json";
-  if (lower.includes("xml")) return ".xml";
-  if (lower.includes("zip")) return ".zip";
-  if (lower.includes("plain")) return ".txt";
-  if (lower.includes("png")) return ".png";
-  if (lower.includes("jpeg") || lower.includes("jpg")) return ".jpg";
-  if (lower.includes("webp")) return ".webp";
-  if (lower.includes("gif")) return ".gif";
-  return ".bin";
-}
-
-function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .trim();
-}
-
-/**
- * Extracts readable chat-forward entries from QQ JSON (`com.tencent.multimsg` / `messages`)
- * or XML (`serviceID="35"` / `<msg>`) forward cards.
- */
-export function parseQqForwardPayload(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    try {
-      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-      const lines: string[] = [];
-
-      const meta = (parsed.meta as Record<string, unknown> | undefined)?.detail as
-        | Record<string, unknown>
-        | undefined;
-      const news = Array.isArray(meta?.news) ? meta.news : undefined;
-      if (news && news.length > 0) {
-        const source = typeof meta?.source === "string" ? meta.source : "合并转发聊天记录";
-        lines.push(`[${source}]`);
-        for (const entry of news.slice(0, 30)) {
-          if (entry && typeof entry === "object" && typeof (entry as { text?: unknown }).text === "string") {
-            lines.push(`- ${(entry as { text: string }).text.trim()}`);
-          }
-        }
-      }
-
-      const records =
-        (Array.isArray(parsed.messages) ? parsed.messages : null) ??
-        (Array.isArray(parsed.records) ? parsed.records : null) ??
-        (Array.isArray(parsed) ? parsed : null);
-
-      if (records && records.length > 0) {
-        if (lines.length === 0) lines.push("[合并转发聊天记录]");
-        for (const item of records.slice(0, 50)) {
-          if (!item || typeof item !== "object") continue;
-          const rec = item as Record<string, unknown>;
-          const sender =
-            (typeof rec.sender === "string" && rec.sender) ||
-            (typeof rec.nickname === "string" && rec.nickname) ||
-            (typeof rec.author === "string" && rec.author) ||
-            "未知发送者";
-          const body =
-            (typeof rec.content === "string" && rec.content) ||
-            (typeof rec.text === "string" && rec.text) ||
-            (typeof rec.message === "string" && rec.message) ||
-            "";
-          if (body.trim()) {
-            lines.push(`${sender}: ${body.trim()}`);
-          }
-        }
-      }
-
-      if (lines.length > 0) {
-        return lines.join("\n");
-      }
-    } catch {
-      // fall through to XML/plain checks
-    }
-  }
-
-  if (/<msg[\s>]/i.test(trimmed) && /(multimsg|serviceID=["']35["']|<title[^>]*>|<summary[^>]*>)/i.test(trimmed)) {
-    const titles = [...trimmed.matchAll(/<title[^>]*>([\s\S]*?)<\/title>/gi)]
-      .map((m) => decodeXmlEntities(m[1] ?? ""))
-      .filter(Boolean);
-    const summaries = [...trimmed.matchAll(/<summary[^>]*>([\s\S]*?)<\/summary>/gi)]
-      .map((m) => decodeXmlEntities(m[1] ?? ""))
-      .filter(Boolean);
-    const lines = [...new Set([...titles, ...summaries])];
-    if (lines.length > 0) {
-      return `[合并转发聊天记录]\n${lines.map((l) => `- ${l}`).join("\n")}`;
-    }
-  }
-
-  return null;
-}
-
-function formatQqArkSummary(ark: QqC2CMessageEvent["ark"]): string | null {
-  if (!ark?.kv?.length) return null;
-  const parts: string[] = [];
-  for (const item of ark.kv) {
-    if (item.value?.trim()) {
-      parts.push(item.value.trim());
-    }
-    for (const obj of item.obj ?? []) {
-      const kvs = (obj.obj_kv ?? [])
-        .map((kv) => kv.value?.trim())
-        .filter((v): v is string => Boolean(v));
-      if (kvs.length > 0) parts.push(kvs.join(" · "));
-    }
-  }
-  return parts.length > 0 ? `[卡片消息]\n${parts.join("\n")}` : null;
-}
-
-interface PassiveReplyState {
-  msgId: string;
-  receivedAtMs: number;
-}
-
 /**
  * QQ Official Bot C2C adapter using OpenAPI v2 + WebSocket Gateway.
  */
-export function containsQqMarkdownSyntax(text: string): boolean {
-  return /(^|\n)\s{0,3}(#{1,6}\s|[-*+]\s|\d+\.\s|>\s|```)|\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\n]+\)/.test(
-    text,
-  );
-}
-
 export class QqAdapter implements ChannelAdapter {
   readonly capabilities = QQ_CAPABILITIES;
 
@@ -560,19 +398,7 @@ export class QqAdapter implements ChannelAdapter {
   }
 
   async sendConfirm(platformUserId: string, confirm: OutboundConfirmAction): Promise<void> {
-    const confirmCommand =
-      confirm.confirmCommand ??
-      (confirm.requireTextToken && confirm.confirmToken
-        ? `确认 ${confirm.ticketId} ${confirm.confirmToken}`
-        : `确认 ${confirm.ticketId}`);
-    const cancelCommand = confirm.cancelCommand ?? `取消 ${confirm.ticketId}`;
-    const confirmLabel = confirm.confirmLabel ?? "✅ 确认执行";
-    const cancelLabel = confirm.cancelLabel ?? "❌ 取消";
-    const titleLine = confirm.briefTitle
-      ? `${confirm.briefTitle} (${confirm.ticketId})`
-      : confirm.ticketId;
-    const expiryNote = confirm.requireTextToken ? "确认口令 5 分钟内有效。" : "";
-
+    const cards = buildQqConfirmCardPayloads(confirm);
     const logOutbound = () => {
       console.log(
         formatGatewayMessageLog({
@@ -585,175 +411,89 @@ export class QqAdapter implements ChannelAdapter {
       );
     };
 
-    // 1. Progressive native card: Markdown (msg_type=2) + custom input-command keyboard
-    if (this.confirmKeyboardSupported !== false && this.markdownSupported !== false) {
-      const mdContent = [
-        "### ⚠️ 高危操作确认",
-        `**任务**：${titleLine}`,
-        "",
-        confirm.promptText,
-        ...(expiryNote ? ["", `> ${expiryNote}`] : []),
-        "",
-        `> 如客户端未显示按钮，可回复 \`${confirmCommand}\` 或 \`${cancelCommand}\``,
-      ].join("\n");
+    const tryCard = async (
+      reqBase: QqSendMessageRequest,
+      wasNull: boolean,
+      onReject: () => void,
+      onSuccess: () => void,
+      rejectLogPrefix: string,
+      rejectLogSuffix: string,
+    ): Promise<boolean> => {
       const passive = this.resolvePassiveReply(platformUserId);
-      const req: QqSendMessageRequest = {
-        msg_type: 2,
-        markdown: { content: mdContent },
-        keyboard: {
-          content: {
-            rows: [
-              {
-                buttons: [
-                  {
-                    id: "confirm",
-                    render_data: {
-                      label: confirmLabel,
-                      visited_label: confirmLabel,
-                      style: 1,
-                    },
-                    action: {
-                      type: 2,
-                      permission: { type: 2 },
-                      data: confirmCommand,
-                      enter: true,
-                    },
-                  },
-                  {
-                    id: "cancel",
-                    render_data: {
-                      label: cancelLabel,
-                      visited_label: cancelLabel,
-                      style: 0,
-                    },
-                    action: {
-                      type: 2,
-                      permission: { type: 2 },
-                      data: cancelCommand,
-                      enter: true,
-                    },
-                  },
-                ],
-              },
-            ],
-          },
-        },
-        ...(passive ? passive : {}),
-      };
       try {
-        await this.client.sendC2CMessage(platformUserId, req);
-        this.confirmKeyboardSupported = true;
-        this.markdownSupported = true;
+        await this.client.sendC2CMessage(platformUserId, {
+          ...reqBase,
+          ...(passive ? passive : {}),
+        });
+        onSuccess();
         logOutbound();
-        return;
+        return true;
       } catch (err) {
         if (err instanceof QqApiError) {
-          if (this.confirmKeyboardSupported === null) {
-            logWarn(
-              "QQ",
-              `confirm markdown+keyboard card rejected (${summarizeError(err)}); falling back to markdown card`,
-            );
+          if (wasNull) {
+            logWarn("QQ", `${rejectLogPrefix} (${summarizeError(err)}); ${rejectLogSuffix}`);
           }
-          this.confirmKeyboardSupported = false;
-        } else {
-          throw err;
+          onReject();
+          return false;
         }
+        throw err;
       }
+    };
+
+    // 1. Progressive native card: Markdown (msg_type=2) + custom input-command keyboard
+    if (this.confirmKeyboardSupported !== false && this.markdownSupported !== false) {
+      const sent = await tryCard(
+        cards.markdownKeyboardReq,
+        this.confirmKeyboardSupported === null,
+        () => {
+          this.confirmKeyboardSupported = false;
+        },
+        () => {
+          this.confirmKeyboardSupported = true;
+          this.markdownSupported = true;
+        },
+        "confirm markdown+keyboard card rejected",
+        "falling back to markdown card",
+      );
+      if (sent) return;
     }
 
     // 2. Markdown card (msg_type=2) without keyboard
     if (this.markdownSupported !== false) {
-      const mdContent = [
-        "### ⚠️ 高危操作确认",
-        `**任务**：${titleLine}`,
-        "",
-        confirm.promptText,
-        ...(expiryNote ? ["", `> ${expiryNote}`] : []),
-        "",
-        "请复制回复以下指令：",
-        `- 确认执行：\`${confirmCommand}\``,
-        `- 取消操作：\`${cancelCommand}\``,
-      ].join("\n");
-      const passive = this.resolvePassiveReply(platformUserId);
-      const req: QqSendMessageRequest = {
-        msg_type: 2,
-        markdown: { content: mdContent },
-        ...(passive ? passive : {}),
-      };
-      try {
-        await this.client.sendC2CMessage(platformUserId, req);
-        this.markdownSupported = true;
-        logOutbound();
-        return;
-      } catch (err) {
-        if (err instanceof QqApiError) {
-          if (this.markdownSupported === null) {
-            logWarn(
-              "QQ",
-              `confirm markdown card (msg_type=2) rejected (${summarizeError(err)}); falling back to ark card`,
-            );
-          }
+      const sent = await tryCard(
+        cards.markdownReq,
+        this.markdownSupported === null,
+        () => {
           this.markdownSupported = false;
-        } else {
-          throw err;
-        }
-      }
+        },
+        () => {
+          this.markdownSupported = true;
+        },
+        "confirm markdown card (msg_type=2) rejected",
+        "falling back to ark card",
+      );
+      if (sent) return;
     }
 
     // 3. Ark card (msg_type=3, template_id=23)
     if (this.arkSupported !== false) {
-      const arkListItems: Array<{ obj_kv: Array<{ key: string; value: string }> }> = [
-        { obj_kv: [{ key: "desc", value: `任务：${titleLine}` }] },
-        { obj_kv: [{ key: "desc", value: confirm.promptText.slice(0, 400) }] },
-        ...(expiryNote ? [{ obj_kv: [{ key: "desc", value: expiryNote }] }] : []),
-        { obj_kv: [{ key: "desc", value: `确认回复：${confirmCommand}` }] },
-        { obj_kv: [{ key: "desc", value: `取消回复：${cancelCommand}` }] },
-      ];
-      const passive = this.resolvePassiveReply(platformUserId);
-      const req: QqSendMessageRequest = {
-        msg_type: 3,
-        ark: {
-          template_id: 23,
-          kv: [
-            { key: "#DESC#", value: `高危操作确认 · ${titleLine}` },
-            { key: "#PROMPT#", value: `高危操作确认：${titleLine}` },
-            { key: "#LIST#", obj: arkListItems },
-          ],
-        },
-        ...(passive ? passive : {}),
-      };
-      try {
-        await this.client.sendC2CMessage(platformUserId, req);
-        this.arkSupported = true;
-        logOutbound();
-        return;
-      } catch (err) {
-        if (err instanceof QqApiError) {
-          if (this.arkSupported === null) {
-            logWarn(
-              "QQ",
-              `confirm ark card (msg_type=3) rejected (${summarizeError(err)}); falling back to plain text`,
-            );
-          }
+      const sent = await tryCard(
+        cards.arkReq,
+        this.arkSupported === null,
+        () => {
           this.arkSupported = false;
-        } else {
-          throw err;
-        }
-      }
+        },
+        () => {
+          this.arkSupported = true;
+        },
+        "confirm ark card (msg_type=3) rejected",
+        "falling back to plain text",
+      );
+      if (sent) return;
     }
 
     // 4. Plain-text fallback via sendText
-    const plainCard = [
-      "⚠️ 高危操作确认",
-      `任务：${titleLine}`,
-      "",
-      confirm.promptText,
-      "",
-      ...(expiryNote ? [expiryNote] : []),
-      `确认执行：${confirmCommand}`,
-      `取消操作：${cancelCommand}`,
-    ].join("\n");
-    await this.sendText(platformUserId, plainCard);
+    await this.sendText(platformUserId, cards.plainCard);
   }
 
   private isAllowedOwner(userOpenId: string): boolean {
@@ -842,12 +582,8 @@ export class QqAdapter implements ChannelAdapter {
       };
 
       ws.addEventListener("message", (event) => {
-        let payload: QqGatewayPayload;
-        try {
-          payload = JSON.parse(String(event.data)) as QqGatewayPayload;
-        } catch {
-          return;
-        }
+        const payload = parseQqGatewayPayload(String(event.data));
+        if (!payload) return;
 
         if (payload.op === QQ_OP_HELLO) {
           const d = (payload.d ?? {}) as { heartbeat_interval?: number };
@@ -855,25 +591,10 @@ export class QqAdapter implements ChannelAdapter {
 
           if (this.sessionId) {
             logInfo("QQ", `resuming gateway session ${this.sessionId} (seq=${this.seq})`);
-            sendPayload({
-              op: QQ_OP_RESUME,
-              d: {
-                token: `QQBot ${token}`,
-                session_id: this.sessionId,
-                seq: this.seq,
-              },
-            });
           } else {
             logInfo("QQ", "identifying QQ gateway session");
-            sendPayload({
-              op: QQ_OP_IDENTIFY,
-              d: {
-                token: `QQBot ${token}`,
-                intents: QQ_INTENT_GROUP_AND_C2C,
-                shard: [0, 1],
-              },
-            });
           }
+          sendPayload(buildQqGatewayAuthPayload(token, this.sessionId, this.seq));
 
           if (hbTimer) {
             clearInterval(hbTimer);
@@ -887,10 +608,7 @@ export class QqAdapter implements ChannelAdapter {
               return;
             }
             hbAcked = false;
-            sendPayload({
-              op: QQ_OP_HEARTBEAT,
-              d: this.seq > 0 ? this.seq : null,
-            });
+            sendPayload(buildQqHeartbeatPayload(this.seq));
           }, intervalMs);
           hbTimer.unref?.();
           return;
@@ -970,8 +688,7 @@ export class QqAdapter implements ChannelAdapter {
   }
 
   private async handleC2CMessage(evt: QqC2CMessageEvent): Promise<void> {
-    const userOpenId =
-      evt.author?.user_openid || evt.author?.union_openid || evt.author?.id || "";
+    const userOpenId = extractQqAuthorOpenId(evt);
     if (!userOpenId || !evt.id) return;
 
     this.passiveState.set(userOpenId, {
@@ -983,9 +700,9 @@ export class QqAdapter implements ChannelAdapter {
 
     if (!this.isAllowedOwner(userOpenId)) {
       if (this.config.owner.channels.qq.open_ids.length === 0 && this.deps.onClaimHome) {
-        const claimMatch = /^\/sethome(?:@\S+)?(?:\s+([A-Za-z0-9_-]+))?\s*$/i.exec(text);
-        if (claimMatch) {
-          if (!claimMatch[1]) {
+        const claim = parseQqSethomeCommand(text);
+        if (claim.isSethome) {
+          if (!claim.code) {
             await this.sendText(
               userOpenId,
               "当前 QQ 机器人尚未绑定主人账号，请带上控制台或启动终端中显示的配对码发送：/sethome <配对码>",
@@ -996,7 +713,7 @@ export class QqAdapter implements ChannelAdapter {
           const result = await this.deps.onClaimHome({
             channel: "qq",
             platformUserId: userOpenId,
-            code: claimMatch[1],
+            code: claim.code,
           });
           await this.sendText(userOpenId, result.reply, evt.id);
           return;
@@ -1006,10 +723,7 @@ export class QqAdapter implements ChannelAdapter {
       return;
     }
 
-    const attachments: InboundAttachment[] = [];
-    const images: ImageContent[] = [];
     const forwardNotes: string[] = [];
-
     const parsedContentForward = parseQqForwardPayload(text);
     if (parsedContentForward) {
       forwardNotes.push(parsedContentForward);
@@ -1019,119 +733,15 @@ export class QqAdapter implements ChannelAdapter {
       forwardNotes.push(arkSummary);
     }
 
-    for (const att of evt.attachments ?? []) {
-      const isImageByMeta =
-        Boolean(att.content_type?.startsWith("image/")) ||
-        /\.(png|jpe?g|webp|gif|bmp)$/i.test(att.filename ?? "");
-      const item: InboundAttachment = {
-        kind: isImageByMeta ? "image" : "file",
-        filename: att.filename,
-        mimeType: att.content_type,
-      };
-      attachments.push(item);
-      if (!att.url) {
-        item.summary = "QQ 网关未提供附件下载链接，未能保存本地副本";
-        continue;
-      }
-      if (typeof att.size === "number" && att.size > MAX_INBOUND_FILE_BYTES) {
-        const sizeMb = (att.size / (1024 * 1024)).toFixed(1);
-        const limitMb = Math.round(MAX_INBOUND_FILE_BYTES / (1024 * 1024));
-        item.summary = `附件过大 (${sizeMb}MB，超过 ${limitMb}MB 限制，未能保存本地副本)`;
-        logWarn("QQ", `skipped oversized inbound attachment ${att.filename ?? ""} (${att.size} bytes)`);
-        continue;
-      }
+    const { attachments, images, forwardNotes: attachmentForwardNotes } =
+      await processQqInboundAttachments({
+        rawAttachments: evt.attachments ?? [],
+        dataDir: dirname(this.config.paths.sqlite),
+        runWithProxy: (fn) => this.proxyRouter.runWithScope("gateway.qq", fn),
+      });
+    forwardNotes.push(...attachmentForwardNotes);
 
-      try {
-        const parsedAttUrl = new URL(att.url);
-        if (parsedAttUrl.protocol !== "https:" && parsedAttUrl.protocol !== "http:") {
-          item.summary = `附件下载链接协议不受支持 (${parsedAttUrl.protocol})，未能保存本地副本`;
-          logWarn("QQ", `skipped attachment with unsupported URL scheme: ${parsedAttUrl.protocol}`);
-          continue;
-        }
-        const dataDir = dirname(this.config.paths.sqlite);
-        const filenameHint = inferExtensionFromContentType(att.content_type, att.filename);
-        const saved = await this.proxyRouter.runWithScope("gateway.qq", async () => {
-          const resp = await fetch(parsedAttUrl.toString(), { signal: AbortSignal.timeout(60_000) });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const contentLen = Number(resp.headers.get("content-length") ?? "");
-          if (Number.isFinite(contentLen) && contentLen > MAX_INBOUND_FILE_BYTES) {
-            throw new Error(`attachment exceeds ${MAX_INBOUND_FILE_BYTES} bytes limit`);
-          }
-          if (resp.body) {
-            return saveInboundMediaStream({
-              dataDir,
-              stream: resp.body as ReadableStream<Uint8Array>,
-              maxBytes: MAX_INBOUND_FILE_BYTES,
-              extOrFilename: filenameHint,
-            });
-          }
-          const data = Buffer.from(await resp.arrayBuffer());
-          if (data.byteLength > MAX_INBOUND_FILE_BYTES) {
-            throw new Error(`attachment exceeds ${MAX_INBOUND_FILE_BYTES} bytes limit`);
-          }
-          const filePath = saveInboundMediaBuffer(dataDir, data, filenameHint);
-          return {
-            filePath,
-            byteLength: data.byteLength,
-            headBytes: data.subarray(0, 64),
-          };
-        });
-
-        item.localPath = saved.filePath;
-
-        const detectedMime = detectMediaMimeType(saved.headBytes, filenameHint);
-        const isImage = isImageByMeta || Boolean(detectedMime?.startsWith("image/"));
-        if (isImage) {
-          item.kind = "image";
-          if (detectedMime) {
-            item.mimeType = detectedMime;
-          }
-          if (saved.byteLength <= MAX_MODEL_IMAGE_BYTES) {
-            const converted = await convertBufferToModelImage({
-              buffer: readFileSync(saved.filePath),
-              filePath: filenameHint,
-            });
-            if (converted) {
-              images.push(converted);
-            }
-          }
-        } else if (saved.byteLength <= 512 * 1024) {
-          const lowerMime = (att.content_type ?? "").toLowerCase();
-          const lowerName = (att.filename ?? "").toLowerCase();
-          if (
-            lowerMime.includes("json") ||
-            lowerMime.includes("xml") ||
-            lowerName.endsWith(".json") ||
-            lowerName.endsWith(".xml") ||
-            lowerName.includes("multimsg")
-          ) {
-            const parsedAtt = parseQqForwardPayload(readFileSync(saved.filePath, "utf8"));
-            if (parsedAtt) {
-              forwardNotes.push(parsedAtt);
-            }
-          }
-        }
-      } catch (err) {
-        const errSummary = summarizeError(err);
-        item.summary = `附件下载失败（${errSummary}，未能保存本地副本）`;
-        logWarn(
-          "QQ",
-          `failed to download inbound ${isImageByMeta ? "image" : "file"} ${att.filename ?? ""}: ${errSummary}`,
-        );
-      }
-    }
-
-    const effectiveTextParts: string[] = [];
-    if (text && !parsedContentForward) {
-      const cleaned = cleanQqFaceTags(text).trim();
-      if (cleaned) {
-        effectiveTextParts.push(cleaned);
-      }
-    }
-    if (forwardNotes.length > 0) {
-      effectiveTextParts.push(...forwardNotes);
-    }
-    const effectiveText = effectiveTextParts.join("\n").trim();
+    const effectiveText = buildQqEffectiveInboundText(text, parsedContentForward, forwardNotes);
 
     if (!effectiveText && attachments.length === 0) return;
 
@@ -1159,54 +769,4 @@ export class QqAdapter implements ChannelAdapter {
       timestampMs: tsMs,
     });
   }
-}
-
-export function splitQqText(text: string, maxLen = QQ_MAX_MESSAGE_LENGTH): string[] {
-  if (text.length <= maxLen) return [text];
-  const chunks: string[] = [];
-  let remaining = text;
-  while (remaining.length > maxLen) {
-    let splitAt = remaining.lastIndexOf("\n", maxLen);
-    if (splitAt < maxLen * 0.4) {
-      splitAt = maxLen;
-    }
-    chunks.push(remaining.slice(0, splitAt).trimEnd());
-    remaining = remaining.slice(splitAt).trimStart();
-  }
-  if (remaining) chunks.push(remaining);
-  return chunks;
-}
-
-export function cleanQqFaceTags(text: string): string {
-  return text.replace(
-    /<faceType=\d+,faceId="[^"]*",ext="([^"]*)">/g,
-    (_match, rawExt: string) => {
-      try {
-        const decoded = Buffer.from(rawExt, "base64").toString("utf8");
-        const parsed = JSON.parse(decoded) as { text?: unknown };
-        if (typeof parsed.text === "string" && parsed.text.trim()) {
-          return `[表情:${parsed.text.trim().replace(/^\//, "")}]`;
-        }
-      } catch {
-        // ignore malformed ext payload
-      }
-      return "[表情]";
-    },
-  );
-}
-
-function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0 || signal?.aborted) return Promise.resolve();
-  return new Promise((resolve) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    timer.unref?.();
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
 }

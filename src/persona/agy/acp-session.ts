@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import {
   AGENT_METHODS,
@@ -15,317 +15,24 @@ import {
 import { resolveSystemHomeDir } from "../../config/paths.js";
 import { terminateProcessTree } from "../../utils/process-tree.js";
 import { logWarn, summarizeError } from "../../utils/logger.js";
-import { isSensitiveFilePath } from "../../utils/sensitive-path.js";
 import { HATO_VERSION } from "../../version.js";
+import {
+  buildCleanAgyEnv,
+  detectAcpRawTextError,
+  evaluateAcpPermissionRequest,
+  extractAcpLogError,
+  normalizeAcpErrorLine,
+} from "./acp-permissions.js";
 
-const SAFE_ENV_KEYS = [
-  "PATH",
-  "HOME",
-  "USER",
-  "LOGNAME",
-  "SHELL",
-  "TERM",
-  "LANG",
-  "LC_ALL",
-  "LC_CTYPE",
-  "TMPDIR",
-  "TEMP",
-  "TMP",
-  "XDG_CONFIG_HOME",
-  "XDG_DATA_HOME",
-  "XDG_CACHE_HOME",
-  "XDG_STATE_HOME",
-  "HTTP_PROXY",
-  "HTTPS_PROXY",
-  "ALL_PROXY",
-  "NO_PROXY",
-  "http_proxy",
-  "https_proxy",
-  "all_proxy",
-  "no_proxy",
-] as const;
-
-const PROXY_ENV_KEYS = [
-  "HTTP_PROXY",
-  "HTTPS_PROXY",
-  "ALL_PROXY",
-  "http_proxy",
-  "https_proxy",
-  "all_proxy",
-] as const;
-
-const LOOPBACK_NO_PROXY_HOSTS = ["127.0.0.1", "localhost", "::1"] as const;
-
-function mergeNoProxy(existing: string | undefined): string {
-  const entries = (existing ?? "")
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean);
-  const seen = new Set(entries.map((e) => e.toLowerCase()));
-  for (const host of LOOPBACK_NO_PROXY_HOSTS) {
-    if (!seen.has(host)) {
-      entries.push(host);
-      seen.add(host);
-    }
-  }
-  return entries.join(",");
-}
-
-export function buildCleanAgyEnv(
-  baseEnv: Readonly<Record<string, string | undefined>> = process.env,
-  proxyEnv?: Readonly<Record<string, string>>,
-  customEnv?: Readonly<Record<string, string>>,
-): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const key of SAFE_ENV_KEYS) {
-    const val = baseEnv[key];
-    if (typeof val === "string" && val.length > 0) {
-      env[key] = val;
-    }
-  }
-  if (proxyEnv) {
-    for (const [key, val] of Object.entries(proxyEnv)) {
-      if (typeof val === "string" && val.length > 0) {
-        env[key] = val;
-      }
-    }
-  }
-  if (customEnv) {
-    for (const [key, val] of Object.entries(customEnv)) {
-      if (typeof val === "string" && val.length > 0) {
-        env[key] = val;
-      } else if (val === "") {
-        delete env[key];
-      }
-    }
-  }
-  if (!env.HOME?.trim()) {
-    const fallbackHome = resolveSystemHomeDir();
-    if (fallbackHome) {
-      env.HOME = fallbackHome;
-    }
-  }
-  if (PROXY_ENV_KEYS.some((key) => typeof env[key] === "string" && env[key].length > 0)) {
-    env.NO_PROXY = mergeNoProxy(env.NO_PROXY ?? env.no_proxy);
-    env.no_proxy = mergeNoProxy(env.no_proxy ?? env.NO_PROXY);
-  }
-  return env;
-}
-
-const DANGEROUS_TOOL_KINDS = new Set(["execute", "edit", "delete", "move"]);
-const LEGACY_HATO_TOOL_TITLE_RE = /^(?:run\s+)?mcp_hato_tools_([a-z0-9_]+)$/i;
-const LEGACY_HATO_TOOL_NAME_RE = /^mcp_hato_tools_([a-z0-9_]+)$/i;
-
-export function extractHatoToolNameFromPermissionRequest(
-  toolCall: Record<string, unknown>,
-): string | null {
-  const name = typeof toolCall.name === "string" ? toolCall.name.trim() : "";
-  const toolName = typeof toolCall.toolName === "string" ? toolCall.toolName.trim() : "";
-  const title = typeof toolCall.title === "string" ? toolCall.title.trim() : "";
-
-  if (MUTATING_OR_EXEC_TOOL_RE.test(name) || MUTATING_OR_EXEC_TOOL_RE.test(toolName)) {
-    return null;
-  }
-
-  // agy 1.5.31 puts the server identity in rawInput (and labels MCP calls with kind="execute").
-  if (typeof toolCall.title === "string" && toolCall.title.startsWith("MCP Tool ")) {
-    const input = toolCall.rawInput;
-    if (!input || typeof input !== "object" || Array.isArray(input)) {
-      return null;
-    }
-    const rec = input as Record<string, unknown>;
-    if (
-      rec.ServerName === "hato_tools" &&
-      typeof rec.ToolName === "string" &&
-      /^[a-z0-9_]+$/i.test(rec.ToolName) &&
-      toolCall.title === `MCP Tool ${rec.ToolName}`
-    ) {
-      return rec.ToolName;
-    }
-    return null;
-  }
-
-  const kind = typeof toolCall.kind === "string" ? toolCall.kind.toLowerCase() : "";
-  if (DANGEROUS_TOOL_KINDS.has(kind)) {
-    return null;
-  }
-
-  const nameMatch = LEGACY_HATO_TOOL_NAME_RE.exec(name);
-  if (nameMatch?.[1]) return nameMatch[1];
-
-  const toolNameMatch = LEGACY_HATO_TOOL_NAME_RE.exec(toolName);
-  if (toolNameMatch?.[1]) return toolNameMatch[1];
-
-  const titleMatch = LEGACY_HATO_TOOL_TITLE_RE.exec(title);
-  if (titleMatch?.[1]) return titleMatch[1];
-
-  return null;
-}
-
-export function isHatoToolsPermissionRequest(
-  toolCall: Record<string, unknown>,
-  allowedToolNames?: ReadonlySet<string>,
-): boolean {
-  const extracted = extractHatoToolNameFromPermissionRequest(toolCall);
-  if (!extracted) return false;
-  if (allowedToolNames && !allowedToolNames.has(extracted)) {
-    return false;
-  }
-  return true;
-}
-
-const READONLY_PATH_INPUT_KEYS = [
-  "path",
-  "Path",
-  "AbsolutePath",
-  "DirectoryPath",
-  "SearchPath",
-  "TargetFile",
-  "file_path",
-  "dir_path",
-  "filePath",
-  "dirPath",
-] as const;
-
-const MUTATING_OR_EXEC_TOOL_RE =
-  /run_command|write_file|edit_file|replace_file|delete|remove|bash|shell|exec|terminal/i;
-
-const READONLY_TOOL_NAME_RE =
-  /^(?:read_file|view_file|list_dir|find_by_name|grep_search|glob|ls)\b/i;
-
-const READONLY_TOOL_TITLE_RE = /^(?:read|view|list|search|find)\s+/i;
-
-function resolveForContainment(targetPath: string, baseDir: string): string {
-  const abs = resolve(baseDir, targetPath);
-  if (existsSync(abs)) {
-    try {
-      return realpathSync(abs);
-    } catch {
-      return abs;
-    }
-  }
-  return abs;
-}
-
-function isWithinAllowedRoot(targetAbs: string, rootAbs: string): boolean {
-  const rel = relative(rootAbs, targetAbs);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
-
-function extractPermissionToolLabel(toolCall: Record<string, unknown>): string {
-  for (const key of ["title", "name", "toolName"] as const) {
-    const val = toolCall[key];
-    if (typeof val === "string" && val.trim()) {
-      return val.trim();
-    }
-  }
-  return "unknown";
-}
-
-function extractPermissionTargetPaths(toolCall: Record<string, unknown>): string[] {
-  const paths: string[] = [];
-  if (Array.isArray(toolCall.locations)) {
-    for (const loc of toolCall.locations) {
-      if (loc && typeof loc === "object") {
-        const p = (loc as { path?: unknown }).path;
-        if (typeof p === "string" && p.trim()) {
-          paths.push(p.trim());
-        }
-      }
-    }
-  }
-  if (toolCall.rawInput && typeof toolCall.rawInput === "object" && !Array.isArray(toolCall.rawInput)) {
-    const raw = toolCall.rawInput as Record<string, unknown>;
-    for (const key of READONLY_PATH_INPUT_KEYS) {
-      const val = raw[key];
-      if (typeof val === "string" && val.trim()) {
-        paths.push(val.trim());
-      }
-    }
-  }
-  return [...new Set(paths)];
-}
-
-/**
- * Evaluates an ACP `session/request_permission` request against Hato's tiered policy:
- * - `hato_tools` MCP calls are always allowed.
- * - Built-in tools are all allowed when `allowBuiltinTools` is true.
- * - Otherwise, read-only file/dir tools are allowed only if every target path resolves
- *   inside `allowedReadonlyPaths` and is not a sensitive file.
- */
-export function evaluateAcpPermissionRequest(params: {
-  toolCall: Record<string, unknown>;
-  allowBuiltinTools: boolean;
-  allowedReadonlyPaths: readonly string[];
-  workspaceDir: string;
-  allowedHatoToolNames?: ReadonlySet<string>;
-}): { allowed: boolean; reason: string; toolLabel: string } {
-  const { toolCall, allowBuiltinTools, allowedReadonlyPaths, workspaceDir, allowedHatoToolNames } = params;
-  const toolLabel = extractPermissionToolLabel(toolCall);
-
-  if (isHatoToolsPermissionRequest(toolCall, allowedHatoToolNames)) {
-    return { allowed: true, reason: "hato_tools", toolLabel };
-  }
-  if (allowBuiltinTools) {
-    return { allowed: true, reason: "allow_builtin_tools", toolLabel };
-  }
-
-  const kind = typeof toolCall.kind === "string" ? toolCall.kind.toLowerCase() : "";
-  const title = typeof toolCall.title === "string" ? toolCall.title.trim() : "";
-  const name = typeof toolCall.name === "string" ? toolCall.name.trim() : "";
-  const toolName = typeof toolCall.toolName === "string" ? toolCall.toolName.trim() : "";
-  const combinedLabel = `${title} ${name} ${toolName}`.trim();
-
-  if (
-    kind === "execute" ||
-    kind === "edit" ||
-    kind === "delete" ||
-    kind === "move" ||
-    kind === "fetch" ||
-    MUTATING_OR_EXEC_TOOL_RE.test(combinedLabel)
-  ) {
-    return { allowed: false, reason: "builtin_denied", toolLabel };
-  }
-
-  const isReadonlyCandidate =
-    kind === "read" ||
-    kind === "search" ||
-    READONLY_TOOL_NAME_RE.test(name) ||
-    READONLY_TOOL_NAME_RE.test(toolName) ||
-    READONLY_TOOL_NAME_RE.test(title) ||
-    READONLY_TOOL_TITLE_RE.test(title);
-
-  if (!isReadonlyCandidate || allowedReadonlyPaths.length === 0) {
-    return { allowed: false, reason: "builtin_denied", toolLabel };
-  }
-
-  const targetPaths = extractPermissionTargetPaths(toolCall);
-  if (targetPaths.length === 0) {
-    return { allowed: false, reason: "builtin_denied", toolLabel };
-  }
-
-  const resolvedRoots = allowedReadonlyPaths
-    .map((p) => p.trim())
-    .filter(Boolean)
-    .map((p) => resolveForContainment(p, workspaceDir));
-
-  if (resolvedRoots.length === 0) {
-    return { allowed: false, reason: "builtin_denied", toolLabel };
-  }
-
-  for (const rawPath of targetPaths) {
-    const resolvedTarget = resolveForContainment(rawPath, workspaceDir);
-    if (isSensitiveFilePath(resolvedTarget)) {
-      return { allowed: false, reason: "builtin_denied", toolLabel };
-    }
-    const inAnyRoot = resolvedRoots.some((root) => isWithinAllowedRoot(resolvedTarget, root));
-    if (!inAnyRoot) {
-      return { allowed: false, reason: "builtin_denied", toolLabel };
-    }
-  }
-
-  return { allowed: true, reason: "builtin_readonly_path", toolLabel };
-}
+export {
+  buildCleanAgyEnv,
+  detectAcpRawTextError,
+  evaluateAcpPermissionRequest,
+  extractAcpLogError,
+  extractHatoToolNameFromPermissionRequest,
+  isHatoToolsPermissionRequest,
+  type AcpPermissionDecision,
+} from "./acp-permissions.js";
 
 export type AcpPromptBlock =
   | { type: "text"; text: string }
@@ -371,56 +78,6 @@ export interface PersonaAcpSessionOptions {
   acpLogFilePath?: string;
   onModelGenerationActivity?: () => void;
   getAllowedHatoToolNames?: () => ReadonlySet<string>;
-}
-
-const ACP_EXECUTOR_ERROR_RE =
-  /agent executor error:|generating and executing:|transport error|Verify your account to continue|PERMISSION_DENIED|PermissionDenied|UNAUTHENTICATED|Authentication required|RESOURCE_EXHAUSTED|HTTP\s*(401|403|429|500|502|503|504)\b/i;
-
-const ACP_RAW_TEXT_ERROR_RE =
-  /Verify your account to continue|PERMISSION_DENIED|PermissionDenied|UNAUTHENTICATED|Authentication required|RESOURCE_EXHAUSTED|transport error|agent executor error|generating and executing|HTTP\s*(401|403|429|500|502|503|504)\b|\bcode\s*(401|403|429|500|502|503|504)\b/i;
-
-const ACP_GLOG_LINE_RE = /^[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+[^\]]+\]\s*(.+)$/;
-
-function normalizeAcpErrorLine(raw: string): string {
-  const collapsed = raw
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^(?:agent executor error:\s*)+/i, "")
-    .replace(/^(?:generating and executing:\s*)+/i, "")
-    .trim();
-  return collapsed.length > 300 ? `${collapsed.slice(0, 297)}...` : collapsed;
-}
-
-/**
- * Extracts a concise single-line executor/transport error from an `agy acp` log or stderr chunk.
- * Ignores non-turn background errors such as conversation title generation.
- */
-export function extractAcpLogError(chunk: string): string | null {
-  const lines = chunk.split(/\r?\n/);
-  let matched: string | null = null;
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    if (/conversation title generation/i.test(trimmed)) continue;
-
-    const glogMatch = trimmed.match(ACP_GLOG_LINE_RE);
-    const body = glogMatch ? glogMatch[1]!.trim() : trimmed;
-    if (!ACP_EXECUTOR_ERROR_RE.test(body)) continue;
-
-    const normalized = normalizeAcpErrorLine(body);
-    if (normalized) matched = normalized;
-  }
-  return matched;
-}
-
-/**
- * Detects an upstream error echoed as plain text when `agy acp` ended with 0 input/output tokens.
- */
-export function detectAcpRawTextError(rawText: string, usage: AcpUsageSnapshot): string | null {
-  if (usage.inputTokens !== 0 || usage.outputTokens !== 0) return null;
-  const trimmed = rawText.trim();
-  if (!trimmed || !ACP_RAW_TEXT_ERROR_RE.test(trimmed)) return null;
-  return normalizeAcpErrorLine(trimmed);
 }
 
 function extractSessionUpdateErrorMessage(update: Record<string, unknown>): string | null {
@@ -691,7 +348,10 @@ export class PersonaAcpSession {
             return { outcome: { outcome: "selected", optionId: allowOpt.optionId } };
           }
         } else {
-          logWarn("PERSONA", `ACP denied builtin tool (${decision.toolLabel})`);
+          logWarn(
+            "PERSONA",
+            `ACP denied builtin tool (${decision.toolLabel}) [kind=${decision.kind || "none"}, reason=${decision.reason}]`,
+          );
           const targetSeq = this.resolveCurrentInFlightSeq();
           const denied = targetSeq !== null ? this.deniedToolsBySeq.get(targetSeq) : undefined;
           if (denied && !denied.includes(decision.toolLabel)) {

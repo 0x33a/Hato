@@ -226,6 +226,8 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
 
     const skillsDir = config.paths.skills_dir?.trim() || DEFAULT_SKILLS_DIR;
     addWithRealpath(skillsDir);
+    const userAgentsSkillsDir = join(homedir(), ".agents", "skills");
+    if (existsSync(userAgentsSkillsDir)) addWithRealpath(userAgentsSkillsDir);
 
     if (resolveWorkerExecutionMode(config) === "vm_unrestricted" && config.worker.vm_workdir?.trim()) {
       const vmWorkdir = resolve(resolveWorkerVmWorkdir(config));

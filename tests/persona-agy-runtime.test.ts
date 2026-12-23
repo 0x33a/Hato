@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxProvider } from "@earendil-works/pi-ai";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -266,6 +267,217 @@ describe("AgyPersonaRuntime compliance & unit guards", () => {
         toolCall: { title: "Run ps aux", name: "run_command", kind: "execute" },
       }).allowed,
     ).toBe(true);
+  });
+
+  test("evaluateAcpPermissionRequest handles agy 1.5.x File titles, file:// URIs, expanded keys, and granular reasons", () => {
+    const root = makeTempDir("hato-perm-15x-");
+    const ws = join(root, "persona", "workspace");
+    const workdir = join(root, "hato-workdir");
+    const skillsDir = join(root, "skills");
+    const outsideDir = join(root, "outside");
+    mkdirSync(ws, { recursive: true });
+    mkdirSync(workdir, { recursive: true });
+    mkdirSync(join(skillsDir, "my-skill"), { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+
+    const workdirFile = join(workdir, "notes.md");
+    const skillFile = join(skillsDir, "my-skill", "SKILL.md");
+    const sensitiveFile = join(workdir, ".env");
+    const outsideFile = join(outsideDir, "secret.txt");
+    writeFileSync(workdirFile, "hello", "utf8");
+    writeFileSync(skillFile, "# skill", "utf8");
+    writeFileSync(sensitiveFile, "SECRET=1", "utf8");
+    writeFileSync(outsideFile, "nope", "utf8");
+
+    const relWorkdirFile = relative(ws, workdirFile);
+    const relSkillFile = relative(ws, skillFile);
+    const baseOpts = {
+      allowBuiltinTools: false,
+      allowedReadonlyPaths: [ws, workdir, skillsDir],
+      workspaceDir: ws,
+    };
+
+    // 1. agy 1.5.x "File <relpath>" with kind="read" and locations / rawInput
+    const withLoc = evaluateAcpPermissionRequest({
+      ...baseOpts,
+      toolCall: {
+        title: `File ${relWorkdirFile}`,
+        kind: "read",
+        locations: [{ path: workdirFile }],
+      },
+    });
+    expect(withLoc).toMatchObject({
+      allowed: true,
+      reason: "builtin_readonly_path",
+      kind: "read",
+      targetPathsCount: 1,
+    });
+
+    // 2. agy 1.5.x "File <relpath>" with kind="read" and title-only fallback
+    expect(
+      evaluateAcpPermissionRequest({
+        ...baseOpts,
+        toolCall: {
+          title: `File ${relWorkdirFile}`,
+          kind: "read",
+        },
+      }),
+    ).toMatchObject({ allowed: true, reason: "builtin_readonly_path", kind: "read", targetPathsCount: 1 });
+    expect(
+      evaluateAcpPermissionRequest({
+        ...baseOpts,
+        toolCall: {
+          title: `File ${relSkillFile}`,
+          kind: "read",
+        },
+      }),
+    ).toMatchObject({ allowed: true, reason: "builtin_readonly_path", kind: "read", targetPathsCount: 1 });
+
+    // 3. file:// URIs in locations.uri and expanded rawInput keys
+    const fileUri = pathToFileURL(skillFile).href;
+    expect(
+      evaluateAcpPermissionRequest({
+        ...baseOpts,
+        toolCall: {
+          title: "File skill",
+          kind: "read",
+          locations: [{ uri: fileUri }],
+        },
+      }),
+    ).toMatchObject({ allowed: true, reason: "builtin_readonly_path", kind: "read", targetPathsCount: 1 });
+
+    for (const [key, val] of [
+      ["uri", fileUri],
+      ["fileUri", fileUri],
+      ["file_uri", fileUri],
+      ["absolute_path", workdirFile],
+      ["target_file", workdirFile],
+      ["directory", skillsDir],
+      ["directory_path", workdir],
+      ["search_path", skillsDir],
+      ["file", skillFile],
+    ] as const) {
+      expect(
+        evaluateAcpPermissionRequest({
+          ...baseOpts,
+          toolCall: {
+            title: "File item",
+            kind: "read",
+            rawInput: { [key]: val },
+          },
+        }),
+      ).toMatchObject({ allowed: true, reason: "builtin_readonly_path" });
+    }
+
+    // Remote/invalid file:// URI is strictly denied even if title looks allowed
+    expect(
+      evaluateAcpPermissionRequest({
+        ...baseOpts,
+        toolCall: {
+          title: `File ${relWorkdirFile}`,
+          kind: "read",
+          rawInput: { uri: "file://remote-host/etc/passwd" },
+        },
+      }),
+    ).toMatchObject({ allowed: false, reason: "outside_allowed_roots", kind: "read" });
+
+    // 4. Strict denial on edit/execute/delete/move/fetch even with File title
+    for (const badKind of ["edit", "execute", "delete", "move", "fetch"] as const) {
+      expect(
+        evaluateAcpPermissionRequest({
+          ...baseOpts,
+          toolCall: {
+            title: `File ${relWorkdirFile}`,
+            kind: badKind,
+            locations: [{ path: workdirFile }],
+          },
+        }),
+      ).toMatchObject({ allowed: false, reason: "mutating_or_exec", kind: badKind, targetPathsCount: 0 });
+    }
+
+    // 5. Strict denial when kind is "other" or missing with ambiguous "File ..." title and no readonly name
+    expect(
+      evaluateAcpPermissionRequest({
+        ...baseOpts,
+        toolCall: {
+          title: `File ${relWorkdirFile}`,
+          kind: "other",
+          locations: [{ path: workdirFile }],
+        },
+      }),
+    ).toMatchObject({ allowed: false, reason: "not_readonly", kind: "other", targetPathsCount: 0 });
+    expect(
+      evaluateAcpPermissionRequest({
+        ...baseOpts,
+        toolCall: {
+          title: `File ${relWorkdirFile}`,
+          locations: [{ path: workdirFile }],
+        },
+      }),
+    ).toMatchObject({ allowed: false, reason: "not_readonly", kind: "", targetPathsCount: 0 });
+
+    // Explicit readonly tool name permits even with kind="other"
+    expect(
+      evaluateAcpPermissionRequest({
+        ...baseOpts,
+        toolCall: {
+          title: `File ${relWorkdirFile}`,
+          name: "read_file",
+          kind: "other",
+        },
+      }),
+    ).toMatchObject({ allowed: true, reason: "builtin_readonly_path", kind: "other", targetPathsCount: 1 });
+
+    // 6. Shell metacharacters / newlines rejected in title fallback -> no_target_paths
+    for (const badTitle of [
+      `File ${relWorkdirFile}; id`,
+      `File ${relWorkdirFile} | cat`,
+      `File ${relWorkdirFile} && whoami`,
+      `File $(whoami)`,
+      `File ${relWorkdirFile}\n/etc/passwd`,
+      `File ${relWorkdirFile} > /tmp/x`,
+    ]) {
+      expect(
+        evaluateAcpPermissionRequest({
+          ...baseOpts,
+          toolCall: { title: badTitle, kind: "read" },
+        }),
+      ).toMatchObject({ allowed: false, reason: "no_target_paths", kind: "read", targetPathsCount: 0 });
+    }
+
+    // 7. Granular reasons: no_readonly_roots, sensitive_path, outside_allowed_roots
+    expect(
+      evaluateAcpPermissionRequest({
+        ...baseOpts,
+        allowedReadonlyPaths: [],
+        toolCall: { title: `File ${relWorkdirFile}`, kind: "read" },
+      }),
+    ).toMatchObject({ allowed: false, reason: "no_readonly_roots", kind: "read", targetPathsCount: 0 });
+
+    expect(
+      evaluateAcpPermissionRequest({
+        ...baseOpts,
+        toolCall: { title: `File ${relative(ws, sensitiveFile)}`, kind: "read" },
+      }),
+    ).toMatchObject({ allowed: false, reason: "sensitive_path", kind: "read", targetPathsCount: 1 });
+
+    expect(
+      evaluateAcpPermissionRequest({
+        ...baseOpts,
+        toolCall: {
+          title: "File env",
+          kind: "read",
+          rawInput: { uri: pathToFileURL(sensitiveFile).href },
+        },
+      }),
+    ).toMatchObject({ allowed: false, reason: "sensitive_path", kind: "read", targetPathsCount: 1 });
+
+    expect(
+      evaluateAcpPermissionRequest({
+        ...baseOpts,
+        toolCall: { title: `File ${relative(ws, outsideFile)}`, kind: "read" },
+      }),
+    ).toMatchObject({ allowed: false, reason: "outside_allowed_roots", kind: "read", targetPathsCount: 1 });
   });
 
   test("renderAgyPersonaAgentsMd includes self_config and delegate routing guidance", () => {
@@ -1515,5 +1727,33 @@ hindsight_llm = "faux-provider/faux-persona-1"
     } finally {
       await close();
     }
+  });
+
+  test("AgyPersonaRuntime includes ~/.agents/skills in allowedReadonlyPaths when it exists", async () => {
+    const fakeHome = makeTempDir("hato-fake-home-");
+    const userSkillsDir = join(fakeHome, ".agents", "skills");
+    mkdirSync(join(userSkillsDir, "demo-skill"), { recursive: true });
+    writeFileSync(join(userSkillsDir, "demo-skill", "SKILL.md"), "# demo", "utf8");
+
+    // Run in a fresh Bun process because Bun caches os.homedir() on first call.
+    const script = [
+      `import { AgyPersonaRuntime } from ${JSON.stringify(join(import.meta.dir, "..", "src", "persona", "agy", "runtime.ts"))};`,
+      `import { createDefaultHatoConfig } from ${JSON.stringify(join(import.meta.dir, "..", "src", "setup", "presets.ts"))};`,
+      `const cfg = createDefaultHatoConfig();`,
+      `cfg.paths.sqlite = ${JSON.stringify(join(fakeHome, "hato.db"))};`,
+      `cfg.paths.skills_dir = ${JSON.stringify(join(fakeHome, "data-skills"))};`,
+      `const fakeRuntime = { workspaceDir: ${JSON.stringify(join(fakeHome, "ws"))} };`,
+      `const paths = (AgyPersonaRuntime.prototype as any).resolveAllowedReadonlyPaths.call(fakeRuntime, cfg);`,
+      `console.log(JSON.stringify(paths));`,
+    ].join("\n");
+    const proc = Bun.spawnSync([process.execPath, "-e", script], {
+      env: { ...process.env, HOME: fakeHome },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(proc.exitCode).toBe(0);
+    const allowed: string[] = JSON.parse(new TextDecoder().decode(proc.stdout));
+    expect(allowed).toContain(realpathSync(userSkillsDir));
+    expect(allowed).toContain(realpathSync(join(userSkillsDir, "demo-skill")));
   });
 });

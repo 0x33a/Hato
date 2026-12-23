@@ -1,38 +1,30 @@
 import { existsSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
-import { queryAgyUsage } from "./agy/usage.js";
+import { basename } from "node:path";
+import {
+  createHotZoneCompaction,
+  createTicketStopper,
+} from "./bootstrap/compaction-setup.js";
+import { createGateways, type GatewaysController } from "./bootstrap/gateways.js";
 import { createOutboundRouter } from "./bootstrap/outbound-router.js";
 import { createRuntimeReloader } from "./bootstrap/reloader.js";
+import { startSchedulers } from "./bootstrap/schedulers.js";
 import { registerBusEventHandlers } from "./bootstrap/ticket-notifier.js";
 import { ActorLock, EventBus } from "./bus/actor-bus.js";
 import { BrowserRuntime } from "./browser/runtime.js";
-import { tryExecuteSlashCommand } from "./commands/slash.js";
 import {
   assertAgyPersonaCompliance,
   loadHatoConfig,
-  resolveContextClearConfig,
-  resolveMemoryCuratorConfig,
-  resolveMemoryProvider,
-  resolveMemoryRecallConfig,
   resolvePersonaLoopConfig,
-  resolveUpdatesConfig,
   resolveWebBrowserConfig,
   type HatoConfig,
 } from "./config/app.js";
-import {
-  AGY_PERSONA_SLOT_ERROR,
-  isAgyPersonaActive,
-  resolveEffectiveSlotViews,
-} from "./config/effective-slots.js";
 import { loadMcpConfig, type McpConfig } from "./config/mcp.js";
 import { ModelRegistry } from "./config/models.js";
 import { ScopedProxyRouter } from "./config/proxy.js";
-import { loadSecretEnv, requireSecret } from "./config/secrets.js";
+import { loadSecretEnv } from "./config/secrets.js";
 import { augmentPathWithUserBins, ensureHatoHomeConfig, resolveSystemHomeDir } from "./config/paths.js";
 import { ConfigMutationService } from "./config/mutation.js";
 import {
-  bindQqHomeChannel,
-  bindTelegramHomeChannel,
   resolvePlatformHomeBinding,
   unbindHomeChannel,
   writeHatoConfig,
@@ -46,31 +38,22 @@ import {
   type SelfConfigTier,
 } from "./persona/self-config.js";
 import { ImageGenJobRunner } from "./persona/image-gen-runner.js";
-import { formatBulkStopMessage, TicketCoordinator } from "./dispatch/coordinator.js";
-import {
-  deliverProactiveBubblesWithFallback,
-  ProactiveCareScheduler,
-} from "./dispatch/proactive-care.js";
-import { ScriptScheduler } from "./dispatch/script-scheduler.js";
-import { cleanupExpiredRuntimeStorage, cleanupExpiredWorkspaces } from "./dispatch/workspace-gc.js";
+import { TicketCoordinator } from "./dispatch/coordinator.js";
 import { NeutralRouter } from "./dispatch/router.js";
 import { MessageDebouncer } from "./gateway/debouncer.js";
 import { TurnOrchestrator } from "./gateway/turn-orchestrator.js";
 import { ConfirmationService } from "./gateway/confirmation.js";
-import { QqAdapter } from "./gateway/qq.js";
-import { TelegramAdapter } from "./gateway/tg.js";
+import type { QqAdapter } from "./gateway/qq.js";
+import type { TelegramAdapter } from "./gateway/tg.js";
 import type {
   ChannelName,
-  HomeChannelPlatform,
   ProactiveChannelOption,
 } from "./gateway/types.js";
 import { MarkdownImageRenderer } from "./render/markdown-image.js";
-import { buildUpdateNotificationKey, checkForUpdates } from "./utils/update-check.js";
 import { McpClientPool } from "./mcp/pool.js";
-import { CompactionManager } from "./memory/compaction.js";
 import { MemoryCurator } from "./memory/curator.js";
 import { MemoryStoreFactory } from "./memory/factory.js";
-import { isNoReplyOutput, PersonaRuntime } from "./persona/agent.js";
+import { PersonaRuntime } from "./persona/agent.js";
 import { AgyPersonaRuntime } from "./persona/agy/runtime.js";
 import type { IPersonaRuntime } from "./persona/runtime-interface.js";
 import { createPersonaToolHost } from "./persona/tool-host-factory.js";
@@ -350,184 +333,27 @@ async function main(): Promise<void> {
   if (recoveredTickets > 0) {
     logWarn("DISPATCH", `recovered ${recoveredTickets} stale in-flight ticket(s) from previous run`);
   }
-  const stopTickets = async (
-    canonicalUserId: string,
-    ticketId?: string,
-  ): Promise<{
-    stopped: Array<{ id: string; briefTitle: string }>;
-    nonCancellable?: Array<{ id: string; briefTitle: string; message: string }>;
-    message: string;
-  }> => {
-    if (ticketId) {
-      const row = repo.getTicket(ticketId);
-      if (!row) {
-        return { stopped: [], message: `未找到工单 ${ticketId}` };
-      }
-      if (row.status === "done" || row.status === "failed" || row.status === "cancelled") {
-        return { stopped: [], message: `工单 ${ticketId} 已结束（${row.status}）。` };
-      }
-      if (imageGenRunner.ownsTicket(ticketId)) {
-        const msg = await imageGenRunner.abortTicket(ticketId);
-        return {
-          stopped: [{ id: row.id, briefTitle: row.briefTitle }],
-          message: msg,
-        };
-      }
-      const res = await ticketCoordinator.abortTicketDetailed(ticketId);
-      const isStopped =
-        res.outcome === "stopped" || res.outcome === "process_exit_unconfirmed";
-      return {
-        stopped: isStopped ? [{ id: row.id, briefTitle: row.briefTitle }] : [],
-        ...(res.outcome === "non_cancellable"
-          ? { nonCancellable: [{ id: row.id, briefTitle: row.briefTitle, message: res.message }] }
-          : {}),
-        ...(res.outcome === "process_exit_unconfirmed"
-          ? { exitUnconfirmed: [{ id: row.id, briefTitle: row.briefTitle, message: res.message }] }
-          : {}),
-        message: res.message,
-      };
-    }
-    const [imgStopped, coordRes] = await Promise.all([
-      imageGenRunner.abortActiveForUser(canonicalUserId),
-      ticketCoordinator.abortActiveForUserDetailed(canonicalUserId),
-    ]);
-    const abortedPersonaTurn = personaRuntime.abortActiveTurn(canonicalUserId);
-    const dedup = new Map<string, { id: string; briefTitle: string }>();
-    for (const item of [...imgStopped, ...coordRes.stopped]) {
-      dedup.set(item.id, item);
-    }
-    if (abortedPersonaTurn) {
-      dedup.set("persona_turn", { id: "persona_turn", briefTitle: "当前主脑回复/工具调用" });
-    }
-    const stopped = [...dedup.values()];
-    if (stopped.length > 0) {
-      memoryCurator.recordInterruption(canonicalUserId);
-    }
-    const nonCancellable = coordRes.nonCancellable;
-    const exitUnconfirmed = coordRes.exitUnconfirmed ?? [];
-    const message = formatBulkStopMessage(stopped, nonCancellable, exitUnconfirmed);
-    return {
-      stopped,
-      ...(nonCancellable.length > 0 ? { nonCancellable } : {}),
-      ...(exitUnconfirmed.length > 0 ? { exitUnconfirmed } : {}),
-      message,
-    };
-  };
+  const stopTickets = createTicketStopper({
+    repo,
+    imageGenRunner,
+    ticketCoordinator,
+    getPersonaRuntime: () => personaRuntime,
+    memoryCurator,
+  });
 
   const narrationSentFilesByTarget = new Map<string, Set<string>>();
 
-  const buildCompactionConfig = (cfg: HatoConfig) => {
-    const clearCfg = resolveContextClearConfig(cfg);
-    return {
-      hotMessagesHighWatermark: cfg.context.hot_messages_high_watermark,
-      hotMessagesKeepAfterCompact: cfg.context.hot_messages_keep_after_compact,
-      minMessagesToCompact: cfg.context.min_messages_to_compact,
-      preCompactAfterMinutes: cfg.context.pre_compact_after_minutes,
-      idleCommitAfterMinutes: cfg.context.idle_commit_after_minutes,
-      clearMode: clearCfg.clearMode,
-      scheduledClearTime: clearCfg.scheduledClearTime,
-      scheduledDeferMinutes: clearCfg.scheduledDeferMinutes,
-      timezone: cfg.owner.timezone,
-    };
-  };
+  let turnOrchestrator!: TurnOrchestrator;
 
-  let turnOrchestrator: TurnOrchestrator;
-
-  const buildFallbackArchiveSummary = (
-    msgs: ReadonlyArray<{ role: string; content: string }>,
-  ): string => {
-    const snippets = msgs
-      .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim().length > 0)
-      .slice(-4)
-      .map((m) => {
-        const speaker = m.role === "user" ? "用户" : "助手";
-        const body = m.content.replace(/\s+/g, " ").trim().slice(0, 100);
-        return `${speaker}: ${body}`;
-      });
-    return snippets.join(" | ").slice(0, 400);
-  };
-
-  const archiveAndResetHotZone = async (
-    uid: string,
-    options?: { discardPendingInbound?: boolean; generateSummary?: boolean },
-  ) => {
-    if (options?.discardPendingInbound !== false) {
-      turnOrchestrator.discardPendingUser(uid);
-    }
-    const res = await actorLock.run(uid, async () => {
-      compactionManager.resetUser(uid);
-      let summaryOverride: string | undefined;
-      if (options?.generateSummary) {
-        const wm = repo.getWorkingMemory(uid);
-        const hot = repo.getHotMessages(uid, wm.compactedUntilTs, wm.compactedUntilMsgId);
-        if (!wm.summaryText.trim() && hot.length > 0) {
-          try {
-            const generated = await personaRuntime.summarizeCompactionBlock({
-              canonicalUserId: uid,
-              previousSummary: "",
-              messagesToSummarize: hot,
-            });
-            summaryOverride = generated.trim() || buildFallbackArchiveSummary(hot);
-          } catch (err) {
-            logWarn("COMPACTION", `archive summary fallback for ${uid}: ${summarizeError(err)}`);
-            summaryOverride = buildFallbackArchiveSummary(hot);
-          }
-        }
-      }
-      const resetRes = repo.resetWorkingContext(
-        uid,
-        undefined,
-        summaryOverride ? { summaryOverride } : undefined,
-      );
-      personaRuntime.resetSession();
-      return resetRes;
-    });
-    void memoryCurator.retainPending(uid).catch((err) => {
-      logError("CURATOR", `post-reset background retain failed for ${uid}`, err);
-    });
-    return res;
-  };
-
-  const compactionManager = new CompactionManager(
-    () => buildCompactionConfig(hatoConfig),
+  const { compactionManager, archiveAndResetHotZone } = createHotZoneCompaction({
+    getConfig: () => hatoConfig,
     repo,
     actorLock,
-    {
-      summarizeBlock: (params) => personaRuntime.summarizeCompactionBlock(params),
-      onCompactionCommitted: (canonicalUserId) => {
-        void memoryCurator.retainPending(canonicalUserId).catch((err) => {
-          logError("CURATOR", `post-compaction background retain failed for ${canonicalUserId}`, err);
-        });
-      },
-      resolvePreCompactAfterMinutes: () => {
-        if (isAgyPersonaActive(hatoConfig)) {
-          return undefined;
-        }
-        try {
-          const ttl = modelRegistry.resolveSlot("persona").cacheTtlMinutes;
-          const configured = buildCompactionConfig(hatoConfig).preCompactAfterMinutes;
-          if (Number.isFinite(ttl) && ttl > 0) {
-            return Math.min(configured, Math.max(1, Math.floor(ttl * 0.85)));
-          }
-        } catch {
-          // ignore if slot temporarily unavailable
-        }
-        return undefined;
-      },
-      clearHotZoneAndArchive: async (canonicalUserId) => {
-        if (turnOrchestrator.hasPendingInput(canonicalUserId)) {
-          return false;
-        }
-        const res = await archiveAndResetHotZone(canonicalUserId, {
-          discardPendingInbound: false,
-          generateSummary: true,
-        });
-        return res.clearedHotMessages > 0 || res.hadSummary;
-      },
-      listActiveUserIds: () => repo.listWorkingMemoryUserIds(),
-      hasActiveTickets: (canonicalUserId) => repo.listActiveTickets(canonicalUserId, 1).length > 0,
-    },
-  );
+    modelRegistry,
+    memoryCurator,
+    getPersonaRuntime: () => personaRuntime,
+    getTurnOrchestrator: () => turnOrchestrator,
+  });
 
   const debouncer = new MessageDebouncer(hatoConfig.gateway.debounce_ms, (batch) => {
     return bus.emit({ type: "user_batch", batch });
@@ -547,8 +373,7 @@ async function main(): Promise<void> {
     memoryCurator,
   });
 
-  let ensureTelegramStartedRef: (() => Promise<void>) | null = null;
-  let ensureQqStartedRef: (() => Promise<void>) | null = null;
+  let gateways: GatewaysController | null = null;
 
   const markdownRenderer = new MarkdownImageRenderer({
     getBrowserConfig: () => resolveWebBrowserConfig(hatoConfig),
@@ -581,14 +406,14 @@ async function main(): Promise<void> {
       tgAdapter = null;
     },
     ensureTelegramStarted: async () => {
-      await ensureTelegramStartedRef?.();
+      await gateways?.ensureTelegramStarted();
     },
     getQqAdapter: () => qqAdapter,
     clearQqAdapter: () => {
       qqAdapter = null;
     },
     ensureQqStarted: async () => {
-      await ensureQqStartedRef?.();
+      await gateways?.ensureQqStarted();
     },
   });
 
@@ -646,117 +471,37 @@ async function main(): Promise<void> {
         );
   personaRuntime.setLiveTraceTracker(liveTraceTracker);
 
-  const buildSlashDeps = (
-    canonicalUserId: string,
-    platformInfo?: { channel: "tg" | "qq" | "web"; platformUserId: string },
-  ) => ({
+  const activeGateways = createGateways({
+    hatoConfigPath: HATO_CONFIG_PATH,
+    getConfig: () => hatoConfig,
+    setConfig: (next) => {
+      hatoConfig = next;
+    },
+    getTelegramAdapter: () => tgAdapter,
+    setTelegramAdapter: (adapter) => {
+      tgAdapter = adapter;
+    },
+    getQqAdapter: () => qqAdapter,
+    setQqAdapter: (adapter) => {
+      qqAdapter = adapter;
+    },
     repo,
-    listModelSlots: () =>
-      resolveEffectiveSlotViews(hatoConfig, modelRegistry).map((s) => ({
-        slot: s.slot,
-        target: s.target,
-        api: s.api,
-        baseUrl: s.baseUrl,
-      })),
-    listAvailableModels: () => modelRegistry.listTargets(),
-    setModelSlot: async (slot: string, target: string) => {
-      if (slot === "persona" && isAgyPersonaActive(hatoConfig)) {
-        throw new Error(AGY_PERSONA_SLOT_ERROR);
-      }
-      const { resolved: updated } = await configMutation.setModelSlotAndReload(slot, target, {
-        backup: true,
-      });
-      return {
-        slot: updated.slot,
-        target: updated.target,
-        api: String(updated.model.api),
-        baseUrl: updated.model.baseUrl,
-      };
-    },
-    reloadAll: () => configMutation.reloadRuntime(),
-    forceCompact: (uid: string) => compactionManager.runIdleCommit(uid),
-    renderMarkdownImage: (markdown: string, options?: { theme?: "light" | "dark" }) =>
-      markdownRenderer.render(markdown, options),
-    resetContext: archiveAndResetHotZone,
-    getMemoryStatus: async (uid: string) => {
-      const provider = resolveMemoryProvider(hatoConfig);
-      const recallCfg = resolveMemoryRecallConfig(hatoConfig);
-      const curatorCfg = resolveMemoryCuratorConfig(hatoConfig);
-      const activeMemoryStore = memoryStoreFactory.getActiveStore();
-      const [personaVault, techVault, notebookVault, usage] = activeMemoryStore
-        ? await Promise.all([
-            activeMemoryStore.resolveVaultId(uid, "persona", { createIfMissing: false }).catch(() => null),
-            activeMemoryStore.resolveVaultId(uid, "tech", { createIfMissing: false }).catch(() => null),
-            activeMemoryStore.resolveVaultId(uid, "notebook", { createIfMissing: false }).catch(() => null),
-            activeMemoryStore.getUsage?.().catch(() => null) ?? Promise.resolve(null),
-          ])
-        : [null, null, null, null];
-      return {
-        provider,
-        configured: Boolean(activeMemoryStore?.isConfigured()),
-        recallMode: recallCfg.mode,
-        curatorEnabled: curatorCfg.enabled,
-        vaultIds: { persona: personaVault, tech: techVault, notebook: notebookVault },
-        usage,
-      };
-    },
-    syncMemory: (uid: string, opts?: { includeDenied?: boolean }) =>
-      memoryCurator.retainPending(uid, { includeDeniedRetries: opts?.includeDenied ?? true }),
-    forgetMemory: (uid: string, query: string) => memoryCurator.forgetByQuery(uid, query),
+    modelRegistry,
+    proxyRouter,
+    configMutation,
+    compactionManager,
+    markdownRenderer,
+    memoryStoreFactory,
+    memoryCurator,
     notebookService,
-    getAgyUsage: (opts?: { refresh?: boolean; force?: boolean }) =>
-      queryAgyUsage(hatoConfig, opts),
-    getTimezone: () => hatoConfig.owner.timezone,
+    confirmationService,
+    getTurnOrchestrator: () => turnOrchestrator,
+    reloadAll,
+    archiveAndResetHotZone,
     stopTickets,
-    ...(platformInfo?.channel === "tg" || platformInfo?.channel === "qq"
-      ? {
-          setHomeChannel: () =>
-            configMutation.runExclusive(async () => {
-              const platformChannel: HomeChannelPlatform =
-                platformInfo.channel === "tg" ? "tg" : "qq";
-              const activeHome = resolvePlatformHomeBinding(platformChannel, hatoConfig);
-              if (activeHome.bound) {
-                const channelLabel = platformInfo.channel === "tg" ? "Telegram" : "QQ";
-                throw new Error(
-                  `当前 ${channelLabel} 已绑定原 Home Channel（${activeHome.targetId ?? ""}），必须先前往 Web 控制台解绑该平台原 Home 后，/sethome 才能生效。`,
-                );
-              }
-              if (platformInfo.channel === "tg") {
-                const bound = bindTelegramHomeChannel({
-                  hatoConfigPath: HATO_CONFIG_PATH,
-                  repo,
-                  canonicalUserId,
-                  tgUserId: platformInfo.platformUserId,
-                  currentConfig: hatoConfig,
-                });
-                hatoConfig = bound.updatedConfig;
-                await reloadAll();
-                return {
-                  channel: platformInfo.channel,
-                  targetId: platformInfo.platformUserId,
-                  addedToWhitelist: bound.addedToWhitelist,
-                  savedToConfig: bound.savedToConfig,
-                };
-              }
-              const bound = bindQqHomeChannel({
-                hatoConfigPath: HATO_CONFIG_PATH,
-                repo,
-                canonicalUserId,
-                qqOpenId: platformInfo.platformUserId,
-                currentConfig: hatoConfig,
-              });
-              hatoConfig = bound.updatedConfig;
-              await reloadAll();
-              return {
-                channel: platformInfo.channel,
-                targetId: platformInfo.platformUserId,
-                addedToWhitelist: bound.addedToWhitelist,
-                savedToConfig: bound.savedToConfig,
-              };
-            }),
-        }
-      : {}),
   });
+  gateways = activeGateways;
+  const { buildSlashDeps, ensureTelegramStarted, ensureQqStarted } = activeGateways;
 
   registerBusEventHandlers({
     bus,
@@ -771,216 +516,9 @@ async function main(): Promise<void> {
     narrationSentFilesByTarget,
   });
 
-  const ensureTelegramStarted = async () => {
-    if (tgAdapter) return;
-    const activeHome = resolvePlatformHomeBinding("tg", hatoConfig);
-    if (!activeHome.bound) {
-      const pairingCode = repo.getOrCreateHomePairingCode("tg");
-      logInfo(
-        "TG",
-        `Telegram 尚未绑定 Home Channel。请在 Telegram 私聊 Bot 发送: /sethome ${pairingCode}`,
-      );
-    }
-
-    const botToken = requireSecret(hatoConfig.gateway.telegram.bot_token_env, "Telegram gateway");
-    const adapter = new TelegramAdapter({
-      getConfig: () => hatoConfig,
-      botToken,
-      proxyRouter,
-      onConfirmAction: (ticketId, approved, _platformUserId, confirmToken, options) =>
-        confirmationService.handleConfirmAction(ticketId, approved, {
-          confirmToken,
-          requireConfirmToken: options?.requireConfirmToken ?? true,
-        }),
-      onClaimHome: ({ platformUserId, code, username }) =>
-        configMutation.runExclusive(async () => {
-          const currentHome = resolvePlatformHomeBinding("tg", hatoConfig);
-          if (currentHome.bound) {
-            return {
-              ok: false,
-              reply: `当前 Telegram 已绑定原 Home Channel（${currentHome.targetId ?? ""}），必须先在 Web 控制台解绑 Telegram 原 Home 后，/sethome 才能生效。`,
-            };
-          }
-          if (!repo.verifyAndConsumeHomePairingCode("tg", code)) {
-            return {
-              ok: false,
-              reply: "配对码无效、已过期或尝试次数过多，请前往 Web 控制台查看最新 Telegram `/sethome <配对码>`。",
-            };
-          }
-          const bound = bindTelegramHomeChannel({
-            hatoConfigPath: HATO_CONFIG_PATH,
-            repo,
-            canonicalUserId: hatoConfig.owner.canonical_user_id,
-            tgUserId: platformUserId,
-            currentConfig: hatoConfig,
-          });
-          hatoConfig = bound.updatedConfig;
-          await reloadAll();
-          logInfo(
-            "TG",
-            `owner paired via /sethome: tgUserId=${platformUserId}${username ? ` (@${username})` : ""}`,
-          );
-          return {
-            ok: true,
-            reply: [
-              `认领成功！已绑定主人 Telegram ID \`${platformUserId}\`，并将当前私聊设为 Home Channel。`,
-              bound.savedToConfig ? "已自动同步写入 `config/hato.toml`（原配置已备份为 `.bak`）。" : "",
-              "现在可以直接开始聊天，或发送 `/help` 查看系统指令。",
-            ]
-              .filter(Boolean)
-              .join("\n"),
-          };
-        }),
-      onInboundMessage: async (msg) => {
-        if (msg.text.trim().startsWith("/")) {
-          const slashOut = await tryExecuteSlashCommand({
-            canonicalUserId: msg.canonicalUserId,
-            text: msg.text,
-            channel: msg.channel,
-            platformUserId: msg.platformUserId,
-            platformMsgId: msg.platformMsgId,
-            replyToPlatformMsgId: msg.replyToPlatformMsgId,
-            replyToText: msg.replyToText,
-            deps: buildSlashDeps(msg.canonicalUserId, {
-              channel: msg.channel,
-              platformUserId: msg.platformUserId,
-            }),
-          });
-
-          if (slashOut !== null) {
-            if (slashOut.photo) {
-              await tgAdapter?.sendPhoto(
-                msg.platformUserId,
-                slashOut.photo.buffer,
-                slashOut.photo.caption,
-              );
-            }
-            if (slashOut.text !== undefined) {
-              await tgAdapter?.sendText(msg.platformUserId, slashOut.text, msg.platformMsgId);
-            }
-            return;
-          }
-        }
-
-        await turnOrchestrator.handleInboundMessage({
-          msg,
-          channel: "tg",
-          sendText: async (text, replyToMsgId) => {
-            await tgAdapter?.sendText(msg.platformUserId, text, replyToMsgId);
-          },
-        });
-      },
-    });
-
-    await adapter.start();
-    tgAdapter = adapter;
-  };
-
-  ensureTelegramStartedRef = ensureTelegramStarted;
   if (hatoConfig.gateway.telegram.enabled) {
     await ensureTelegramStarted();
   }
-
-  const ensureQqStarted = async () => {
-    if (qqAdapter) return;
-    const activeHome = resolvePlatformHomeBinding("qq", hatoConfig);
-    if (!activeHome.bound) {
-      const pairingCode = repo.getOrCreateHomePairingCode("qq");
-      logInfo(
-        "QQ",
-        `QQ 尚未绑定 Home Channel。请在 QQ 私聊机器人发送: /sethome ${pairingCode}`,
-      );
-    }
-    const appId = hatoConfig.gateway.qq.app_id.trim();
-    if (!appId) {
-      throw new Error("QQ gateway is enabled, but gateway.qq.app_id is empty in config/hato.toml.");
-    }
-    const clientSecret = requireSecret(hatoConfig.gateway.qq.client_secret_env, "QQ gateway");
-    const adapter = new QqAdapter({
-      getConfig: () => hatoConfig,
-      appId,
-      clientSecret,
-      proxyRouter,
-      onClaimHome: ({ platformUserId, code }) =>
-        configMutation.runExclusive(async () => {
-          const currentHome = resolvePlatformHomeBinding("qq", hatoConfig);
-          if (currentHome.bound) {
-            return {
-              ok: false,
-              reply: `当前 QQ 已绑定原 Home Channel（${currentHome.targetId ?? ""}），必须先在 Web 控制台解绑 QQ 原 Home 后，/sethome 才能生效。`,
-            };
-          }
-          if (!repo.verifyAndConsumeHomePairingCode("qq", code)) {
-            return {
-              ok: false,
-              reply: "配对码无效、已过期或尝试次数过多，请前往 Web 控制台查看最新 QQ /sethome <配对码>。",
-            };
-          }
-          const bound = bindQqHomeChannel({
-            hatoConfigPath: HATO_CONFIG_PATH,
-            repo,
-            canonicalUserId: hatoConfig.owner.canonical_user_id,
-            qqOpenId: platformUserId,
-            currentConfig: hatoConfig,
-          });
-          hatoConfig = bound.updatedConfig;
-          await reloadAll();
-          logInfo("QQ", `owner paired via /sethome: qqOpenId=${platformUserId}`);
-          return {
-            ok: true,
-            reply: [
-              `认领成功！已绑定主人 QQ OpenID ${platformUserId}，并将当前私聊设为 Home Channel。`,
-              bound.savedToConfig ? "已同步写入 config/hato.toml。" : "",
-            ]
-              .filter(Boolean)
-              .join("\n"),
-          };
-        }),
-      onInboundMessage: async (msg) => {
-        if (msg.text.trim().startsWith("/")) {
-          const slashOut = await tryExecuteSlashCommand({
-            canonicalUserId: msg.canonicalUserId,
-            text: msg.text,
-            channel: msg.channel,
-            platformUserId: msg.platformUserId,
-            platformMsgId: msg.platformMsgId,
-            replyToPlatformMsgId: msg.replyToPlatformMsgId,
-            replyToText: msg.replyToText,
-            deps: buildSlashDeps(msg.canonicalUserId, {
-              channel: msg.channel,
-              platformUserId: msg.platformUserId,
-            }),
-          });
-          if (slashOut !== null) {
-            if (slashOut.photo) {
-              await qqAdapter?.sendPhoto(
-                msg.platformUserId,
-                slashOut.photo.buffer,
-                slashOut.photo.caption,
-              );
-            }
-            if (slashOut.text !== undefined) {
-              await qqAdapter?.sendText(msg.platformUserId, slashOut.text, msg.platformMsgId);
-            }
-            return;
-          }
-        }
-
-        await turnOrchestrator.handleInboundMessage({
-          msg,
-          channel: "qq",
-          sendText: async (text, replyToMsgId) => {
-            await qqAdapter?.sendText(msg.platformUserId, text, replyToMsgId);
-          },
-        });
-      },
-    });
-
-    await adapter.start();
-    qqAdapter = adapter;
-  };
-
-  ensureQqStartedRef = ensureQqStarted;
   if (hatoConfig.gateway.qq.enabled) {
     await ensureQqStarted();
   }
@@ -1118,205 +656,16 @@ async function main(): Promise<void> {
   });
   await webConsoleServer.start();
 
-  const runUpdateNotificationCheck = async () => {
-    const updatesCfg = resolveUpdatesConfig(hatoConfig);
-    if (!updatesCfg.checkEnabled || !updatesCfg.imNotifyEnabled) return;
-    const res = await checkForUpdates({
-      channel: updatesCfg.channel,
-      ttlHours: updatesCfg.checkIntervalHours,
-      fetchFn: proxyRouter.createScopedFetch("updates.github"),
-    });
-    const notifyKey = buildUpdateNotificationKey(res);
-    if (!notifyKey || !res.latestTag) return;
-    if (repo.getRuntimeSetting("last_notified_update_key") === notifyKey) return;
-
-    const outbound = outboundRouter.resolveOutboundTarget();
-    if (!outbound) return;
-    const lines = [
-      `Hato 发现新版本 ${res.latestTag}（当前 v${res.currentVersion}，渠道 ${res.channel}）`,
-      `发布页: ${res.releaseUrl}`,
-    ];
-    if (res.notesPreview) {
-      lines.push(`更新摘要:\n${res.notesPreview}`);
-    }
-    await outbound.adapter.sendText(outbound.targetId, lines.join("\n"));
-    repo.setRuntimeSetting("last_notified_update_key", notifyKey);
-  };
-
-  const updateStartupTimer = setTimeout(() => {
-    void runUpdateNotificationCheck().catch((err) => {
-      logWarn("UPDATE", `update check failed: ${summarizeError(err)}`);
-    });
-  }, 15_000);
-  updateStartupTimer.unref?.();
-
-  const runStorageGc = (phase: "startup" | "periodic") => {
-    try {
-      const gc = cleanupExpiredWorkspaces({
-        repo,
-        workspacesDir: hatoConfig.paths.workspaces_dir,
-      });
-      if (gc.removedCount > 0) {
-        logInfo("HATO", `cleaned up ${gc.removedCount} expired workspace(s)`);
-      }
-    } catch (err) {
-      logWarn("HATO", `${phase} workspace cleanup failed: ${summarizeError(err)}`);
-    }
-
-    try {
-      const runtimeGc = cleanupExpiredRuntimeStorage({
-        dataDir: dirname(resolve(hatoConfig.paths.sqlite)),
-        ttlDays: hatoConfig.worker.workspace_ttl_days ?? 14,
-        mediaTtlDays: 90,
-      });
-      if (runtimeGc.removedFiles > 0) {
-        logInfo(
-          "HATO",
-          `cleaned up ${runtimeGc.removedFiles} expired runtime file(s) (${runtimeGc.freedBytes} bytes)`,
-        );
-      }
-    } catch (err) {
-      logWarn("HATO", `${phase} runtime storage cleanup failed: ${summarizeError(err)}`);
-    }
-  };
-
-  const updatePeriodicTimer = setInterval(() => {
-    void runUpdateNotificationCheck().catch((err) => {
-      logWarn("UPDATE", `periodic update check failed: ${summarizeError(err)}`);
-    });
-    runStorageGc("periodic");
-  }, 6 * 3600 * 1000);
-  updatePeriodicTimer.unref?.();
-
-  runStorageGc("startup");
-
-  const proactiveCareScheduler = new ProactiveCareScheduler({
-    getHatoConfig: () => hatoConfig,
+  const schedulers = startSchedulers({
+    getConfig: () => hatoConfig,
     repo,
     actorLock,
-    deliverOpenLoop: async ({ canonicalUserId, notifyChannel, loopId, content }) => {
-      const preferred: ChannelName | "last_active" | undefined =
-        notifyChannel === "tg" || notifyChannel === "qq" || notifyChannel === "last_active"
-          ? notifyChannel
-          : undefined;
-      const outbound = outboundRouter.resolveOutboundTarget(preferred);
-      if (!outbound) {
-        return "no_outbound";
-      }
-      let persistedMessageId: string | undefined;
-      const bubbles = await personaRuntime.narrateBackgroundEvent({
-        canonicalUserId,
-        channel: outbound.channel,
-        eventSummary: `[主动关怀 ${loopId}] ${content}`,
-        promptInstruction: `[系统事件：现在到了主动关怀/跟进时间：${content}。系统已为你附带近期会话摘要与相关记忆，请结合这些上下文，用自然、温暖、不生硬的日常口吻决定是否调用 reply 主动发消息关心或提醒用户（不要提“工单”“open_loop”“系统提醒”等词汇）；如果此刻不适合打扰（例如刚才已经聊过或问题已解决），输出 [NO_REPLY]。上下文已足够时请直接回复，仅在仍明显缺少关键背景时再补充调用 recall_memory 或 search_past_sessions。]`,
-        fallbackToSummary: false,
-        persistEvent: false,
-        autoRecallQuery: content,
-        includeRecentSessions: true,
-        onAssistantMessagePersisted: (id) => {
-          persistedMessageId = id;
-        },
-      });
-      if (bubbles.length === 0) {
-        return "failed";
-      }
-      const nonEmpty = bubbles.filter((b) => b.trim() && !isNoReplyOutput(b));
-      if (nonEmpty.length === 0) {
-        return "no_reply";
-      }
-      const { deliveredChannel, sentIds } = await deliverProactiveBubblesWithFallback({
-        bubbles: nonEmpty,
-        outbound,
-        delayMsRange: hatoConfig.gateway.bubbles.delay_ms_range,
-        canFallbackToTg: hatoConfig.gateway.qq.fallback_channel === "tg",
-        tgAdapter,
-        tgTargetId: outboundRouter.resolveTgTarget(),
-      });
-      if (persistedMessageId && Array.isArray(sentIds) && sentIds.length > 0) {
-        repo.updateMessageDeliveryMapping(persistedMessageId, deliveredChannel, sentIds);
-      }
-      return "sent";
-    },
+    modelRegistry,
+    proxyRouter,
+    outboundRouter,
+    getPersonaRuntime: () => personaRuntime,
+    getTelegramAdapter: () => tgAdapter,
   });
-  proactiveCareScheduler.start(60_000);
-
-  const scriptScheduler = new ScriptScheduler({
-    getHatoConfig: () => hatoConfig,
-    repo,
-    getProtectedSecretNames: () => new Set(modelRegistry.listProviders().map((p) => p.apiKeyEnv)),
-    getProxyEnv: () => {
-      const proxyEnv: Record<string, string> = {
-        ...proxyRouter.getWorkerProxyEnv("worker"),
-      };
-      const extEnv = hatoConfig.worker.external_cli.env ?? {};
-      for (const k of [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "NO_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-        "no_proxy",
-      ]) {
-        const val = extEnv[k];
-        if (typeof val === "string" && val.trim()) {
-          proxyEnv[k] = val.trim();
-        }
-      }
-      return proxyEnv;
-    },
-    onScriptOutput: async ({ name, notifyChannel, exitCode, stdoutTail, stderrTail, signal }) => {
-      const preferred: ChannelName | "last_active" | undefined =
-        notifyChannel === "tg" || notifyChannel === "qq" || notifyChannel === "last_active"
-          ? notifyChannel
-          : undefined;
-      const outbound = outboundRouter.resolveOutboundTarget(preferred);
-      if (!outbound) return;
-      const body =
-        exitCode === 0
-          ? stdoutTail.trim()
-          : `退出码=${exitCode}\n${(stderrTail || stdoutTail).trim()}`;
-      if (!body) return;
-      const deliveredText = `[定时脚本: ${name}] ${exitCode === 0 ? "执行输出" : "执行异常"}\n${body}`;
-      let deliveredChannel: "tg" | "qq" = outbound.channel;
-      let sentMsgId: string | undefined;
-      try {
-        sentMsgId = await outbound.adapter.sendText(outbound.targetId, deliveredText);
-      } catch (err) {
-        if (signal.aborted) return;
-        const tgTargetId = outboundRouter.resolveTgTarget();
-        if (
-          outbound.channel === "qq" &&
-          hatoConfig.gateway.qq.fallback_channel === "tg" &&
-          tgAdapter &&
-          tgTargetId
-        ) {
-          logWarn("QQ", `script output send failed, falling back to TG: ${summarizeError(err)}`);
-          deliveredChannel = "tg";
-          sentMsgId = await tgAdapter.sendText(tgTargetId, deliveredText);
-        } else {
-          throw err;
-        }
-      }
-      if (signal.aborted) return;
-      const maxContextChars = 2000;
-      const persistedContent =
-        deliveredText.length > maxContextChars
-          ? `${deliveredText.slice(0, maxContextChars)}…(truncated)`
-          : deliveredText;
-      repo.appendRawMessage({
-        canonicalUserId: hatoConfig.owner.canonical_user_id,
-        channel: deliveredChannel,
-        platformMsgId: sentMsgId ?? null,
-        role: "executed_event",
-        content: persistedContent,
-        createdAt: Date.now(),
-      });
-      personaRuntime.refreshTranscriptFromDb();
-    },
-  });
-  scriptScheduler.start(15_000);
 
   let shuttingDown = false;
   const runShutdownStep = async (label: string, fn: () => unknown): Promise<void> => {
@@ -1336,11 +685,10 @@ async function main(): Promise<void> {
     }, 15_000);
     forceExitTimer.unref?.();
 
-    clearTimeout(updateStartupTimer);
-    clearInterval(updatePeriodicTimer);
+    schedulers.clearTimers();
     debouncer.dispose();
-    await runShutdownStep("proactiveCareScheduler", () => proactiveCareScheduler.dispose());
-    await runShutdownStep("scriptScheduler", () => scriptScheduler.dispose());
+    await runShutdownStep("proactiveCareScheduler", () => schedulers.proactiveCareScheduler.dispose());
+    await runShutdownStep("scriptScheduler", () => schedulers.scriptScheduler.dispose());
     await runShutdownStep("webConsoleServer", () => webConsoleServer?.stop());
     await runShutdownStep("tgAdapter", () => tgAdapter?.stop());
     await runShutdownStep("qqAdapter", () => qqAdapter?.stop());
