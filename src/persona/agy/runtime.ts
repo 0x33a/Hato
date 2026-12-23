@@ -101,6 +101,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
   private activePhotoSender: SendPhotoToUserFn | null = null;
   private liveTraceTracker: LiveTraceTracker | null = null;
   private sessionInjectedMemoryIds = new Set<string>();
+  private sessionInjectedSessionIds = new Set<string>();
 
   // Per-turn tool guards
   private turnWebToolCallCount = 0;
@@ -428,6 +429,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
     this.acpSession.resetSession();
     this.repo.setRuntimeSetting(RUNTIME_SETTING_AGY_SESSION_ID, { sessionId: null });
     this.sessionInjectedMemoryIds.clear();
+    this.sessionInjectedSessionIds.clear();
     this.steerController.clearCancelBackfillBubbles();
     this.externalContextSyncer.reset();
     this.reloadPromptAndWorkspace();
@@ -727,6 +729,10 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
         repo: this.repo,
         browserRuntime: this.browserRuntime,
         getHatoConfig: () => this.hatoConfig,
+        getMemoryStore: () => this.memoryStore,
+        getEffectiveTimezone: (uid) => this.getEffectiveTimezone(uid),
+        sessionInjectedMemoryIds: this.sessionInjectedMemoryIds,
+        sessionInjectedSessionIds: this.sessionInjectedSessionIds,
         mcpServer: this.mcpServer,
         acpSession: this.acpSession,
         externalContextSyncer: this.externalContextSyncer,

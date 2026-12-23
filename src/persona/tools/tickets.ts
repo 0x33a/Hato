@@ -31,6 +31,14 @@ const DelegateParams = obj({
         "Per-task delivery mode for generated files/images: false (default) lets you decide whether, when, and in what message order to send them via send_file/send_message after completion; true makes the system automatically send all generated artifacts right after your completion reply.",
     }),
   ),
+  mcp_servers: opt(
+    arr(
+      str({
+        description:
+          "Optional worker MCP server name(s) explicitly needed for this task. Omit unless the task clearly requires one.",
+      }),
+    ),
+  ),
 });
 
 const ImageGenParams = obj({
@@ -94,17 +102,26 @@ export function buildTicketTools(params: PersonaReadOnlyToolsParams): AgentTool<
 
   if (params.onDelegate) {
     const delegateFn = params.onDelegate;
+    const workerMcpSummary =
+      params.workerMcpServers && params.workerMcpServers.length > 0
+        ? ` Available worker MCP servers: ${params.workerMcpServers
+            .map((s) => (s.description ? `${s.name} (${s.description})` : s.name))
+            .join(", ")} — pass mcp_servers only when the task explicitly needs one.`
+        : "";
     tools.push({
       name: "delegate",
       label: "Delegate Background Task",
       description:
-        "Asynchronous background delegation: queues local execution, system/env checks, scripts, coding, or investigative tasks to a background worker (shell/files/worker skills/MCP) and returns immediately. The system automatically pushes the result back to you when finished—do NOT call inspect_tickets to poll/wait, and do NOT dispatch duplicate tickets. Never use for math (calc), online lookups (web_search/web_fetch), or standalone image_gen.",
+        `Asynchronous background delegation: queues local execution, system/env checks, scripts, coding, or investigative tasks to a background worker (shell/files/worker skills/MCP) and returns immediately. The system automatically pushes the result back to you when finished—do NOT call inspect_tickets to poll/wait, and do NOT dispatch duplicate tickets. Never use for math (calc), online lookups (web_search/web_fetch), or standalone image_gen.${workerMcpSummary}`,
       parameters: DelegateParams,
       async execute(_toolCallId, input) {
         const accepted = delegateFn({
           hint: input.hint,
           urgency: input.urgency,
           deliverFiles: input.deliver_files,
+          ...(input.mcp_servers && input.mcp_servers.length > 0
+            ? { mcpServers: input.mcp_servers }
+            : {}),
         });
         return {
           content: [

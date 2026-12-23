@@ -74,6 +74,7 @@ export class NeutralRouter {
     canonicalUserId: string;
     hint: string;
     urgency?: "normal" | "high";
+    mcpServers?: string[];
   }): Promise<RouterDecision> {
     const cfg = this.deps.getHatoConfig();
     const recentMsgs = this.deps.repo.listRecentMessages(params.canonicalUserId, 15);
@@ -84,6 +85,14 @@ export class NeutralRouter {
     const workerMcpServers = resolveMcpServerEntries(this.deps.getMcpConfig(), "worker").filter(
       (s) => s.enabled,
     );
+    const validMcpSet = new Set(workerMcpServers.map((m) => m.name));
+    const validatedRequestedMcps = [
+      ...new Set(
+        (params.mcpServers ?? [])
+          .map((m) => m.trim())
+          .filter((m) => m.length > 0 && validMcpSet.has(m)),
+      ),
+    ];
     const scripts = this.deps.repo.listScripts(20);
     const openLoops = this.deps.repo.listOpenLoops(params.canonicalUserId, 10);
 
@@ -111,13 +120,14 @@ export class NeutralRouter {
       /定时|cron|schedule|提醒.*(?:停|删|改|取消|关)|脚本.*(?:停|删|改|取消|关|启)/i;
     if (
       routingMode === "always_default" &&
-      workerSkills.length === 0 &&
-      workerMcpServers.length === 0 &&
       (resolveWorkerExecutionMode(cfg) === "vm_unrestricted" ||
         cfg.worker.external_cli.allowed_repos.length === 0) &&
       ((scripts.length === 0 && openLoops.length === 0) || !scheduleOpHintRe.test(params.hint))
     ) {
-      return buildFallbackTicketDecision(cfg, recentMsgs, params.hint, effectiveDefaultBackend);
+      return buildFallbackTicketDecision(cfg, recentMsgs, params.hint, effectiveDefaultBackend, {
+        skills: workerSkills.map((s) => s.name),
+        allowedMcpServers: validatedRequestedMcps,
+      });
     }
 
     let techFactsText = "(无)";
@@ -153,6 +163,9 @@ export class NeutralRouter {
       `[allowed_repos]: ${cfg.worker.external_cli.allowed_repos.length > 0 ? cfg.worker.external_cli.allowed_repos.join(", ") : "(none)"}`,
       `[worker_skills]: ${workerSkills.length > 0 ? workerSkills.map((s) => `${s.name} (${s.description})`).join("; ") : "(none)"}`,
       `[worker_mcp_servers]: ${workerMcpServers.length > 0 ? workerMcpServers.map((s) => `${s.name} (${s.description || s.transport})`).join("; ") : "(none)"}`,
+      ...(params.mcpServers?.length
+        ? [`[requested_mcp_servers]: ${params.mcpServers.join(", ")}`]
+        : []),
       `[script_registry]: ${scripts.length > 0 ? scripts.map((s) => `${s.id}:${s.name} cron=${s.cronExpr} enabled=${s.enabled}`).join("; ") : "(none)"}`,
       `[open_loops]: ${openLoops.length > 0 ? openLoops.map((l) => `${l.id}:${l.content} status=${l.status}`).join("; ") : "(none)"}`,
       `[recent_messages (${recentMsgs.length})]:\n${formattedMsgs}`,
@@ -194,7 +207,12 @@ export class NeutralRouter {
           }
 
           const validSkillSet = new Set(workerSkills.map((s) => s.name));
-          const validMcpSet = new Set(workerMcpServers.map((m) => m.name));
+          const mergedAllowedMcps = [
+            ...new Set([
+              ...(parsed.allowed_mcp_servers ?? []).filter((m) => validMcpSet.has(m)),
+              ...validatedRequestedMcps,
+            ]),
+          ];
 
           return {
             ...parsed,
@@ -204,7 +222,7 @@ export class NeutralRouter {
               to_msg_id: validTo,
             },
             skills: (parsed.skills ?? []).filter((s) => validSkillSet.has(s)),
-            allowed_mcp_servers: (parsed.allowed_mcp_servers ?? []).filter((m) => validMcpSet.has(m)),
+            allowed_mcp_servers: mergedAllowedMcps,
           };
         }
         return parsed;
@@ -311,6 +329,7 @@ export class NeutralRouter {
                 {
                   apiKey: this.deps.modelRegistry.resolveApiKeyForProvider(resolved.model.provider),
                   disableContinuation: true,
+                  sessionId: `${canonicalUserId}:router`,
                   ...(supportsCustomFetchOption(resolved.model.api) ? { fetch: scopedFetch } : {}),
                   reasoning: effectiveThinking === "off" ? undefined : effectiveThinking,
                   ...(signal ? { signal } : {}),
@@ -483,6 +502,10 @@ function buildFallbackTicketDecision(
   recentMsgs: readonly RawMessageRecord[],
   hint: string,
   preferredBackend?: WorkerBackend,
+  extras?: {
+    skills?: string[];
+    allowedMcpServers?: string[];
+  },
 ): RouterDecision {
   const firstId = recentMsgs[0]?.id ?? "msg_0";
   const lastId = recentMsgs[recentMsgs.length - 1]?.id ?? firstId;
@@ -496,8 +519,8 @@ function buildFallbackTicketDecision(
     },
     workspace_mode: "isolated",
     network: "egress",
-    skills: [],
-    allowed_mcp_servers: [],
+    skills: extras?.skills ?? [],
+    allowed_mcp_servers: extras?.allowedMcpServers ?? [],
     confirm_before: [],
   };
 }

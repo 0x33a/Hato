@@ -87,6 +87,7 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
     getMemoryStore: deps.getMemoryStore,
     enableReadSkillTool: deps.getPersonalSkills().length > 0,
     extraTools: [...(deps.mcpPool?.getToolsForZone("personal") ?? [])],
+    workerMcpServers: deps.mcpPool?.listEnabledServers("worker") ?? [],
     onBeforeWebTool: (toolName) => {
       const limits = resolveWebToolLimitsConfig(deps.getHatoConfig());
       const failures = deps.turnGuards.getConsecutiveWebFailures();
@@ -127,7 +128,12 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
       : {}),
     ...(host.delegate
       ? {
-          onDelegate: (input: { hint: string; urgency?: "normal" | "high"; deliverFiles?: boolean }) => {
+          onDelegate: (input: {
+            hint: string;
+            urgency?: "normal" | "high";
+            deliverFiles?: boolean;
+            mcpServers?: string[];
+          }) => {
             const targetChannel = deps.getActiveTurnOriginChannel();
             const res = host.delegate!({
               canonicalUserId,
@@ -135,6 +141,7 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
               hint: input.hint,
               urgency: input.urgency,
               deliverFiles: input.deliverFiles,
+              mcpServers: input.mcpServers,
             });
             if (res.ticketId) {
               deps.turnGuards.getDispatchedTicketIds().add(res.ticketId);

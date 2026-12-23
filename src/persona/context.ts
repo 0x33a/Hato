@@ -224,6 +224,71 @@ export function wrapExternalFetchText(rawText: string): string {
   return `<external_data source="web_fetch">\n${rawText}\n</external_data>\n${EXTERNAL_DATA_STYLE_REMINDER}`;
 }
 
+export const RECENT_SESSIONS_DEFAULT_MAX = 2;
+export const RECENT_SESSIONS_DEFAULT_LOOKBACK_HOURS = 36;
+export const RECENT_SESSIONS_DEFAULT_MAX_CHARS = 500;
+
+export interface RecentSessionsContextOptions {
+  repo: HatoRepository;
+  canonicalUserId: string;
+  nowMs: number;
+  timezone: string;
+  maxSessions?: number;
+  lookbackHours?: number;
+  maxCharsPerSummary?: number;
+  excludeSessionIds?: ReadonlySet<string>;
+}
+
+/**
+ * Build a compact `<recent_sessions>` block from recently archived chat sessions
+ * so proactive/background turns on cold sessions can preserve near-term continuity.
+ */
+export function buildRecentSessionsContextBlock(
+  opts: RecentSessionsContextOptions,
+): { text: string; sessionIds: string[] } | null {
+  if (typeof opts.repo.listChatSessions !== "function") {
+    return null;
+  }
+  const maxSessions = Math.max(1, opts.maxSessions ?? RECENT_SESSIONS_DEFAULT_MAX);
+  const lookbackMs =
+    Math.max(1, opts.lookbackHours ?? RECENT_SESSIONS_DEFAULT_LOOKBACK_HOURS) * 3_600_000;
+  const maxChars = Math.max(80, opts.maxCharsPerSummary ?? RECENT_SESSIONS_DEFAULT_MAX_CHARS);
+  const cutoffMs = opts.nowMs - lookbackMs;
+
+  const recent = opts.repo.listChatSessions(opts.canonicalUserId, Math.max(maxSessions * 3, 6));
+  const selected = recent
+    .filter(
+      (session) =>
+        session.endedAt >= cutoffMs &&
+        session.summaryText.trim().length > 0 &&
+        !opts.excludeSessionIds?.has(session.id),
+    )
+    .slice(0, maxSessions)
+    .reverse();
+
+  if (selected.length === 0) {
+    return null;
+  }
+
+  const lines = selected.map((session) => {
+    const stamp = formatLocalDateTime(session.endedAt, opts.timezone).compactStamp;
+    const rawTitle = session.title.replace(/\s+/g, " ").trim();
+    const cleanTitle = rawTitle.length > 60 ? `${rawTitle.slice(0, 60)}…` : rawTitle;
+    const rawSummary = session.summaryText.replace(/\s+/g, " ").trim();
+    const cleanSummary =
+      rawSummary.length > maxChars ? `${rawSummary.slice(0, maxChars)}…` : rawSummary;
+    if (cleanTitle && !cleanSummary.startsWith(cleanTitle)) {
+      return `- [${stamp}] (${cleanTitle}) ${cleanSummary}`;
+    }
+    return `- [${stamp}] ${cleanSummary}`;
+  });
+
+  return {
+    text: `<recent_sessions>\n以下是最近已归档的对话摘要（按时间从早到晚，供衔接最新进展参考）：\n${lines.join("\n")}\n</recent_sessions>`,
+    sessionIds: selected.map((s) => s.id),
+  };
+}
+
 /**
  * Build Layer 4 ephemeral context block (time card + open loops + ticket board)
  * injected at the tail without mutating persisted history.

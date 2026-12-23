@@ -162,6 +162,22 @@ export class McpClientPool {
   }
 
   /**
+   * List enabled MCP servers (optionally filtered by zone), sorted by name.
+   */
+  listEnabledServers(
+    zone?: McpZone,
+  ): Array<{ name: string; description: string; transport: string }> {
+    return [...this.servers.values()]
+      .filter((server) => server.enabled && (!zone || server.zone === zone))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((server) => ({
+        name: server.name,
+        description: server.description,
+        transport: server.transport,
+      }));
+  }
+
+  /**
    * List runtime status for every configured MCP server (without exposing secrets).
    */
   getStatus(): McpServerRuntimeStatus[] {

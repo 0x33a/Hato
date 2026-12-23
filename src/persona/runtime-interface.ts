@@ -16,6 +16,7 @@ export type DelegateHandlerFn = (input: {
   hint: string;
   urgency?: "normal" | "high";
   deliverFiles?: boolean;
+  mcpServers?: string[];
 }) => { ticketId: string; status: string };
 
 export type ImageGenHandlerFn = (input: {
@@ -215,6 +216,8 @@ export interface PersonaNarrateBackgroundEventParams {
   fallbackToSummary?: boolean;
   fallbackMessage?: string;
   persistEvent?: boolean;
+  autoRecallQuery?: string;
+  includeRecentSessions?: boolean;
   sendPhotoToUser?: SendPhotoToUserFn;
   onAssistantMessagePersisted?: (messageId: string) => void;
 }

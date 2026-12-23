@@ -48,6 +48,26 @@ export class QqApiError extends Error {
   }
 }
 
+export interface QqKeyboardButton {
+  id?: string;
+  render_data: {
+    label: string;
+    visited_label: string;
+    style?: number;
+  };
+  action: {
+    type: number;
+    permission: {
+      type: number;
+      specify_role_ids?: string[];
+      specify_user_ids?: string[];
+    };
+    data: string;
+    enter?: boolean;
+    unsupport_tips?: string;
+  };
+}
+
 export interface QqSendMessageRequest {
   content?: string;
   msg_type?: number;
@@ -58,6 +78,24 @@ export interface QqSendMessageRequest {
     content?: string;
     custom_template_id?: string;
     params?: Array<{ key: string; values: string[] }>;
+  };
+  keyboard?: {
+    id?: string;
+    content?: {
+      rows: Array<{
+        buttons: QqKeyboardButton[];
+      }>;
+    };
+  };
+  ark?: {
+    template_id: number;
+    kv: Array<{
+      key: string;
+      value?: string;
+      obj?: Array<{
+        obj_kv: Array<{ key: string; value: string }>;
+      }>;
+    }>;
   };
   media?: {
     file_type: number;

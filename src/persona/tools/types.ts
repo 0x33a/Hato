@@ -21,10 +21,16 @@ export interface PersonaReadOnlyToolsParams {
   onBeforeInspectTickets?: (input: { ticketId?: string; includeDetails: boolean }) => string | null;
   onBeforeWebTool?: (toolName: "web_search" | "web_fetch") => string | null;
   onAfterWebTool?: (toolName: "web_search" | "web_fetch", ok: boolean) => void;
-  onDelegate?: (input: { hint: string; urgency?: "normal" | "high"; deliverFiles?: boolean }) => {
+  onDelegate?: (input: {
+    hint: string;
+    urgency?: "normal" | "high";
+    deliverFiles?: boolean;
+    mcpServers?: string[];
+  }) => {
     ticketId: string;
     status: string;
   };
+  workerMcpServers?: Array<{ name: string; description: string; transport: string }>;
   onImageGen?: (input: {
     prompt: string;
     model?: string;

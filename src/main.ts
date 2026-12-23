@@ -1208,9 +1208,11 @@ async function main(): Promise<void> {
         canonicalUserId,
         channel: outbound.channel,
         eventSummary: `[主动关怀 ${loopId}] ${content}`,
-        promptInstruction: `[系统事件：现在到了主动关怀/跟进时间：${content}。请结合你们的聊天记忆，用自然、温暖、不生硬的日常口吻主动发消息关心或提醒用户（不要提“工单”“open_loop”“系统提醒”等词汇）。如果觉得此刻不适合打扰，输出 [NO_REPLY]。]`,
+        promptInstruction: `[系统事件：现在到了主动关怀/跟进时间：${content}。系统已为你附带近期会话摘要与相关记忆，请结合这些上下文，用自然、温暖、不生硬的日常口吻决定是否调用 reply 主动发消息关心或提醒用户（不要提“工单”“open_loop”“系统提醒”等词汇）；如果此刻不适合打扰（例如刚才已经聊过或问题已解决），输出 [NO_REPLY]。上下文已足够时请直接回复，仅在仍明显缺少关键背景时再补充调用 recall_memory 或 search_past_sessions。]`,
         fallbackToSummary: false,
         persistEvent: false,
+        autoRecallQuery: content,
+        includeRecentSessions: true,
         onAssistantMessagePersisted: (id) => {
           persistedMessageId = id;
         },

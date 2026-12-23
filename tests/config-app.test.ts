@@ -20,8 +20,8 @@ test("loadHatoConfig parses and validates TOML config and rejects malformed conf
     assert.equal(cfg.owner.timezone, "Asia/Shanghai");
     assert.equal(cfg.gateway.telegram.base_url, "https://api.telegram.org");
     assert.equal(cfg.gateway.bubbles.max_per_turn, 3);
-    assert.equal(cfg.context.idle_commit_after_minutes, 60);
-    assert.equal(cfg.context.pre_compact_after_minutes, 50);
+    assert.equal(cfg.context.idle_commit_after_minutes, 50);
+    assert.equal(cfg.context.pre_compact_after_minutes, 40);
     assert.equal(cfg.worker.default_backend, "builtin-pi");
 
     writeFileSync(hatoToml, "[owner]\ncanonical_user_id = ''\n", "utf8");

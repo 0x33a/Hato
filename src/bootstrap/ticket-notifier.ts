@@ -200,7 +200,7 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
           channel: deliveryChannel,
           eventSummary: summary,
           fallbackMessage: cleanFallbackMessage,
-          promptInstruction: `[系统事件：后台任务 "${briefTitle}" (${result.ticket_id}) 已结束，状态=${result.status}。下方已给出完整结果要点，除非摘要被截断或需要具体文件/错误详情，不要重复调用 inspect_tickets；请直接用自然日常口吻告诉用户结果要点（除非出错或用户要求，不要主动报工单号，也不要倾倒冗长执行日志）：${result.narration_hint}${artifactNames}${caveatText}${secretsNote}]`,
+          promptInstruction: `[系统事件：后台任务 "${briefTitle}" (${result.ticket_id}) 已结束，状态=${result.status}。下方已给出完整结果要点，除非摘要被截断或确实需要查看具体错误日志，不要重复调用 inspect_tickets，也不要为此调用 search_past_sessions 或 recall_memory（如摘要含产物路径且用户需要查看/发送文件，仍可使用 read_artifact 或 send_file）；请直接用自然日常口吻告诉用户结果要点（除非出错或用户要求，不要主动报工单号，也不要倾倒冗长执行日志）：${result.narration_hint}${artifactNames}${caveatText}${secretsNote}]`,
           images: artifactImages,
           ...(outbound?.adapter.sendPhoto
             ? {
@@ -317,20 +317,34 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
     const confirmMeta = parseConfirmMetaFromResultJson(repo.getTicket(ticketId)?.resultJson);
     const personaRuntime = getPersonaRuntime();
     const webConsoleServer = getWebConsoleServer();
+    const confirmCommand =
+      confirmMeta.requireTextToken && confirmMeta.confirmToken
+        ? `确认 ${ticketId} ${confirmMeta.confirmToken}`
+        : `确认 ${ticketId}`;
+    const cancelCommand = `取消 ${ticketId}`;
 
-    if (outbound?.adapter.capabilities.supportsInlineConfirm && outbound.adapter.sendConfirm) {
-      await outbound.adapter.sendConfirm(outbound.targetId, {
-        ticketId,
-        promptText: `工单 ${ticketId} (${briefTitle}) 请求确认高危操作：\n${promptText}`,
-        ...(confirmMeta.confirmToken ? { confirmToken: confirmMeta.confirmToken } : {}),
-      });
-      return;
-    }
-    if (outbound) {
+    if (outbound?.adapter.sendConfirm) {
+      await outbound.adapter
+        .sendConfirm(outbound.targetId, {
+          ticketId,
+          briefTitle,
+          promptText,
+          ...(confirmMeta.confirmToken ? { confirmToken: confirmMeta.confirmToken } : {}),
+          requireTextToken: confirmMeta.requireTextToken,
+          confirmCommand,
+          cancelCommand,
+        })
+        .catch((err) => {
+          logWarn(
+            outbound.channel.toUpperCase(),
+            `failed to send confirmation card for ${ticketId}: ${summarizeError(err)}`,
+          );
+        });
+    } else if (outbound) {
       const replyGuide =
         confirmMeta.requireTextToken && confirmMeta.confirmToken
-          ? `请回复「确认 ${ticketId} ${confirmMeta.confirmToken}」继续执行（5 分钟内有效），或回复「取消 ${ticketId}」中止。`
-          : `请回复「确认 ${ticketId}」继续执行，或回复「取消 ${ticketId}」中止。`;
+          ? `请回复「${confirmCommand}」继续执行（5 分钟内有效），或回复「${cancelCommand}」中止。`
+          : `请回复「${confirmCommand}」继续执行，或回复「${cancelCommand}」中止。`;
       await outbound.adapter
         .sendText(
           outbound.targetId,
@@ -353,9 +367,7 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
       });
       personaRuntime.refreshTranscriptFromDb();
     });
-    if (!outbound || originChannel === "web") {
-      webConsoleServer?.notifyChatHistoryUpdated("ticket_confirm_required", ticketId);
-    }
+    webConsoleServer?.notifyChatHistoryUpdated("ticket_confirm_required", ticketId);
   });
 
   bus.on("external_event", async ({ canonicalUserId, source, title, status, summary, preferredChannel }) => {

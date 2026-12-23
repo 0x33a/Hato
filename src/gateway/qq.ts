@@ -262,6 +262,8 @@ export class QqAdapter implements ChannelAdapter {
   private sessionId = "";
   private seq = 0;
   private markdownSupported: boolean | null = null;
+  private confirmKeyboardSupported: boolean | null = null;
+  private arkSupported: boolean | null = null;
 
   constructor(deps: QqAdapterDeps) {
     const initialSource = deps.getConfig ?? deps.config;
@@ -558,10 +560,200 @@ export class QqAdapter implements ChannelAdapter {
   }
 
   async sendConfirm(platformUserId: string, confirm: OutboundConfirmAction): Promise<void> {
-    await this.sendText(
-      platformUserId,
-      `${confirm.promptText}\n请回复「确认」或「取消」以继续处理 (${confirm.ticketId})。`,
-    );
+    const confirmCommand =
+      confirm.confirmCommand ??
+      (confirm.requireTextToken && confirm.confirmToken
+        ? `确认 ${confirm.ticketId} ${confirm.confirmToken}`
+        : `确认 ${confirm.ticketId}`);
+    const cancelCommand = confirm.cancelCommand ?? `取消 ${confirm.ticketId}`;
+    const confirmLabel = confirm.confirmLabel ?? "✅ 确认执行";
+    const cancelLabel = confirm.cancelLabel ?? "❌ 取消";
+    const titleLine = confirm.briefTitle
+      ? `${confirm.briefTitle} (${confirm.ticketId})`
+      : confirm.ticketId;
+    const expiryNote = confirm.requireTextToken ? "确认口令 5 分钟内有效。" : "";
+
+    const logOutbound = () => {
+      console.log(
+        formatGatewayMessageLog({
+          direction: "outbound",
+          channel: "qq",
+          timeZone: this.config.owner.timezone,
+          userSlug: this.config.owner.canonical_user_id,
+          text: `[confirm:${confirm.ticketId}] ${confirm.promptText}`,
+        }),
+      );
+    };
+
+    // 1. Progressive native card: Markdown (msg_type=2) + custom input-command keyboard
+    if (this.confirmKeyboardSupported !== false && this.markdownSupported !== false) {
+      const mdContent = [
+        "### ⚠️ 高危操作确认",
+        `**任务**：${titleLine}`,
+        "",
+        confirm.promptText,
+        ...(expiryNote ? ["", `> ${expiryNote}`] : []),
+        "",
+        `> 如客户端未显示按钮，可回复 \`${confirmCommand}\` 或 \`${cancelCommand}\``,
+      ].join("\n");
+      const passive = this.resolvePassiveReply(platformUserId);
+      const req: QqSendMessageRequest = {
+        msg_type: 2,
+        markdown: { content: mdContent },
+        keyboard: {
+          content: {
+            rows: [
+              {
+                buttons: [
+                  {
+                    id: "confirm",
+                    render_data: {
+                      label: confirmLabel,
+                      visited_label: confirmLabel,
+                      style: 1,
+                    },
+                    action: {
+                      type: 2,
+                      permission: { type: 2 },
+                      data: confirmCommand,
+                      enter: true,
+                    },
+                  },
+                  {
+                    id: "cancel",
+                    render_data: {
+                      label: cancelLabel,
+                      visited_label: cancelLabel,
+                      style: 0,
+                    },
+                    action: {
+                      type: 2,
+                      permission: { type: 2 },
+                      data: cancelCommand,
+                      enter: true,
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        ...(passive ? passive : {}),
+      };
+      try {
+        await this.client.sendC2CMessage(platformUserId, req);
+        this.confirmKeyboardSupported = true;
+        this.markdownSupported = true;
+        logOutbound();
+        return;
+      } catch (err) {
+        if (err instanceof QqApiError) {
+          if (this.confirmKeyboardSupported === null) {
+            logWarn(
+              "QQ",
+              `confirm markdown+keyboard card rejected (${summarizeError(err)}); falling back to markdown card`,
+            );
+          }
+          this.confirmKeyboardSupported = false;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    // 2. Markdown card (msg_type=2) without keyboard
+    if (this.markdownSupported !== false) {
+      const mdContent = [
+        "### ⚠️ 高危操作确认",
+        `**任务**：${titleLine}`,
+        "",
+        confirm.promptText,
+        ...(expiryNote ? ["", `> ${expiryNote}`] : []),
+        "",
+        "请复制回复以下指令：",
+        `- 确认执行：\`${confirmCommand}\``,
+        `- 取消操作：\`${cancelCommand}\``,
+      ].join("\n");
+      const passive = this.resolvePassiveReply(platformUserId);
+      const req: QqSendMessageRequest = {
+        msg_type: 2,
+        markdown: { content: mdContent },
+        ...(passive ? passive : {}),
+      };
+      try {
+        await this.client.sendC2CMessage(platformUserId, req);
+        this.markdownSupported = true;
+        logOutbound();
+        return;
+      } catch (err) {
+        if (err instanceof QqApiError) {
+          if (this.markdownSupported === null) {
+            logWarn(
+              "QQ",
+              `confirm markdown card (msg_type=2) rejected (${summarizeError(err)}); falling back to ark card`,
+            );
+          }
+          this.markdownSupported = false;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    // 3. Ark card (msg_type=3, template_id=23)
+    if (this.arkSupported !== false) {
+      const arkListItems: Array<{ obj_kv: Array<{ key: string; value: string }> }> = [
+        { obj_kv: [{ key: "desc", value: `任务：${titleLine}` }] },
+        { obj_kv: [{ key: "desc", value: confirm.promptText.slice(0, 400) }] },
+        ...(expiryNote ? [{ obj_kv: [{ key: "desc", value: expiryNote }] }] : []),
+        { obj_kv: [{ key: "desc", value: `确认回复：${confirmCommand}` }] },
+        { obj_kv: [{ key: "desc", value: `取消回复：${cancelCommand}` }] },
+      ];
+      const passive = this.resolvePassiveReply(platformUserId);
+      const req: QqSendMessageRequest = {
+        msg_type: 3,
+        ark: {
+          template_id: 23,
+          kv: [
+            { key: "#DESC#", value: `高危操作确认 · ${titleLine}` },
+            { key: "#PROMPT#", value: `高危操作确认：${titleLine}` },
+            { key: "#LIST#", obj: arkListItems },
+          ],
+        },
+        ...(passive ? passive : {}),
+      };
+      try {
+        await this.client.sendC2CMessage(platformUserId, req);
+        this.arkSupported = true;
+        logOutbound();
+        return;
+      } catch (err) {
+        if (err instanceof QqApiError) {
+          if (this.arkSupported === null) {
+            logWarn(
+              "QQ",
+              `confirm ark card (msg_type=3) rejected (${summarizeError(err)}); falling back to plain text`,
+            );
+          }
+          this.arkSupported = false;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    // 4. Plain-text fallback via sendText
+    const plainCard = [
+      "⚠️ 高危操作确认",
+      `任务：${titleLine}`,
+      "",
+      confirm.promptText,
+      "",
+      ...(expiryNote ? [expiryNote] : []),
+      `确认执行：${confirmCommand}`,
+      `取消操作：${cancelCommand}`,
+    ].join("\n");
+    await this.sendText(platformUserId, plainCard);
   }
 
   private isAllowedOwner(userOpenId: string): boolean {

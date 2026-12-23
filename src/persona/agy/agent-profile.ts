@@ -288,6 +288,7 @@ export function renderAgyPersonaProtocolSection(bubbles?: BubbleSplitOptions): s
     "6. **Do NOT call built-in shell or file-writing tools (such as `run_command`, `write_file`, or `edit_file`)**: they are denied by the permission policy. Prefer `read_artifact` to inspect worker outputs or files outside the Persona workspace, use `self_config` to adjust your own configuration or persona, and use `delegate` to dispatch commands, system diagnostics, or complex file tasks to a Worker.",
     "7. If a tool call is denied or fails, you must still call `reply` to briefly explain the limitation to the user in a natural tone—never end the turn silently without `reply` or `no_reply`.",
     "8. **NEVER call AGY's own built-in `schedule`, timer, or background-task tools**: they hang and drop the connection. Always use `hato_tools` (`schedule_care`, `list_schedules`, `delegate`) for reminders, scheduled checks, and background work.",
+    "9. For routine chat and background narrations, prefer a single direct `reply` call and avoid unnecessary `recall_memory`, `search_past_sessions`, or `inspect_tickets` calls when the provided context is already sufficient.",
   ].join("\n");
 }
 

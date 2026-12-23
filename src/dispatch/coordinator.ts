@@ -138,6 +138,7 @@ export class TicketCoordinator {
     hint: string;
     urgency?: "normal" | "high";
     deliverFiles?: boolean;
+    mcpServers?: string[];
   }): { ticketId: string; status: "routing" } {
     if (this.pendingRuns.size >= this.maxConcurrentTickets) {
       throw new Error(
@@ -374,12 +375,14 @@ export class TicketCoordinator {
       hint: string;
       urgency?: "normal" | "high";
       deliverFiles?: boolean;
+      mcpServers?: string[];
     },
   ): Promise<void> {
     const decision = await this.deps.router.routeDelegation({
       canonicalUserId: params.canonicalUserId,
       hint: params.hint,
       urgency: params.urgency,
+      mcpServers: params.mcpServers,
     });
 
     const latest = this.deps.repo.getTicket(ticketId);

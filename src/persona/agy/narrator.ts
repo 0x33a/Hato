@@ -3,13 +3,18 @@ import type { BrowserRuntime, SendPhotoToUserFn } from "../../browser/runtime.js
 import { resolvePersonaLoopConfig, type HatoConfig } from "../../config/app.js";
 import type { HatoRepository } from "../../db/repo.js";
 import type { InboundBatch } from "../../gateway/types.js";
-import type { MemoryRecallItem } from "../../memory/store.js";
+import type { MemoryRecallItem, MemoryStore } from "../../memory/store.js";
 import type { LiveTraceTracker } from "../../stats/live-trace.js";
 import { logError, logWarn, summarizeError } from "../../utils/logger.js";
 import { joinPersistedBubbles } from "../bubbles.js";
-import { buildEphemeralContextBlock, NARRATION_STYLE_ANCHOR } from "../context.js";
+import {
+  buildEphemeralContextBlock,
+  buildRecentSessionsContextBlock,
+  NARRATION_STYLE_ANCHOR,
+} from "../context.js";
 import type { PersonaNarrateBackgroundEventParams } from "../runtime-interface.js";
 import { isNoReplyOutput } from "../transcript-sync.js";
+import { recallAutoMemoriesForTurn } from "../turn-persistence.js";
 import type { AcpPromptBlock, AcpPromptOutcome, PersonaAcpSession } from "./acp-session.js";
 import type { AgyExternalContextSyncer } from "./external-context-syncer.js";
 import type { HatoToolsHttpMcpServer } from "./mcp-server.js";
@@ -105,6 +110,10 @@ export interface AgyNarratorDeps {
   repo: HatoRepository;
   browserRuntime: BrowserRuntime;
   getHatoConfig: () => HatoConfig;
+  getMemoryStore: () => MemoryStore | null;
+  getEffectiveTimezone: (canonicalUserId: string) => string;
+  sessionInjectedMemoryIds: Set<string>;
+  sessionInjectedSessionIds: Set<string>;
   mcpServer: HatoToolsHttpMcpServer;
   acpSession: PersonaAcpSession;
   externalContextSyncer: AgyExternalContextSyncer;
@@ -145,13 +154,40 @@ export async function narrateAgyBackgroundEvent(
   }
 
   const wmState = deps.repo.getWorkingMemory(params.canonicalUserId);
+  const isFreshSession = !deps.acpSession.sessionId;
+  const nowMs = Date.now();
+  const recallQuery = params.autoRecallQuery?.trim() ?? "";
+  const recalledItems = recallQuery
+    ? await recallAutoMemoriesForTurn(
+        { hatoConfig, memoryStore: deps.getMemoryStore() },
+        {
+          canonicalUserId: params.canonicalUserId,
+          queryText: recallQuery,
+          seenMemoryKeys: deps.sessionInjectedMemoryIds,
+        },
+      )
+    : [];
+  const recalledIds = recalledItems.map((m) => `${m.bank}:${m.id}`);
+  const compactionSummaryBlock =
+    isFreshSession && wmState.summaryText.trim()
+      ? `<compaction_summary>\n${wmState.summaryText.trim()}\n</compaction_summary>`
+      : null;
+  const recentSessions = params.includeRecentSessions
+    ? buildRecentSessionsContextBlock({
+        repo: deps.repo,
+        canonicalUserId: params.canonicalUserId,
+        nowMs,
+        timezone: deps.getEffectiveTimezone(params.canonicalUserId),
+        excludeSessionIds: deps.sessionInjectedSessionIds,
+      })
+    : null;
   const externalBlock = deps.collectExternalContextBlock(
     params.canonicalUserId,
     wmState,
     excludeIds,
   );
   const ephemeral = buildEphemeralContextBlock({
-    nowMs: Date.now(),
+    nowMs,
     repo: deps.repo,
     canonicalUserId: params.canonicalUserId,
     baseTimezone: hatoConfig.owner.timezone,
@@ -162,6 +198,9 @@ export async function narrateAgyBackgroundEvent(
     params.persistEvent !== false
       ? `${params.promptInstruction}\n${NARRATION_STYLE_ANCHOR}`
       : params.promptInstruction,
+    compactionSummaryBlock,
+    recentSessions?.text ?? null,
+    formatRecalledMemoryTail(recalledItems) || null,
     externalBlock,
     ephemeral.tailText,
   ].filter(Boolean);
@@ -260,13 +299,22 @@ export async function narrateAgyBackgroundEvent(
       });
       outcome = mergeAcpPromptOutcomes(outcome, nudgeOutcome);
     }
+    if (!outcome.timedOut && !outcome.error && outcome.stopReason !== "cancelled") {
+      for (const sid of recentSessions?.sessionIds ?? []) {
+        deps.sessionInjectedSessionIds.add(sid);
+      }
+    } else {
+      for (const key of recalledIds) {
+        deps.sessionInjectedMemoryIds.delete(key);
+      }
+    }
     recordAgyTurnTraceMetrics(deps.repo, {
       canonicalUserId: params.canonicalUserId,
       modelId: loopCfg.agy.model,
       outcome,
       turnStartPerf: narrationStartPerf,
       userPreview: `[narration] ${params.eventSummary.replace(/\s+/g, " ").trim()}`.slice(0, 60),
-      recalledIds: [],
+      recalledIds,
       timeCardText: ephemeral.tailText,
       toolCalls: narrationToolCalls,
     });
@@ -306,6 +354,9 @@ export async function narrateAgyBackgroundEvent(
     if (params.fallbackMessage) return persistNarrationFallback(params.fallbackMessage);
     return [];
   } catch (err) {
+    for (const key of recalledIds) {
+      deps.sessionInjectedMemoryIds.delete(key);
+    }
     logWarn("PERSONA", `agy narrateBackgroundEvent failed: ${summarizeError(err)}`);
     if (params.fallbackMessage) return persistNarrationFallback(params.fallbackMessage);
     if (params.fallbackToSummary) return persistNarrationFallback(params.eventSummary);

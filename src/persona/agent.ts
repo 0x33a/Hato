@@ -106,6 +106,7 @@ export class PersonaRuntime implements IPersonaRuntime {
   private activeTurnRecalledMemories: MemoryRecallItem[] = [];
   private activeTurnRecalledIds = new Set<string>();
   private readonly sessionInjectedMemoryIds = new Set<string>();
+  private readonly sessionInjectedSessionIds = new Set<string>();
   private activeTurnTailPinnedOnMessage = false;
   private activeTurn: ActivePersonaTurnState | null = null;
   private activeTurnEphemeralTail: EphemeralTailSnapshot | null = null;
@@ -377,6 +378,7 @@ export class PersonaRuntime implements IPersonaRuntime {
     this.pendingTranscriptRefresh = false;
     this.lastCompletedEphemeralTail = null;
     this.sessionInjectedMemoryIds.clear();
+    this.sessionInjectedSessionIds.clear();
   }
 
   private syncTranscriptIfDrifted(canonicalUserId: string): void {
@@ -464,6 +466,7 @@ export class PersonaRuntime implements IPersonaRuntime {
     this.lastTimeCardSnapshot = "";
     this.lastCompletedEphemeralTail = null;
     this.sessionInjectedMemoryIds.clear();
+    this.sessionInjectedSessionIds.clear();
     this.pendingSupersededImages.clear();
     this.agent.clearAllQueues();
     this.agent.state.tools = this.allTools;
@@ -624,6 +627,10 @@ export class PersonaRuntime implements IPersonaRuntime {
         repo: this.repo,
         browserRuntime: this.browserRuntime,
         getHatoConfig: () => this.hatoConfig,
+        getMemoryStore: () => this.memoryStore,
+        getEffectiveTimezone: (uid) => this.getEffectiveTimezone(uid),
+        sessionInjectedMemoryIds: this.sessionInjectedMemoryIds,
+        sessionInjectedSessionIds: this.sessionInjectedSessionIds,
         getAllTools: () => this.allTools,
         getLiveTraceTracker: () => this.liveTraceTracker,
         setActiveTurnOriginChannel: (channel) => {

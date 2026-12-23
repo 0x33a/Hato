@@ -52,8 +52,12 @@ export interface InboundBatch {
 
 export interface OutboundConfirmAction {
   ticketId: string;
+  briefTitle?: string;
   promptText: string;
   confirmToken?: string;
+  requireTextToken?: boolean;
+  confirmCommand?: string;
+  cancelCommand?: string;
   confirmLabel?: string;
   cancelLabel?: string;
 }

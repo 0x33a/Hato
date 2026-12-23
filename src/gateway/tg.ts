@@ -21,7 +21,7 @@ import {
 } from "./media.js";
 import { formatGatewayMessageLog } from "./msg-log.js";
 import { extractTelegramReplyText } from "./reply-context.js";
-import { markdownToTelegramHtml } from "./tg-markdown.js";
+import { escapeTelegramHtml, markdownToTelegramHtml } from "./tg-markdown.js";
 import type {
   ChannelAdapter,
   ChannelCapabilities,
@@ -589,11 +589,58 @@ export class TelegramAdapter implements ChannelAdapter {
         confirm.cancelLabel ?? "❌ 取消",
         buildConfirmCallbackData(false, confirm.ticketId, confirm.confirmToken),
       );
-    await this.runWithTelegramRetry(() =>
-      this.bot.api.sendMessage(Number(platformUserId), confirm.promptText, {
-        reply_markup: keyboard,
-      }),
-    );
+    const shouldCollapseBody =
+      confirm.promptText.length > 500 ||
+      /```diff\b/i.test(confirm.promptText) ||
+      /(?:^|\n)(?:diff --git |@@ -\d+)/.test(confirm.promptText) ||
+      (/(?:^|\n)--- /.test(confirm.promptText) && /(?:^|\n)\+\+\+ /.test(confirm.promptText));
+    const bodyHtml = markdownToTelegramHtml(confirm.promptText);
+    const renderedBodyHtml = shouldCollapseBody
+      ? `<blockquote expandable>${bodyHtml}</blockquote>`
+      : bodyHtml;
+    const titleHtml = confirm.briefTitle
+      ? `<b>任务</b>：${escapeTelegramHtml(confirm.briefTitle)} (<code>${escapeTelegramHtml(confirm.ticketId)}</code>)`
+      : `<b>工单</b>：<code>${escapeTelegramHtml(confirm.ticketId)}</code>`;
+    const expiryHtml = confirm.requireTextToken ? "\n\n<i>确认口令 5 分钟内有效</i>" : "";
+    const htmlCard = `⚠️ <b>高危操作确认</b>\n${titleHtml}\n\n${renderedBodyHtml}${expiryHtml}`;
+
+    const plainTitle = confirm.briefTitle
+      ? `任务：${confirm.briefTitle} (${confirm.ticketId})`
+      : `工单：${confirm.ticketId}`;
+    const plainExpiry = confirm.requireTextToken ? "\n\n（确认口令 5 分钟内有效）" : "";
+    const plainCardRaw = `⚠️ 高危操作确认\n${plainTitle}\n\n${confirm.promptText}${plainExpiry}`;
+    const plainCard =
+      plainCardRaw.length <= TG_MAX_MESSAGE_LENGTH
+        ? plainCardRaw
+        : `${plainCardRaw.slice(0, TG_MAX_MESSAGE_LENGTH - 1)}…`;
+
+    if (htmlCard.length <= TG_MAX_MESSAGE_LENGTH) {
+      try {
+        await this.runWithTelegramRetry(() =>
+          this.bot.api.sendMessage(Number(platformUserId), htmlCard, {
+            parse_mode: "HTML",
+            reply_markup: keyboard,
+          }),
+        );
+      } catch (err) {
+        if (err instanceof GrammyError && err.error_code === 400) {
+          logWarn("TG", `confirm card HTML parse fallback to plain text: ${err.description}`);
+          await this.runWithTelegramRetry(() =>
+            this.bot.api.sendMessage(Number(platformUserId), plainCard, {
+              reply_markup: keyboard,
+            }),
+          );
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      await this.runWithTelegramRetry(() =>
+        this.bot.api.sendMessage(Number(platformUserId), plainCard, {
+          reply_markup: keyboard,
+        }),
+      );
+    }
     console.log(
       formatGatewayMessageLog({
         direction: "outbound",

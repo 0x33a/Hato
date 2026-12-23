@@ -5,6 +5,7 @@ import type { HatoConfig } from "../config/app.js";
 import type { ModelRegistry } from "../config/models.js";
 import type { HatoRepository } from "../db/repo.js";
 import type { InboundBatch } from "../gateway/types.js";
+import type { MemoryStore } from "../memory/store.js";
 import type { LiveTraceTracker } from "../stats/live-trace.js";
 import {
   buildFailedTraceSteps,
@@ -17,27 +18,19 @@ import type { EphemeralTailSnapshot } from "./compaction-fork.js";
 import {
   NARRATION_STYLE_ANCHOR,
   buildEphemeralContextBlock,
+  buildRecentSessionsContextBlock,
   rawRecordToAgentMessage,
 } from "./context.js";
+import type { PersonaNarrateBackgroundEventParams } from "./runtime-interface.js";
 import { NO_REPLY_SENTINEL, isNoReplyOutput } from "./transcript-sync.js";
+import { recallAutoMemoriesForTurn } from "./turn-persistence.js";
 import {
   extractTurnMetrics,
   type SubscribeTurnTelemetryParams,
   type TurnTelemetrySubscription,
 } from "./turn-telemetry.js";
 
-export interface NarrateBackgroundEventParams {
-  canonicalUserId: string;
-  channel: InboundBatch["originChannel"];
-  eventSummary: string;
-  promptInstruction: string;
-  images?: ImageContent[];
-  fallbackToSummary?: boolean;
-  fallbackMessage?: string;
-  persistEvent?: boolean;
-  sendPhotoToUser?: SendPhotoToUserFn;
-  onAssistantMessagePersisted?: (messageId: string) => void;
-}
+export type NarrateBackgroundEventParams = PersonaNarrateBackgroundEventParams;
 
 export interface BackgroundNarratorDeps {
   agent: Agent;
@@ -45,6 +38,10 @@ export interface BackgroundNarratorDeps {
   repo: HatoRepository;
   browserRuntime?: BrowserRuntime;
   getHatoConfig: () => HatoConfig;
+  getMemoryStore: () => MemoryStore | null;
+  getEffectiveTimezone: (canonicalUserId: string) => string;
+  sessionInjectedMemoryIds: Set<string>;
+  sessionInjectedSessionIds: Set<string>;
   getAllTools: () => AgentTool<any>[];
   getLiveTraceTracker: () => LiveTraceTracker | null;
   setActiveTurnOriginChannel: (channel: InboundBatch["originChannel"]) => void;
@@ -127,12 +124,34 @@ export async function narratePersonaBackgroundEvent(
   });
 
   const frozenNowMs = Date.now();
+  const recallQuery = params.autoRecallQuery?.trim() ?? "";
+  const recalledItems = recallQuery
+    ? await recallAutoMemoriesForTurn(
+        { hatoConfig, memoryStore: deps.getMemoryStore() },
+        {
+          canonicalUserId: params.canonicalUserId,
+          queryText: recallQuery,
+          seenMemoryKeys: deps.sessionInjectedMemoryIds,
+        },
+      )
+    : [];
+  const recalledIds = recalledItems.map((m) => `${m.bank}:${m.id}`);
+  const recentSessions = params.includeRecentSessions
+    ? buildRecentSessionsContextBlock({
+        repo: deps.repo,
+        canonicalUserId: params.canonicalUserId,
+        nowMs: frozenNowMs,
+        timezone: deps.getEffectiveTimezone(params.canonicalUserId),
+        excludeSessionIds: deps.sessionInjectedSessionIds,
+      })
+    : null;
   const frozenEphemeral = buildEphemeralContextBlock({
     nowMs: frozenNowMs,
     repo: deps.repo,
     canonicalUserId: params.canonicalUserId,
     baseTimezone: hatoConfig.owner.timezone,
     quietHours: hatoConfig.owner.quiet_hours,
+    recalledMemories: recalledItems,
   });
   deps.setLastTimeCardSnapshot(frozenEphemeral.tailText);
   deps.setActiveTurnTailPinnedOnMessage(true);
@@ -147,10 +166,13 @@ export async function narratePersonaBackgroundEvent(
   let promptErr: unknown = null;
   try {
     const attachedImages = params.images?.slice(0, 4) ?? [];
-    const narrationPromptText =
+    const baseNarrationPromptText =
       params.persistEvent !== false
         ? `${params.promptInstruction}\n${NARRATION_STYLE_ANCHOR}`
         : params.promptInstruction;
+    const narrationPromptText = recentSessions?.text
+      ? `${baseNarrationPromptText}\n\n${recentSessions.text}`
+      : baseNarrationPromptText;
     await deps.agent.prompt({
       role: "user",
       content: [
@@ -181,6 +203,9 @@ export async function narratePersonaBackgroundEvent(
   const turnFailure =
     promptErr ?? (deps.agent.state.errorMessage ? new Error(deps.agent.state.errorMessage) : null);
   if (turnFailure) {
+    for (const key of recalledIds) {
+      deps.sessionInjectedMemoryIds.delete(key);
+    }
     logWarn("PERSONA", `narrateBackgroundEvent failed: ${summarizeError(turnFailure)}`);
     const { turnFirstDeltaPerf, totalDecodeMs } = telemetry.getTiming();
     const latencyMs = Math.max(1, Math.round(performance.now() - startPerf));
@@ -212,7 +237,7 @@ export async function narratePersonaBackgroundEvent(
         ttftMs,
         tps: failedMetrics.decodeTps,
         userPreview,
-        recalledIds: [],
+        recalledIds,
         timeCardText: `${params.promptInstruction}\n[error] ${summarizeError(turnFailure)}`.trim(),
         toolCalls,
         steps: buildFailedTraceSteps(failedMessages, turnFailure),
@@ -242,6 +267,9 @@ export async function narratePersonaBackgroundEvent(
   }
 
   const { turnFirstDeltaPerf, totalDecodeMs } = telemetry.getTiming();
+  for (const sid of recentSessions?.sessionIds ?? []) {
+    deps.sessionInjectedSessionIds.add(sid);
+  }
   const latencyMs = Math.max(1, Math.round(performance.now() - startPerf));
   const ttftMs =
     turnFirstDeltaPerf !== null ? Math.max(0, Math.round(turnFirstDeltaPerf - startPerf)) : latencyMs;
@@ -306,7 +334,7 @@ export async function narratePersonaBackgroundEvent(
     ttftMs,
     tps: metrics.decodeTps,
     userPreview,
-    recalledIds: [],
+    recalledIds,
     timeCardText: params.promptInstruction,
     toolCalls,
     steps: extractTraceSteps(newMessages),
