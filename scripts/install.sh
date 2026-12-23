@@ -402,6 +402,9 @@ EOF
 fi
 
 log_ok "Hato 安装完成！"
+if [[ -f "${INSTALL_DIR}/scripts/hato.service.example" ]]; then
+  log_info "Linux 服务器建议以非 root 专用用户（如 hato）配合 systemd 运行，模板见: ${INSTALL_DIR}/scripts/hato.service.example"
+fi
 
 # 8. 引导运行交互式配置向导
 if [[ "$SKIP_SETUP" == "0" ]]; then

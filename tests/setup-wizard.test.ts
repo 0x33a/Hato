@@ -92,10 +92,15 @@ test("buildQuickProxyRules produces valid HatoConfig network rules and ScopedPro
     const loaded = loadHatoConfig(hatoPath);
     const router = new ScopedProxyRouter(loaded.network?.proxies ?? []);
 
-    assert.equal(router.resolveScope("gateway.telegram").url, "http://127.0.0.1:7890");
-    assert.equal(router.resolveScope("llm-calling.openai").url, "http://127.0.0.1:7890");
-    assert.equal(router.resolveScope("web_access").url, "http://127.0.0.1:7890");
-    assert.equal(router.resolveScope("memory").url, "http://127.0.0.1:7890");
+    const assertProxyUrl = (scope: string, expected: string) => {
+      const resolved = router.resolveScope(scope);
+      assert.equal(resolved.mode, "proxy");
+      if (resolved.mode === "proxy") assert.equal(resolved.url, expected);
+    };
+    assertProxyUrl("gateway.telegram", "http://127.0.0.1:7890");
+    assertProxyUrl("llm-calling.openai", "http://127.0.0.1:7890");
+    assertProxyUrl("web_access", "http://127.0.0.1:7890");
+    assertProxyUrl("memory", "http://127.0.0.1:7890");
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }

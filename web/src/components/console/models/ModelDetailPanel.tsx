@@ -34,19 +34,12 @@ import {
   validateModelEntry,
 } from "./types";
 
-export interface ModelTestOutcome {
-  ok: boolean;
-  latencyMs: number;
-  replyPreview?: string;
-  error?: string;
-  testedAt?: number;
-}
+import {
+  isTestOutcomeEmptyWarning,
+  type ModelTestOutcome,
+} from "@/lib/models-config-helpers";
 
-export function isTestOutcomeEmptyWarning(outcome?: ModelTestOutcome): boolean {
-  if (!outcome || !outcome.ok) return false;
-  const preview = outcome.replyPreview?.trim() ?? "";
-  return preview.length === 0 || preview === "(empty text response)";
-}
+export { isTestOutcomeEmptyWarning, type ModelTestOutcome };
 
 function formatTestTime(ts?: number): string {
   if (!ts) return "";

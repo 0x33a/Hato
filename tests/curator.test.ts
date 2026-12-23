@@ -205,9 +205,9 @@ hindsight_llm = "faux-provider/faux-model-1"
       actorLock,
       {
         summarizeBlock: async () => "过渡摘要",
-        onCompactionCommitted: (uid, msgs) => {
-          retainDone = curator.retainBeforeCompaction(uid, msgs);
-          return retainDone;
+        onCompactionCommitted: async (uid, msgs) => {
+          retainDone = curator.retainBeforeCompaction(uid, msgs).then(() => undefined);
+          await retainDone;
         },
       },
     );
@@ -387,7 +387,7 @@ hindsight_llm = "faux-provider/faux-model-1"
   }
 });
 
-test("isBackgroundTicketOpenLoop blocks worker/ticket progress items and curator stores notifyChannel='default'", async () => {
+test("isBackgroundTicketOpenLoop blocks worker/ticket progress items and curator records source IM notifyChannel", async () => {
   const now = Date.now();
   const recentTickets = [
     {
@@ -476,7 +476,7 @@ hindsight_llm = "faux-provider/faux-curator-1"
     const loops = repo.listOpenLoops("owner", 20);
     assert.equal(loops.length, 1);
     assert.equal(loops[0]?.content, "关心主人牙科复诊恢复情况");
-    assert.equal(loops[0]?.notifyChannel, "default");
+    assert.equal(loops[0]?.notifyChannel, "qq");
     curator.dispose();
   } finally {
     dbHandle.close();

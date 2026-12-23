@@ -26,12 +26,14 @@ import { createDefaultHatoConfig } from "../src/setup/presets.js";
 import { LiveTraceTracker } from "../src/stats/live-trace.js";
 import { WebConsoleServer } from "../src/web-console/server.js";
 import {
-  fetchLatestTicketSummary,
+  fetchLatestTicketSummaryWith as fetchLatestTicketSummary,
   mergeTicketSummary,
   resolveConfirmToastMeta,
   resolveTicketAbortToast,
+  type ConfirmActionOutcome,
   type TicketSummary,
-} from "../web/src/api.js";
+} from "../web/src/lib/ticket-toasts.js";
+import type { WorkerExecutionDispatcher } from "../src/contracts/worker.js";
 import { eq } from "drizzle-orm";
 
 function parseSseFrames(raw: string): Array<Record<string, unknown>> {
@@ -155,10 +157,27 @@ hindsight_llm = "faux-provider/faux-persona-1"
     repo,
     router: {} as NeutralRouter,
     dispatcher: {
-      dispatch: async () => ({ status: "done", summary: "ok" }),
+      execute: async () => ({
+        ticket_id: "t",
+        status: "completed" as const,
+        narration_hint: "ok",
+        verbatim_blocks: [],
+        artifacts: [],
+        required_secrets: [],
+        caveats: [],
+      }),
+      resume: async () => ({
+        ticket_id: "t",
+        status: "completed" as const,
+        narration_hint: "ok",
+        verbatim_blocks: [],
+        artifacts: [],
+        required_secrets: [],
+        caveats: [],
+      }),
       abort: async () => {},
       abortAll: async () => {},
-    },
+    } as unknown as WorkerExecutionDispatcher,
     bus,
   });
 
@@ -190,8 +209,8 @@ hindsight_llm = "faux-provider/faux-persona-1"
         baseUrl: "",
       }),
       reloadAll: async () => ({ slots: [], proxyCount: 0, changes: [] }),
-      forceCompact: async () => ({ compacted: false, message: "" }),
-      resetContext: async () => ({ deletedCount: 0 }),
+      forceCompact: async () => true,
+      resetContext: async () => ({ clearedHotMessages: 0, hadSummary: false }),
     }),
     reloadAll: async () => ({ slots: [], proxyCount: 0, changes: [] }),
   });
@@ -245,12 +264,29 @@ test("P2-4: bulk abortActiveForUserDetailed stops older needs_input & pending ti
       repo,
       router: {} as NeutralRouter,
       dispatcher: {
-        dispatch: async () => ({ status: "done", summary: "ok" }),
-        abort: async (ticketId) => {
+        execute: async () => ({
+          ticket_id: "t",
+          status: "completed" as const,
+          narration_hint: "ok",
+          verbatim_blocks: [],
+          artifacts: [],
+          required_secrets: [],
+          caveats: [],
+        }),
+        resume: async () => ({
+          ticket_id: "t",
+          status: "completed" as const,
+          narration_hint: "ok",
+          verbatim_blocks: [],
+          artifacts: [],
+          required_secrets: [],
+          caveats: [],
+        }),
+        abort: async (ticketId: string) => {
           abortedByDispatcher.push(ticketId);
         },
         abortAll: async () => {},
-      },
+      } as unknown as WorkerExecutionDispatcher,
       bus,
       onAbortGenericConfirm: (ticketId) => confirmation.abortTicket(ticketId),
     });
@@ -636,7 +672,11 @@ test("P2-6: expired/finished/valid confirm outcomes across ConfirmationService, 
         body: JSON.stringify({ ticketId: req.ticketId, approved, confirmToken: oldToken }),
       });
       assert.equal(resp.status, 200);
-      const body = (await resp.json()) as { ok: boolean; outcome: string; message: string };
+      const body = (await resp.json()) as {
+        ok: boolean;
+        outcome: ConfirmActionOutcome;
+        message: string;
+      };
       assert.equal(body.ok, true);
       assert.equal(body.outcome, "expired");
       assert.equal(body.message, EXPIRED_CONFIRM_MESSAGE);
@@ -663,7 +703,11 @@ test("P2-6: expired/finished/valid confirm outcomes across ConfirmationService, 
       headers: authHeaders,
       body: JSON.stringify({ ticketId: req.ticketId, approved: true, confirmToken: newToken }),
     });
-    const okBody = (await okResp.json()) as { ok: boolean; outcome: string; message: string };
+    const okBody = (await okResp.json()) as {
+      ok: boolean;
+      outcome: ConfirmActionOutcome;
+      message: string;
+    };
     assert.equal(okBody.outcome, "approved");
     assert.equal(resolveConfirmToastMeta(okBody, true).title, "已确认执行");
 
@@ -674,7 +718,11 @@ test("P2-6: expired/finished/valid confirm outcomes across ConfirmationService, 
         headers: authHeaders,
         body: JSON.stringify({ ticketId: req.ticketId, approved, confirmToken: newToken }),
       });
-      const finBody = (await finResp.json()) as { ok: boolean; outcome: string; message: string };
+      const finBody = (await finResp.json()) as {
+        ok: boolean;
+        outcome: ConfirmActionOutcome;
+        message: string;
+      };
       assert.equal(finBody.outcome, "already_finished");
       const toastMeta = resolveConfirmToastMeta(finBody, approved);
       assert.notEqual(toastMeta.title, "已确认执行");
@@ -724,7 +772,7 @@ test("P2-6: expired/finished/valid confirm outcomes across ConfirmationService, 
     });
     const cancelBody = (await validWorkerCancel.json()) as {
       ok: boolean;
-      outcome: string;
+      outcome: ConfirmActionOutcome;
       message: string;
     };
     assert.equal(cancelBody.outcome, "cancelled");

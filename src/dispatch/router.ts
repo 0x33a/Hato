@@ -12,9 +12,7 @@ import {
 import { resolveMcpServerEntries, type McpConfig } from "../config/mcp.js";
 import { supportsCustomFetchOption, type ModelRegistry } from "../config/models.js";
 import {
-  rememberReasoningFallback,
-  resolveCachedReasoningFallback,
-  streamSimpleWithRetry,
+  streamSimpleWithReasoningFallback,
 } from "../utils/llm-retry.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
 import type { HatoRepository, RawMessageRecord } from "../db/repo.js";
@@ -305,9 +303,8 @@ export class NeutralRouter {
           const scopedFetch = this.deps.proxyRouter.createScopedFetch(`llm-calling.${resolved.model.provider}`);
           const requestedThinking: ModelThinkingLevel =
             this.deps.modelRegistry.resolveSlotThinkingLevel("router");
-          let effectiveThinking = resolveCachedReasoningFallback(resolved.model, requestedThinking);
-          const stream = streamSimpleWithRetry(
-            () =>
+          const stream = streamSimpleWithReasoningFallback(
+            (effectiveThinking) =>
               this.deps.modelRegistry.models.streamSimple(
                 resolved.model,
                 { systemPrompt, messages },
@@ -323,14 +320,8 @@ export class NeutralRouter {
               model: resolved.model,
               slot: "ROUTER",
               signal,
-              onReasoningFallback: (fallbackLevel) => {
-                if (fallbackLevel === effectiveThinking) {
-                  return false;
-                }
-                effectiveThinking = fallbackLevel;
-                rememberReasoningFallback(resolved.model, requestedThinking, fallbackLevel);
-                return true;
-              },
+              requestedThinking,
+              disableWhenOff: false,
               onFirstDelta: () => {
                 if (firstDeltaPerf === null) {
                   firstDeltaPerf = performance.now();

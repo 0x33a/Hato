@@ -12,6 +12,8 @@ import {
 } from "../config/app.js";
 import { resolveMcpServerEntries, type McpConfig } from "../config/mcp.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
+import type { HatoRepository } from "../db/repo.js";
+import { ScopedContextHttpMcpServer } from "../dispatch/context-server.js";
 import { computeContextToken, getProcessContextSecret } from "../dispatch/context-slice.js";
 import type { WorkerMandate, WorkerResult } from "../dispatch/schema.js";
 import { selectWorkerSkills } from "../skills/loader.js";
@@ -40,248 +42,18 @@ import {
   type WorkerAbortOutcome,
 } from "./backend.js";
 
-const SENSITIVE_KEY_RE =
-  /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[_-]?key|token|access[_-]?token|refresh[_-]?token|secret|password|passwd|credential|credentials|hato_context_secret|hato_context_token)$/i;
-
-const SENSITIVE_QUERY_PARAM_RE =
-  /(?:token|api[_-]?key|key|secret|auth|password|passwd|sig|signature|credential)/i;
-
-const SENSITIVE_CLI_FLAG_RE =
-  /^--?(?:token|api[_-]?key|apikey|secret|password|passwd|auth|authorization|bearer|credential|headers?|H)$/i;
-
-function redactUrlSecrets(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    let mutated = false;
-    if (parsed.username) {
-      parsed.username = "REDACTED";
-      mutated = true;
-    }
-    if (parsed.password) {
-      parsed.password = "REDACTED";
-      mutated = true;
-    }
-    for (const [k] of parsed.searchParams.entries()) {
-      if (SENSITIVE_QUERY_PARAM_RE.test(k)) {
-        parsed.searchParams.set(k, "REDACTED");
-        mutated = true;
-      }
-    }
-    return mutated ? parsed.toString() : rawUrl;
-  } catch {
-    return rawUrl.replace(
-      /([?&][^=&]*(?:token|api[_-]?key|key|secret|auth|password|passwd|sig|signature|credential)[^=&]*=)[^&\s]*/gi,
-      "$1REDACTED",
-    );
-  }
-}
-
-function redactInlineArgSecret(arg: string): string {
-  let out = arg.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [REDACTED]");
-  if (/^https?:\/\//i.test(out)) {
-    return redactUrlSecrets(out);
-  }
-  const eqIdx = out.indexOf("=");
-  if (eqIdx > 0) {
-    const lhs = out.slice(0, eqIdx).replace(/^--?/, "");
-    if (SENSITIVE_KEY_RE.test(lhs) || SENSITIVE_QUERY_PARAM_RE.test(lhs)) {
-      return `${out.slice(0, eqIdx + 1)}[REDACTED]`;
-    }
-  }
-  const colonIdx = out.indexOf(":");
-  if (colonIdx > 0) {
-    const headerName = out.slice(0, colonIdx).trim();
-    if (SENSITIVE_KEY_RE.test(headerName)) {
-      return `${out.slice(0, colonIdx + 1)} [REDACTED]`;
-    }
-  }
-  return out;
-}
-
-const SAFE_STARTUP_VALUE_FLAGS = new Set([
-  "--model",
-  "-m",
-  "--approval-mode",
-  "--permission-mode",
-  "--mode",
-  "--format",
-  "--output-format",
-  "--cwd",
-  "--dir",
-]);
-
-const BACKEND_BOOLEAN_FLAGS: Partial<Record<ExternalCliBackend, ReadonlySet<string>>> = {
-  "antigravity-cli": new Set(["--sandbox", "--dangerously-skip-permissions"]),
-};
-
-/**
- * Format CLI startup args for application logs using an allowlist so arbitrary flag values
- * (such as `--access-token <secret>`) are never logged in plaintext.
- */
-export function formatSafeStartupArgsForLog(
-  args: readonly string[],
-  backend?: ExternalCliBackend,
-): string {
-  const out: string[] = [];
-  const booleanFlags = backend ? BACKEND_BOOLEAN_FLAGS[backend] : undefined;
-  let expectAllowlistedValue = false;
-  let expectRedactedValue = false;
-
-  for (const arg of args) {
-    if (expectAllowlistedValue) {
-      if (arg.startsWith("-")) {
-        expectAllowlistedValue = false;
-      } else {
-        out.push(redactInlineArgSecret(arg));
-        expectAllowlistedValue = false;
-        continue;
-      }
-    }
-    if (expectRedactedValue) {
-      if (arg.startsWith("-")) {
-        expectRedactedValue = false;
-      } else {
-        out.push("[REDACTED]");
-        expectRedactedValue = false;
-        continue;
-      }
-    }
-    if (arg.startsWith("-")) {
-      const eqIdx = arg.indexOf("=");
-      if (eqIdx > 0) {
-        const flagName = arg.slice(0, eqIdx);
-        const val = arg.slice(eqIdx + 1);
-        out.push(
-          SAFE_STARTUP_VALUE_FLAGS.has(flagName) && !booleanFlags?.has(flagName)
-            ? `${flagName}=${redactInlineArgSecret(val)}`
-            : `${flagName}=[REDACTED]`,
-        );
-      } else {
-        out.push(arg);
-        if (booleanFlags?.has(arg)) {
-          // Boolean switch: takes no value argument.
-        } else if (SAFE_STARTUP_VALUE_FLAGS.has(arg)) {
-          expectAllowlistedValue = true;
-        } else {
-          expectRedactedValue = true;
-        }
-      }
-      continue;
-    }
-    out.push(redactInlineArgSecret(arg));
-  }
-  return out.join(" ");
-}
-
-function redactCliArgs(args: unknown[]): unknown[] {
-  const out: unknown[] = [];
-  let redactNext = false;
-  for (const item of args) {
-    if (typeof item !== "string") {
-      redactNext = false;
-      out.push(item);
-      continue;
-    }
-    if (redactNext) {
-      out.push("[REDACTED]");
-      redactNext = false;
-      continue;
-    }
-    if (SENSITIVE_CLI_FLAG_RE.test(item)) {
-      out.push(item);
-      redactNext = true;
-      continue;
-    }
-    out.push(redactInlineArgSecret(item));
-  }
-  return out;
-}
-
-function redactMcpServerEntry(entry: unknown): unknown {
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
-  const obj = { ...(entry as Record<string, unknown>) };
-  if (typeof obj.url === "string") {
-    obj.url = redactUrlSecrets(obj.url);
-  }
-  if (Array.isArray(obj.args)) {
-    obj.args = redactCliArgs(obj.args);
-  }
-  if (Array.isArray(obj.env)) {
-    obj.env = obj.env.map((item) => {
-      if (item && typeof item === "object" && "name" in item) {
-        return { ...(item as Record<string, unknown>), value: "[REDACTED]" };
-      }
-      return item;
-    });
-  } else if (obj.env && typeof obj.env === "object") {
-    const redactedEnv: Record<string, string> = {};
-    for (const k of Object.keys(obj.env as Record<string, unknown>)) {
-      redactedEnv[k] = "[REDACTED]";
-    }
-    obj.env = redactedEnv;
-  }
-  if (Array.isArray(obj.headers)) {
-    obj.headers = obj.headers.map((item) => {
-      if (item && typeof item === "object" && "name" in item) {
-        return { ...(item as Record<string, unknown>), value: "[REDACTED]" };
-      }
-      return item;
-    });
-  } else if (obj.headers && typeof obj.headers === "object") {
-    const redactedHeaders: Record<string, string> = {};
-    for (const k of Object.keys(obj.headers as Record<string, unknown>)) {
-      redactedHeaders[k] = "[REDACTED]";
-    }
-    obj.headers = redactedHeaders;
-  }
-  return obj;
-}
-
-function redactProtocolValue(value: unknown, keyName?: string): unknown {
-  if (value === null || value === undefined) return value;
-  if (keyName && SENSITIVE_KEY_RE.test(keyName)) {
-    return "[REDACTED]";
-  }
-  if (typeof value === "string" && keyName && /^(?:url|uri|endpoint)$/i.test(keyName)) {
-    return redactUrlSecrets(value);
-  }
-  if (Array.isArray(value)) {
-    if (keyName === "mcpServers") {
-      return value.map((item) => redactMcpServerEntry(item));
-    }
-    return value.map((item) => redactProtocolValue(item));
-  }
-  if (typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = redactProtocolValue(v, k);
-    }
-    return out;
-  }
-  return value;
-}
-
-/**
- * Redact MCP environment variables, HTTP headers, and credential fields from ACP protocol log lines.
- */
-export function redactAcpProtocolLogLine(line: string): string {
-  const trimmed = line.trim();
-  if (!trimmed) return line;
-  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      return JSON.stringify(redactProtocolValue(parsed));
-    } catch {
-      // fall through to regex redaction for malformed JSON
-    }
-  }
-  return line.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [REDACTED]");
-}
+import {
+  formatSafeStartupArgsForLog,
+  redactAcpProtocolLogLine,
+} from "./log-redaction.js";
+export { formatSafeStartupArgsForLog, redactAcpProtocolLogLine };
 
 export interface ExternalCliRunnerDeps {
   getHatoConfig: () => HatoConfig;
   getMcpConfig: () => McpConfig;
   proxyRouter: ScopedProxyRouter;
+  repo?: HatoRepository;
+  getInternalEventToken?: () => string | null;
   spawnProcess?: typeof spawn;
   cancelGraceMs?: number;
   killGraceMs?: number;
@@ -297,11 +69,13 @@ interface PooledAcpSession {
   sessionId: string;
   backend: ExternalCliBackend;
   timer: ReturnType<typeof setTimeout>;
+  contextServer?: ScopedContextHttpMcpServer;
 }
 
 interface ActiveAcpExecution {
   controller: AbortController;
   conn?: AcpSessionConnection;
+  contextServer?: ScopedContextHttpMcpServer;
 }
 
 async function raceWithAbort<T>(
@@ -482,10 +256,16 @@ export class ExternalCliRunner implements ExecutionRunner {
 
       if (pooled) {
         closePromises.add(this.closeTrackedConnection(ticketId, pooled.conn));
+        if (pooled.contextServer) {
+          void pooled.contextServer.close().catch(() => undefined);
+        }
       }
       if (execution?.conn) {
         await execution.conn.cancel().catch(() => undefined);
         closePromises.add(this.closeTrackedConnection(ticketId, execution.conn));
+      }
+      if (execution?.contextServer) {
+        void execution.contextServer.close().catch(() => undefined);
       }
 
       for (const entry of this.inFlightCloses.values()) {
@@ -562,6 +342,7 @@ export class ExternalCliRunner implements ExecutionRunner {
     this.pooledSessions.delete(ticketId);
     if (entry.backend !== backend || !entry.conn.isAlive) {
       void this.closeTrackedConnection(ticketId, entry.conn);
+      void entry.contextServer?.close().catch(() => undefined);
       return null;
     }
     return entry;
@@ -572,21 +353,26 @@ export class ExternalCliRunner implements ExecutionRunner {
     backend: ExternalCliBackend,
     conn: AcpSessionConnection,
     sessionId: string,
+    contextServer?: ScopedContextHttpMcpServer,
   ): void {
     const existing = this.pooledSessions.get(ticketId);
     if (existing) {
       clearTimeout(existing.timer);
       void this.closeTrackedConnection(ticketId, existing.conn);
+      if (existing.contextServer && existing.contextServer !== contextServer) {
+        void existing.contextServer.close().catch(() => undefined);
+      }
     }
     const timer = setTimeout(() => {
       const cur = this.pooledSessions.get(ticketId);
       if (cur && cur.conn === conn) {
         this.pooledSessions.delete(ticketId);
         void this.closeTrackedConnection(ticketId, conn);
+        void cur.contextServer?.close().catch(() => undefined);
       }
     }, SESSION_POOL_TTL_MS);
     timer.unref();
-    this.pooledSessions.set(ticketId, { conn, sessionId, backend, timer });
+    this.pooledSessions.set(ticketId, { conn, sessionId, backend, timer, contextServer });
   }
 
   private async runAcp(params: {
@@ -624,6 +410,7 @@ export class ExternalCliRunner implements ExecutionRunner {
     };
     this.activeExecutions.set(ticket.ticketId, execution);
     const { signal } = execution.controller;
+    let parkedContextServer = false;
     let logStream: ReturnType<typeof createWriteStream> | null = null;
 
     try {
@@ -679,11 +466,32 @@ export class ExternalCliRunner implements ExecutionRunner {
           ? this.deps.proxyRouter.getWorkerProxyEnv("worker")
           : this.deps.proxyRouter.getWorkerProxyEnv("llm-calling");
 
-    const contextMcp = buildContextMcpSpec({
-      hatoConfig,
-      ticketId: ticket.ticketId,
-      contextId: ticket.contextId,
-    });
+    const pooled =
+      params.mode === "resume" ? this.takePooledSession(ticket.ticketId, backend) : null;
+    let ownedContextServer: ScopedContextHttpMcpServer | undefined = pooled?.contextServer;
+    let contextMcp: ContextMcpSpec;
+    if (ownedContextServer) {
+      contextMcp = ownedContextServer.getSpec();
+    } else if (this.deps.repo) {
+      ownedContextServer = new ScopedContextHttpMcpServer({
+        repo: this.deps.repo,
+        allowedContextId: ticket.contextId,
+        timezone: hatoConfig.owner.timezone,
+        lookback: {
+          maxStepCount: hatoConfig.context.lookback.max_step_count,
+          maxTotalMessages: hatoConfig.context.lookback.max_total_messages,
+          maxHours: hatoConfig.context.lookback.max_hours,
+        },
+      });
+      contextMcp = ownedContextServer.getSpec();
+    } else {
+      contextMcp = buildContextMcpSpec({
+        hatoConfig,
+        ticketId: ticket.ticketId,
+        contextId: ticket.contextId,
+      });
+    }
+    execution.contextServer = ownedContextServer;
 
     const mcpConfig = this.deps.getMcpConfig();
     const allowSet = new Set(mandate.allowed_mcp_servers.map((n) => n.trim()).filter(Boolean));
@@ -824,9 +632,6 @@ export class ExternalCliRunner implements ExecutionRunner {
       return this.buildAbortedResult(ticket.ticketId, activityPersistDir);
     }
 
-    const pooled =
-      params.mode === "resume" ? this.takePooledSession(ticket.ticketId, backend) : null;
-
     if (this.isTicketAborted(ticket.ticketId, signal)) {
       if (pooled) {
         await this.closeTrackedConnection(ticket.ticketId, pooled.conn);
@@ -842,11 +647,16 @@ export class ExternalCliRunner implements ExecutionRunner {
       promptText = params.userReply ?? "";
       logInfo("WORKER", `reusing pooled ACP session=${pooled.sessionId} ticket=${ticket.ticketId}`);
     } else {
+      const eventToken =
+        isVmUnrestricted ? this.deps.getInternalEventToken?.() ?? null : null;
+      const launchEnv = eventToken
+        ? { ...overlay.env, HATO_INTERNAL_EVENT_TOKEN: eventToken }
+        : overlay.env;
       conn = new AcpSessionConnection({
         command: overlay.command,
         args: overlay.args,
         cwd: mandate.workspace_dir,
-        env: overlay.env,
+        env: launchEnv,
         spawnProcess: this.deps.spawnProcess,
         cancelGraceMs: this.deps.cancelGraceMs,
         killGraceMs: this.deps.killGraceMs,
@@ -985,7 +795,8 @@ export class ExternalCliRunner implements ExecutionRunner {
       conn.isAlive &&
       conn.sessionId
     ) {
-      this.parkPooledSession(ticket.ticketId, backend, conn, conn.sessionId);
+      this.parkPooledSession(ticket.ticketId, backend, conn, conn.sessionId, ownedContextServer);
+      parkedContextServer = true;
     } else {
       this.pendingConfirmKeyByTicket.delete(ticket.ticketId);
       this.approvedConfirmKeysByTicket.delete(ticket.ticketId);
@@ -1015,6 +826,9 @@ export class ExternalCliRunner implements ExecutionRunner {
       if (this.activeExecutions.get(ticket.ticketId) === execution) {
         this.activeExecutions.delete(ticket.ticketId);
       }
+      if (!parkedContextServer && execution.contextServer) {
+        await execution.contextServer.close().catch(() => undefined);
+      }
       logStream?.end();
     }
   }
@@ -1038,7 +852,7 @@ export function buildContextMcpSpec(params: {
   hatoConfig: HatoConfig;
   ticketId: string;
   contextId: string;
-}): ContextMcpSpec {
+}): Extract<ContextMcpSpec, { type?: "stdio" }> {
   const selfDir = dirname(fileURLToPath(import.meta.url));
   const jsEntry = resolve(selfDir, "../dispatch/context-server.js");
   const tsEntry = resolve(selfDir, "../dispatch/context-server.ts");
@@ -1109,11 +923,8 @@ export function buildWorkerStartPrompt(params: {
     );
     const consoleCfg = params.hatoConfig ? resolveWebConsoleConfig(params.hatoConfig) : null;
     if (consoleCfg?.enabled) {
-      const authHint = consoleCfg.authTokenEnv
-        ? `（若开启鉴权需携带请求头 \`Authorization: Bearer $${consoleCfg.authTokenEnv}\`）`
-        : "";
       lines.push(
-        `- 如需启动超出本工单生命周期的脱离式后台脚本或 systemd timer，务必在脚本完成/异常退出前向 \`http://127.0.0.1:${consoleCfg.port}/api/internal/events\` 发送 POST JSON（字段：\`source\`, \`title\`, \`status\`=["done"|"failed"|"info"], \`summary\`）${authHint}，以便 Hato 主动通知用户。`,
+        `- 如需启动超出本工单生命周期的脱离式后台脚本或 systemd timer，务必在脚本完成/异常退出前携带请求头 \`X-Hato-Event-Token: $HATO_INTERNAL_EVENT_TOKEN\` 向 \`http://127.0.0.1:${consoleCfg.port}/api/internal/events\` 发送 POST JSON（字段：\`source\`, \`title\`, \`status\`=["done"|"failed"|"info"], \`summary\`），以便 Hato 主动通知用户。`,
       );
     }
   }

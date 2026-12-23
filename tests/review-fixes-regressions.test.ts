@@ -30,14 +30,13 @@ import { HatoRepository } from "../src/db/repo.js";
 import { CompactionManager } from "../src/memory/compaction.js";
 import { MemoryCurator } from "../src/memory/curator.js";
 import type {
-  MemoryEraseInput,
   MemoryEraseResult,
-  MemoryRecallInput,
   MemoryRecallResult,
   MemoryRetainInput,
   MemoryRetainResult,
   MemoryStore,
 } from "../src/memory/store.js";
+import type { BrowserRuntime } from "../src/browser/runtime.js";
 import { PersonaRuntime } from "../src/persona/agent.js";
 import { createDefaultHatoConfig } from "../src/setup/presets.js";
 import { LiveTraceTracker } from "../src/stats/live-trace.js";
@@ -91,12 +90,13 @@ describe("review fixes regressions", () => {
       const normalized = normalizeExternalCliResult({
         ticketId: "t_sym",
         workspaceDir: wsDir,
-        workspaceMode: "isolated",
         isHostRepo: false,
         runEpoch,
         beforeFilesSnapshot: new Set<string>(),
         finalText: "done",
+        stderrText: "",
         exitCode: 0,
+        signal: null,
         timedOut: false,
       });
 
@@ -124,11 +124,12 @@ describe("review fixes regressions", () => {
       const normalized = normalizeExternalCliResult({
         ticketId: "t_eacces",
         workspaceDir: wsDir,
-        workspaceMode: "isolated",
         isHostRepo: false,
         runEpoch,
         finalText: "done",
+        stderrText: "",
         exitCode: 0,
+        signal: null,
         timedOut: false,
       });
       expect(normalized.caveats.some((c) => c.includes("结果清单文件无法读取、损坏或截断"))).toBe(
@@ -348,12 +349,15 @@ describe("review fixes regressions", () => {
     const prevFauxKey = process.env.FAUX_KEY;
     process.env.FAUX_KEY = "test-key";
 
-    const baseCfg = createDefaultHatoConfig(tempDir);
+    const baseCfg = createDefaultHatoConfig();
     baseCfg.memory.provider = "memoryecho";
     baseCfg.memory.memoryecho = {
-      ...baseCfg.memory.memoryecho,
       enabled: true,
       base_url: "https://a.example.com",
+      api_key_env: baseCfg.memory.memoryecho?.api_key_env ?? "MEMORYECHO_API_KEY",
+      timeout_ms: baseCfg.memory.memoryecho?.timeout_ms ?? 15_000,
+      auto_create_vaults: baseCfg.memory.memoryecho?.auto_create_vaults ?? true,
+      vaults: baseCfg.memory.memoryecho?.vaults ?? { persona: "", tech: "" },
     };
     writeHatoConfig(hatoTomlPath, baseCfg);
     writeFileSync(
@@ -381,15 +385,18 @@ worker = "faux-provider/faux-model-1"
       providerName: "memoryecho",
       endpointKey,
       isConfigured: () => true,
+      resolveVaultId: async () => "v-retried",
       retain: async (): Promise<MemoryRetainResult> => {
         opts?.onRetain?.();
         return { ok: true, status: "synced", externalMemoryId: "ext-retried", vaultId: "v-retried" };
       },
-      recall: async (_uid: string, _input: MemoryRecallInput): Promise<MemoryRecallResult> => ({
+      recall: async (_uid, params): Promise<MemoryRecallResult> => ({
         ok: true,
+        bank: params.bank,
+        degraded: false,
         items: [],
       }),
-      erase: async (_uid: string, input: MemoryEraseInput): Promise<MemoryEraseResult> => {
+      erase: async (_uid, input): Promise<MemoryEraseResult> => {
         if (opts?.eraseDerivedFail) {
           return {
             ok: false,
@@ -497,11 +504,11 @@ worker = "faux-provider/faux-model-1"
     const prevFauxKey = process.env.FAUX_KEY;
     process.env.FAUX_KEY = "test-key";
 
-    const cfg = createDefaultHatoConfig(tempDir);
-    cfg.web.console.enabled = true;
-    cfg.web.console.host = "127.0.0.1";
-    cfg.web.console.port = 0;
-    cfg.web.console.auth_token_env = "HATO_WEB_TEST_TOKEN";
+    const cfg = createDefaultHatoConfig();
+    cfg.web!.console!.enabled = true;
+    cfg.web!.console!.host = "127.0.0.1";
+    cfg.web!.console!.port = 0;
+    cfg.web!.console!.auth_token_env = "HATO_WEB_TEST_TOKEN";
     writeHatoConfig(hatoTomlPath, cfg);
     writeFileSync(
       modelsTomlPath,
@@ -529,7 +536,18 @@ worker = "faux-provider/faux-model-1"
     const liveTraceTracker = new LiveTraceTracker();
     const runtime = new PersonaRuntime(cfg, modelRegistry, proxyRouter, repo);
     runtime.setLiveTraceTracker(liveTraceTracker);
-    const compaction = new CompactionManager(cfg, modelRegistry, repo, null, undefined, actorLock);
+    const compaction = new CompactionManager(
+      {
+        hotMessagesHighWatermark: cfg.context.hot_messages_high_watermark,
+        hotMessagesKeepAfterCompact: cfg.context.hot_messages_keep_after_compact,
+        minMessagesToCompact: cfg.context.min_messages_to_compact,
+        preCompactAfterMinutes: cfg.context.pre_compact_after_minutes,
+        idleCommitAfterMinutes: cfg.context.idle_commit_after_minutes,
+      },
+      repo,
+      actorLock,
+      { summarizeBlock: async () => "summary" },
+    );
 
     const server = new WebConsoleServer({
       hatoConfigPath: hatoTomlPath,
@@ -541,10 +559,24 @@ worker = "faux-provider/faux-model-1"
       getProxyRouter: () => proxyRouter,
       getRepo: () => repo,
       getPersonaRuntime: () => runtime,
-      getBrowserRuntime: () => null,
+      getBrowserRuntime: () => null as unknown as BrowserRuntime,
       getCompactionManager: () => compaction,
       getLiveTraceTracker: () => liveTraceTracker,
       getActorLock: () => actorLock,
+      getSlashDeps: () => ({
+        repo,
+        listModelSlots: () => [],
+        listAvailableModels: () => [],
+        setModelSlot: () => ({
+          slot: "persona",
+          target: "p/m",
+          api: "openai-completions",
+          baseUrl: "",
+        }),
+        reloadAll: async () => ({ slots: [], proxyCount: 0 }),
+        forceCompact: async () => false,
+      }),
+      reloadAll: async () => ({ slots: [], proxyCount: 0 }),
     });
 
     try {
@@ -576,8 +608,8 @@ worker = "faux-provider/faux-model-1"
 
       expect(stopRes.drained).toBe(true);
       expect(elapsed).toBeLessThan(1500);
-      const errLogs = getRuntimeLogs({ level: "ERROR" }).filter((l) =>
-        l.message.includes("/api/chat/send"),
+      const errLogs = getRuntimeLogs().filter(
+        (l) => l.category === "ERROR" && l.message.includes("/api/chat/send"),
       );
       expect(errLogs.length).toBe(0);
     } finally {
@@ -604,6 +636,16 @@ worker = "faux-provider/faux-model-1"
             exitUnconfirmed: [{ id: "t_1", briefTitle: "Long task" }],
             message: "stopped with warning",
           }),
+          listModelSlots: () => [],
+          listAvailableModels: () => [],
+          setModelSlot: () => ({
+            slot: "persona",
+            target: "p/m",
+            api: "openai-completions",
+            baseUrl: "",
+          }),
+          reloadAll: async () => ({ slots: [], proxyCount: 0 }),
+          forceCompact: async () => false,
         },
       });
       expect(reply?.text).toContain("已停止 1 个后台任务");
@@ -636,6 +678,9 @@ worker = "faux-provider/faux-model-1"
             };
           },
         };
+        const streamObj = wrapped as unknown as ReturnType<
+          typeof createAssistantMessageEventStream
+        >;
         queueMicrotask(() => {
           if (attempt === 1) {
             inner.push({
@@ -654,11 +699,11 @@ worker = "faux-provider/faux-model-1"
             });
           }
         });
-        return wrapped;
+        return streamObj;
       },
       {
-        retryConfig: { maxRetries: 1, baseDelayMs: 1, maxDelayMs: 2 },
-        model: "test-model",
+        policy: { maxRetries: 1, initialDelayMs: 1, maxDelayMs: 2 },
+        model: { api: "google-generative-ai", provider: "google", id: "test-model" },
       },
     );
 

@@ -18,6 +18,7 @@ import {
   type SessionModeState,
 } from "@agentclientprotocol/sdk";
 import { augmentPathWithUserBins, resolveSystemHomeDir } from "../../config/paths.js";
+import { isPidAlive, isProcessGroupAlive, signalProcessTree } from "../../utils/process-tree.js";
 import { logInfo, logWarn, summarizeError } from "../../utils/logger.js";
 import { HATO_VERSION } from "../../version.js";
 import { AcpEventMapper } from "./event-mapper.js";
@@ -95,30 +96,6 @@ const KILL_GRACE_MS = 3000;
 const POST_KILL_WAIT_MS = 500;
 const MAX_BUFFER_CHARS = 512 * 1024;
 const PROGRESS_THROTTLE_MS = 1200;
-
-function isPidAlive(pid: number): boolean {
-  if (pid <= 0 || pid === process.pid) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | undefined)?.code;
-    return code === "EPERM";
-  }
-}
-
-function isProcessGroupAlive(pgid: number): boolean {
-  if (process.platform === "win32" || pgid <= 0 || pgid === process.pid) {
-    return false;
-  }
-  try {
-    process.kill(-pgid, 0);
-    return true;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | undefined)?.code;
-    return code === "EPERM";
-  }
-}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -684,20 +661,7 @@ export class AcpSessionConnection {
   }
 
   private signalProcessTree(sig: NodeJS.Signals): void {
-    const pid = this.validPid;
-    if (this.hasOwnProcessGroup && pid !== undefined) {
-      try {
-        process.kill(-pid, sig);
-        return;
-      } catch {
-        // Fall through to direct child.kill if group leader exited or group is unavailable
-      }
-    }
-    try {
-      this.child.kill(sig);
-    } catch {
-      // ignore if already exited
-    }
+    signalProcessTree(this.child, sig, { hasOwnProcessGroup: this.hasOwnProcessGroup });
   }
 
   async cancel(): Promise<void> {

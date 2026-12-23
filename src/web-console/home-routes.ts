@@ -17,7 +17,7 @@ import type { HatoRepository } from "../db/repo.js";
 import { QqOpenApiClient } from "../gateway/qq-client.js";
 import type { HomeChannelPlatform, ProactiveChannelOption } from "../gateway/types.js";
 import { fetchTelegramBotAvatar, probeTelegramGateway } from "../setup/probe.js";
-import { pruneCache, readJsonBody, sendJson, type WebConsoleReloadResult } from "./http-utils.js";
+import { pruneCache, readJsonBody, sendJson, sendSafeImageBuffer, type WebConsoleReloadResult } from "./http-utils.js";
 
 export interface BotAvatarCacheEntry {
   expiresAt: number;
@@ -456,10 +456,6 @@ export function handleChatMedia(
         ? "image/jpeg"
         : lowerPath.endsWith(".gif")
           ? "image/gif"
-          : "application/octet-stream";
-  res.writeHead(200, {
-    "Content-Type": att.mimeType || fallbackMime,
-    "Cache-Control": "private, max-age=300",
-  });
-  res.end(readFileSync(att.localPath));
+          : null;
+  sendSafeImageBuffer(res, readFileSync(att.localPath), att.mimeType || fallbackMime);
 }

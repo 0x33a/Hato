@@ -321,6 +321,8 @@ test("runStaticsCli resolves HATO_HOME/hato.toml, honors --db override, and fail
       tps: 10,
       userPreview: "from-home-db",
       recalledIds: [],
+      timeCardText: "",
+      toolCalls: [],
       latencyMs: 200,
     });
     h1.close();
@@ -340,12 +342,14 @@ test("runStaticsCli resolves HATO_HOME/hato.toml, honors --db override, and fail
       tps: 20,
       userPreview: "from-override-db",
       recalledIds: [],
+      timeCardText: "",
+      toolCalls: [],
       latencyMs: 300,
     });
     h2.close();
 
     // 1) Custom HATO_HOME with custom paths.sqlite
-    const cfg = createDefaultHatoConfig(hatoHomeDir);
+    const cfg = createDefaultHatoConfig();
     cfg.paths.sqlite = dbHomePath;
     writeHatoConfig(join(hatoHomeDir, "hato.toml"), cfg, { backup: false });
     process.env.HATO_HOME = hatoHomeDir;

@@ -208,6 +208,8 @@ async function main(): Promise<void> {
     getHatoConfig: () => hatoConfig,
     getMcpConfig: () => mcpConfig,
     proxyRouter,
+    repo,
+    getInternalEventToken: () => webConsoleServer?.getInternalEventToken() ?? null,
   });
   const workerDispatcher = new WorkerDispatcher(builtinRunner, externalRunner);
   const stickerService = new StickerService({
@@ -1165,6 +1167,7 @@ async function main(): Promise<void> {
       const runtimeGc = cleanupExpiredRuntimeStorage({
         dataDir: dirname(resolve(hatoConfig.paths.sqlite)),
         ttlDays: hatoConfig.worker.workspace_ttl_days ?? 14,
+        mediaTtlDays: 90,
       });
       if (runtimeGc.removedFiles > 0) {
         logInfo(
@@ -1314,29 +1317,42 @@ async function main(): Promise<void> {
   scriptScheduler.start(15_000);
 
   let shuttingDown = false;
+  const runShutdownStep = async (label: string, fn: () => unknown): Promise<void> => {
+    try {
+      await fn();
+    } catch (err) {
+      logWarn("HATO", `shutdown step "${label}" failed: ${summarizeError(err)}`);
+    }
+  };
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
     logInfo("HATO", "shutting down...");
+    const forceExitTimer = setTimeout(() => {
+      logWarn("HATO", "shutdown timed out after 15s; forcing exit");
+      process.exit(1);
+    }, 15_000);
+    forceExitTimer.unref?.();
+
     clearTimeout(updateStartupTimer);
     clearInterval(updatePeriodicTimer);
-    proactiveCareScheduler.dispose();
-    await scriptScheduler.dispose();
-    await webConsoleServer?.stop();
-    await tgAdapter?.stop();
-    await qqAdapter?.stop();
-    await debouncer.flushNow();
-    await debouncer.waitForIdle();
     debouncer.dispose();
+    await runShutdownStep("proactiveCareScheduler", () => proactiveCareScheduler.dispose());
+    await runShutdownStep("scriptScheduler", () => scriptScheduler.dispose());
+    await runShutdownStep("webConsoleServer", () => webConsoleServer?.stop());
+    await runShutdownStep("tgAdapter", () => tgAdapter?.stop());
+    await runShutdownStep("qqAdapter", () => qqAdapter?.stop());
+    await runShutdownStep("debouncer.waitForIdle", () => debouncer.waitForIdle());
     compactionManager.dispose();
-    await memoryCurator.dispose();
-    await ticketCoordinator.abortAll().catch(() => undefined);
-    await personaRuntime.dispose?.().catch(() => undefined);
-    await browserRuntime.dispose();
-    await markdownRenderer.dispose();
-    await mcpPool.closeAll();
+    await runShutdownStep("memoryCurator", () => memoryCurator.dispose());
+    await runShutdownStep("ticketCoordinator", () => ticketCoordinator.abortAll());
+    await runShutdownStep("personaRuntime", () => personaRuntime.dispose?.());
+    await runShutdownStep("browserRuntime", () => browserRuntime.dispose());
+    await runShutdownStep("markdownRenderer", () => markdownRenderer.dispose());
+    await runShutdownStep("mcpPool", () => mcpPool.closeAll());
     proxyRouter.uninstallGlobalFetchHook();
-    dbHandle.close();
+    await runShutdownStep("dbHandle", () => dbHandle.close());
+    clearTimeout(forceExitTimer);
     process.exit(0);
   };
 

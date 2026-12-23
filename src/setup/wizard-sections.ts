@@ -114,11 +114,7 @@ export async function promptQuickChannelsStep(
     }
   }
 
-  const proactiveChannel: "tg" | "qq" | "last_active" = tgEnabled
-    ? "tg"
-    : qqEnabled
-      ? "qq"
-      : "last_active";
+  const proactiveChannel: "tg" | "qq" | "last_active" = "last_active";
 
   return {
     ...baseConfig,
@@ -521,11 +517,11 @@ export async function promptFullOwnerPathsStep(baseConfig: HatoConfig): Promise<
   const proactiveChannel = guardCancel(
     await p.select({
       message: "主动消息推送渠道 (owner.proactive_channel)",
-      initialValue: baseConfig.owner.proactive_channel,
+      initialValue: baseConfig.owner.proactive_channel || "last_active",
       options: [
+        { value: "last_active", label: "last_active（跟随最近活跃平台，推荐）" },
         { value: "tg", label: "tg（固定推送到 Telegram）" },
         { value: "qq", label: "qq（固定推送到 QQ）" },
-        { value: "last_active", label: "last_active（跟随最近活跃平台）" },
       ],
     }),
   ) as "tg" | "qq" | "last_active";

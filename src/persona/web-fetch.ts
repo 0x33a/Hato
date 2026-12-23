@@ -47,26 +47,85 @@ function isPrivateOrBlockedIpv4(ip: string): boolean {
   return false;
 }
 
+function parseIpv6ToGroups(rawIp: string): number[] | null {
+  const ip = rawIp.replace(/^\[|\]$/g, "").split("%")[0]!.toLowerCase();
+  if (!ip) return null;
+
+  let working = ip;
+  const lastColon = working.lastIndexOf(":");
+  if (lastColon !== -1 && working.slice(lastColon + 1).includes(".")) {
+    const v4Part = working.slice(lastColon + 1);
+    const octets = v4Part.split(".").map((o) => Number(o));
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    const hi = ((octets[0]! << 8) | octets[1]!).toString(16);
+    const lo = ((octets[2]! << 8) | octets[3]!).toString(16);
+    working = `${working.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const dblParts = working.split("::");
+  if (dblParts.length > 2) return null;
+  const left = dblParts[0] ? dblParts[0].split(":").filter(Boolean) : [];
+  const right = dblParts.length === 2 && dblParts[1] ? dblParts[1].split(":").filter(Boolean) : [];
+
+  const groups: number[] = [];
+  if (dblParts.length === 2) {
+    const missing = 8 - left.length - right.length;
+    if (missing < 0) return null;
+    for (const part of left) {
+      if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+      groups.push(parseInt(part, 16));
+    }
+    for (let i = 0; i < missing; i++) groups.push(0);
+    for (const part of right) {
+      if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+      groups.push(parseInt(part, 16));
+    }
+  } else {
+    if (left.length !== 8) return null;
+    for (const part of left) {
+      if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+      groups.push(parseInt(part, 16));
+    }
+  }
+  return groups.length === 8 ? groups : null;
+}
+
+function groupsToIpv4(g6: number, g7: number): string {
+  return `${(g6 >> 8) & 255}.${g6 & 255}.${(g7 >> 8) & 255}.${g7 & 255}`;
+}
+
 function isPrivateOrBlockedIpv6(rawHost: string): boolean {
-  const ip = rawHost.replace(/^\[|\]$/g, "").toLowerCase();
-  if (ip === "::" || ip === "::1" || ip === "0:0:0:0:0:0:0:1" || ip === "0:0:0:0:0:0:0:0") {
-    return true;
+  const g = parseIpv6ToGroups(rawHost);
+  if (!g) return false;
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = g as [number, number, number, number, number, number, number, number];
+  const allZeroPrefix = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0;
+  // :: and ::1
+  if (allZeroPrefix && g6 === 0 && (g7 === 0 || g7 === 1)) return true;
+  // Deprecated IPv4-compatible ::/96
+  if (allZeroPrefix && isPrivateOrBlockedIpv4(groupsToIpv4(g6, g7))) return true;
+  // IPv4-mapped ::ffff:0:0/96
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff) {
+    return isPrivateOrBlockedIpv4(groupsToIpv4(g6, g7));
   }
-  if (ip.startsWith("fc") || ip.startsWith("fd")) return true; // ULA fc00::/7
-  if (/^fe[89ab]/.test(ip)) return true; // link-local fe80::/10
-  if (ip.startsWith("::ffff:")) {
-    const mapped = ip.slice("::ffff:".length);
-    if (mapped.includes(".")) {
-      return isPrivateOrBlockedIpv4(mapped);
-    }
-    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
-    if (hexMatch) {
-      const hi = parseInt(hexMatch[1]!, 16);
-      const lo = parseInt(hexMatch[2]!, 16);
-      const ipv4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
-      return isPrivateOrBlockedIpv4(ipv4);
-    }
+  // SIIT IPv4-translated ::ffff:0:0:0/96
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
+    return isPrivateOrBlockedIpv4(groupsToIpv4(g6, g7));
   }
+  // NAT64 well-known 64:ff9b::/96 & local-use 64:ff9b:1::/48
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    return isPrivateOrBlockedIpv4(groupsToIpv4(g6, g7));
+  }
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) return true;
+  // Discard prefix 100::/64
+  if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true;
+  // ULA fc00::/7
+  if ((g0 & 0xfe00) === 0xfc00) return true;
+  // Link-local fe80::/10
+  if ((g0 & 0xffc0) === 0xfe80) return true;
+  // Multicast ff00::/8
+  if ((g0 & 0xff00) === 0xff00) return true;
   return false;
 }
 
@@ -211,11 +270,21 @@ export async function runWebFetch(params: {
     let currentUrl = parsedUrl;
     let res: Response | null = null;
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-      if (
-        !params.allowPrivateNetworks &&
-        params.proxyRouter.resolveScope(WEB_ACCESS_FETCH_SCOPE).mode === "direct"
-      ) {
-        await assertSafeResolvedHost(currentUrl.hostname, params.lookupFn);
+      if (!params.allowPrivateNetworks) {
+        const scopeResolution = params.proxyRouter.resolveScope(WEB_ACCESS_FETCH_SCOPE);
+        if (scopeResolution.mode === "direct") {
+          await assertSafeResolvedHost(currentUrl.hostname, params.lookupFn);
+        } else {
+          // Best-effort SSRF guard when routing through a local/LAN proxy (e.g. Clash/Mihomo).
+          try {
+            await assertSafeResolvedHost(currentUrl.hostname, params.lookupFn);
+          } catch (dnsErr) {
+            const msg = dnsErr instanceof Error ? dnsErr.message : String(dnsErr);
+            if (msg.includes("内网") || msg.includes("环回") || msg.includes("受限")) {
+              throw dnsErr;
+            }
+          }
+        }
       }
       res = await params.proxyRouter.runWithScope(WEB_ACCESS_FETCH_SCOPE, () =>
         params.proxyRouter.scopedFetch(
@@ -237,9 +306,11 @@ export async function runWebFetch(params: {
         const location = res.headers.get("location");
         if (!location) break;
         if (hop === MAX_REDIRECT_HOPS) {
+          await res.body?.cancel().catch(() => undefined);
           throw new Error(`重定向次数超过上限 (${MAX_REDIRECT_HOPS})`);
         }
         const nextUrl = new URL(location, currentUrl);
+        await res.body?.cancel().catch(() => undefined);
         currentUrl = validateFetchUrl(nextUrl.toString(), {
           allowPrivateNetworks: params.allowPrivateNetworks,
         });

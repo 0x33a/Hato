@@ -131,11 +131,16 @@ export function persistExtractedOpenLoops(params: {
   timezone: string;
   openLoops: readonly CuratorOpenLoopItem[] | undefined;
   sourceMsgId: string;
+  notifyChannel?: string;
   nowMs?: number;
 }): number {
   const { repo, canonicalUserId, timezone, openLoops, sourceMsgId } = params;
   if (!openLoops || openLoops.length === 0) return 0;
 
+  const notifyChannel =
+    params.notifyChannel === "tg" || params.notifyChannel === "qq"
+      ? params.notifyChannel
+      : "default";
   const nowMs = params.nowMs ?? Date.now();
   const recentTickets = repo.listTickets(canonicalUserId, 20);
   const existingPending = new Set(
@@ -159,7 +164,7 @@ export function persistExtractedOpenLoops(params: {
       canonicalUserId,
       content: loop.content,
       dueAt: dueMs,
-      notifyChannel: "default",
+      notifyChannel,
       sourceMsgId,
     });
     persisted++;

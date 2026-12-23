@@ -145,7 +145,7 @@ name = "Unused"
 
     const faux = fauxProvider({
       api: "hato-faux-browser-api",
-      providerId: "faux-browser",
+      provider: "faux",
       models: [
         {
           id: "faux-model",

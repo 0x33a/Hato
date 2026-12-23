@@ -16,5 +16,10 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src", "../tests/web-console-client.test.ts"]
+  "include": [
+    "src",
+    "tests",
+    "../tests/web-console-client.test.ts",
+    "../tests/web-console-frontend.test.ts"
+  ]
 }

@@ -80,6 +80,7 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
     repo: deps.repo,
     canonicalUserId,
     getTimezone: () => deps.getEffectiveTimezone(canonicalUserId),
+    getOriginChannel: deps.getActiveTurnOriginChannel,
     getHatoConfig: deps.getHatoConfig,
     proxyRouter: deps.proxyRouter,
     browserRuntime: deps.browserRuntime,

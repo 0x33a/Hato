@@ -34,27 +34,18 @@ export interface LoadedLayeredPrompts {
   combinedText: string;
 }
 
-const SAFE_BLOCK_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/;
+import { parsePromptBlockFilename } from "../contracts/console-api.js";
 
 /**
  * Normalize and validate a user prompt block filename inside `prompts_dir/blocks/`.
  * Rejects path separators, parent traversal, and non-markdown suffixes.
  */
 export function normalizePromptBlockFilename(rawName: string): string {
-  const trimmed = rawName.trim();
-  const base = trimmed.endsWith(".md") ? trimmed.slice(0, -3) : trimmed;
-  if (
-    !base ||
-    trimmed.includes("/") ||
-    trimmed.includes("\\") ||
-    trimmed.includes("..") ||
-    !SAFE_BLOCK_NAME_RE.test(base)
-  ) {
-    throw new Error(
-      `非法提示词块名称 "${rawName}"：仅允许字母、数字、点、短横线或下划线（不含路径分隔符或 ..）`,
-    );
+  const parsed = parsePromptBlockFilename(rawName);
+  if (!parsed.ok) {
+    throw new Error(parsed.error);
   }
-  return `${base}.md`;
+  return parsed.filename;
 }
 
 /**

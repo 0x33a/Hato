@@ -20,11 +20,18 @@ import { resolveAcpCommand, resolveAcpLaunchSpec } from "./acp/profiles.js";
 import type { WorkerExecutionMode } from "./acp/types.js";
 import type { ExternalCliBackend } from "./cli-probe.js";
 
-export interface ContextMcpSpec {
-  command: string;
-  args: string[];
-  env: Record<string, string>;
-}
+export type ContextMcpSpec =
+  | {
+      type?: "stdio";
+      command: string;
+      args: string[];
+      env: Record<string, string>;
+    }
+  | {
+      type: "http";
+      url: string;
+      headers: Array<{ name: string; value: string }>;
+    };
 
 export interface PrepareExternalCliOverlayParams {
   backend: ExternalCliBackend;
@@ -317,12 +324,21 @@ export function buildAcpMcpServers(params: {
   const servers: McpServer[] = [];
 
   if (params.contextMcp) {
-    servers.push({
-      name: "hato_context",
-      command: params.contextMcp.command,
-      args: params.contextMcp.args,
-      env: Object.entries(params.contextMcp.env).map(([name, value]) => ({ name, value })),
-    });
+    if (params.contextMcp.type === "http") {
+      servers.push({
+        type: "http",
+        name: "hato_context",
+        url: params.contextMcp.url,
+        headers: params.contextMcp.headers,
+      });
+    } else {
+      servers.push({
+        name: "hato_context",
+        command: params.contextMcp.command,
+        args: params.contextMcp.args,
+        env: Object.entries(params.contextMcp.env).map(([name, value]) => ({ name, value })),
+      });
+    }
   }
 
   for (const srv of params.workerServers) {

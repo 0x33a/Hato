@@ -87,6 +87,7 @@ function resolveProtectedStoragePaths(paths: readonly string[] | undefined): Set
 export function cleanupExpiredRuntimeStorage(params: {
   dataDir: string;
   ttlDays?: number;
+  mediaTtlDays?: number;
   nowMs?: number;
   protectedPaths?: readonly string[];
 }): { removedFiles: number; removedDirs: number; freedBytes: number } {
@@ -95,20 +96,27 @@ export function cleanupExpiredRuntimeStorage(params: {
     typeof params.ttlDays === "number" && Number.isFinite(params.ttlDays) && params.ttlDays >= 1
       ? params.ttlDays
       : 14;
-  const cutoffMs = nowMs - ttlDays * 86_400_000;
+  const mediaTtlDays =
+    typeof params.mediaTtlDays === "number" &&
+    Number.isFinite(params.mediaTtlDays) &&
+    params.mediaTtlDays >= 1
+      ? params.mediaTtlDays
+      : ttlDays;
+  const defaultCutoffMs = nowMs - ttlDays * 86_400_000;
+  const mediaCutoffMs = nowMs - mediaTtlDays * 86_400_000;
   const dataRoot = resolve(params.dataDir);
   const protectedSet = resolveProtectedStoragePaths(params.protectedPaths);
-  const targetRoots = [
-    resolve(dataRoot, "media", "inbound"),
-    resolve(dataRoot, "worker-cli", "logs"),
-    resolve(dataRoot, "worker-cli", "activity"),
+  const targetRoots: Array<{ dir: string; cutoffMs: number }> = [
+    { dir: resolve(dataRoot, "media", "inbound"), cutoffMs: mediaCutoffMs },
+    { dir: resolve(dataRoot, "worker-cli", "logs"), cutoffMs: defaultCutoffMs },
+    { dir: resolve(dataRoot, "worker-cli", "activity"), cutoffMs: defaultCutoffMs },
   ];
 
   let removedFiles = 0;
   let removedDirs = 0;
   let freedBytes = 0;
 
-  const pruneDir = (dirPath: string, isRoot: boolean): boolean => {
+  const pruneDir = (dirPath: string, isRoot: boolean, cutoffMs: number): boolean => {
     let entries: string[];
     try {
       entries = readdirSync(dirPath);
@@ -131,7 +139,7 @@ export function cleanupExpiredRuntimeStorage(params: {
       }
 
       if (stat.isDirectory()) {
-        const emptied = pruneDir(fullPath, false);
+        const emptied = pruneDir(fullPath, false, cutoffMs);
         if (emptied) {
           try {
             if (readdirSync(fullPath).length === 0) {
@@ -164,14 +172,14 @@ export function cleanupExpiredRuntimeStorage(params: {
     }
   };
 
-  for (const rootDir of targetRoots) {
+  for (const { dir: rootDir, cutoffMs } of targetRoots) {
     if (!existsSync(rootDir)) continue;
     try {
       if (!lstatSync(rootDir).isDirectory()) continue;
     } catch {
       continue;
     }
-    pruneDir(rootDir, true);
+    pruneDir(rootDir, true, cutoffMs);
   }
 
   return { removedFiles, removedDirs, freedBytes };

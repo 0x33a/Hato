@@ -252,21 +252,45 @@ hindsight_llm = "faux-provider/faux-persona-1"
     assert.equal(okProactiveJson.proactiveChannel, "last_active");
     assert.equal(currentConfig.owner.proactive_channel, "last_active");
 
-    // 6. Sticker image accepts ?token= when auth is enabled (returns 404 for missing sticker, NOT 401)
+    // 6. Media endpoints reject raw ?token=<master> and accept HttpOnly HMAC session cookie
+    const authCookieRes = await fetch(`${baseUrl}/api/auth/session`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${secretToken}` },
+    });
+    assert.equal(authCookieRes.status, 200);
+    const setCookieHeader = authCookieRes.headers.get("set-cookie") ?? "";
+    assert.ok(setCookieHeader.includes("HttpOnly"));
+    assert.ok(setCookieHeader.includes("SameSite=Strict"));
+    const cookiePair = setCookieHeader.split(";")[0]!;
+
     const stickerUnauth = await fetch(`${baseUrl}/api/stickers/stk_missing/image`);
     assert.equal(stickerUnauth.status, 401);
     const stickerQueryAuth = await fetch(
       `${baseUrl}/api/stickers/stk_missing/image?token=${encodeURIComponent(secretToken)}`,
     );
-    assert.equal(stickerQueryAuth.status, 404);
+    assert.equal(stickerQueryAuth.status, 401);
+    const stickerCookieAuth = await fetch(`${baseUrl}/api/stickers/stk_missing/image`, {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(stickerCookieAuth.status, 404);
 
-    // 7. Chat media accepts ?token= when auth is enabled (returns 404 for missing msgId, NOT 401)
+    // 7. Chat media rejects raw ?token=<master> and accepts session cookie (returns 404 for missing msgId, NOT 401)
     const chatMediaUnauth = await fetch(`${baseUrl}/api/chat/media?msgId=msg_missing&index=0`);
     assert.equal(chatMediaUnauth.status, 401);
     const chatMediaQueryAuth = await fetch(
       `${baseUrl}/api/chat/media?msgId=msg_missing&index=0&token=${encodeURIComponent(secretToken)}`,
     );
-    assert.equal(chatMediaQueryAuth.status, 404);
+    assert.equal(chatMediaQueryAuth.status, 401);
+    const chatMediaCookieAuth = await fetch(`${baseUrl}/api/chat/media?msgId=msg_missing&index=0`, {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(chatMediaCookieAuth.status, 404);
+
+    // 8. Malformed percent-encoding returns 400 (not 500)
+    const malformedRes = await fetch(`${baseUrl}/api/stickers/%E0%A4%A/image`, {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(malformedRes.status, 400);
   } finally {
     delete process.env[tokenEnvName];
     delete process.env.HATO_SEC_EXFIL_SECRET;

@@ -144,9 +144,8 @@ args = [${JSON.stringify(serverScript)}, "worker"]
         const sysMsg = ctx.messages.find((m) => m.role === "system") as
           | { role: "system"; content?: string; toolsAdded?: Array<{ name: string }> }
           | undefined;
-        observedSystemPrompt =
-          typeof sysMsg?.content === "string" ? sysMsg.content : ctx.systemPrompt ?? "";
-        observedToolNames = (sysMsg?.toolsAdded ?? ctx.tools ?? []).map((t) => t.name);
+        observedSystemPrompt = typeof sysMsg?.content === "string" ? sysMsg.content : "";
+        observedToolNames = (sysMsg?.toolsAdded ?? []).map((t) => t.name);
         return fauxAssistantMessage([fauxToolCall("read_skill", { name: "coffee-log" })], {
           stopReason: "toolUse",
         });

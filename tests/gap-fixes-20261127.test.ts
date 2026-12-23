@@ -247,8 +247,19 @@ test("slash /forget uses replyToText fallback and /help filters unavailable comm
             unmappedCount: 0,
             failedCount: 0,
             errors: [],
+            matchedContents: [],
           };
         },
+        listModelSlots: () => [],
+        listAvailableModels: () => [],
+        setModelSlot: () => ({
+          slot: "persona",
+          target: "p/m",
+          api: "openai-completions",
+          baseUrl: "",
+        }),
+        reloadAll: async () => ({ slots: [], proxyCount: 0 }),
+        forceCompact: async () => false,
       },
     });
     assert.equal(forgottenQuery, "old fact to forget");
@@ -261,6 +272,16 @@ test("slash /forget uses replyToText fallback and /help filters unavailable comm
       text: "/help",
       deps: {
         repo,
+        listModelSlots: () => [],
+        listAvailableModels: () => [],
+        setModelSlot: () => ({
+          slot: "persona",
+          target: "p/m",
+          api: "openai-completions",
+          baseUrl: "",
+        }),
+        reloadAll: async () => ({ slots: [], proxyCount: 0 }),
+        forceCompact: async () => false,
       },
     });
     assert.ok(outHelpWebNoMem?.text);

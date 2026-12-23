@@ -1,5 +1,6 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, parse, resolve, sep } from "node:path";
 import {
   resolveWorkerExecutionMode,
   resolveWorkerVmWorkdir,
@@ -149,6 +150,34 @@ function isInsideRoot(targetPath: string, rootPath: string): boolean {
   return targetPath === realRoot || targetPath.startsWith(`${realRoot}${sep}`);
 }
 
+function resolveDedicatedVmWorkdir(config: HatoConfig): string | null {
+  if (resolveWorkerExecutionMode(config) !== "vm_unrestricted") {
+    return null;
+  }
+  if (!config.worker.vm_workdir?.trim()) {
+    return null;
+  }
+  const resolvedWorkdir = resolve(resolveWorkerVmWorkdir(config));
+  const resolvedHome = resolve(homedir());
+  const fsRoot = parse(resolvedWorkdir).root;
+  if (resolvedWorkdir === resolvedHome || resolvedWorkdir === fsRoot) {
+    return null;
+  }
+  try {
+    if (existsSync(resolvedWorkdir)) {
+      const realWorkdir = realpathSync(resolvedWorkdir);
+      const realHome = existsSync(resolvedHome) ? realpathSync(resolvedHome) : resolvedHome;
+      if (realWorkdir === realHome || realWorkdir === parse(realWorkdir).root) {
+        return null;
+      }
+      return realWorkdir;
+    }
+  } catch {
+    // fall back to lexical resolvedWorkdir
+  }
+  return resolvedWorkdir;
+}
+
 /**
  * Enforce Persona file access PoLP across `read_artifact`, `send_file`, and `send_message`:
  * blocks sensitive files/symlinks and restricts access to `workspaces_dir`, `media/inbound`,
@@ -217,10 +246,7 @@ export function authorizePersonaFilePath(params: {
   const dataDir = dirname(resolve(params.hatoConfig.paths.sqlite));
   const inboundRoot = resolve(dataDir, "media", "inbound");
   const notebookRoot = resolve(dataDir, "notebook");
-  const vmWorkdirRoot =
-    resolveWorkerExecutionMode(params.hatoConfig) === "vm_unrestricted"
-      ? resolve(resolveWorkerVmWorkdir(params.hatoConfig))
-      : null;
+  const vmWorkdirRoot = resolveDedicatedVmWorkdir(params.hatoConfig);
 
   const inAllowedDir =
     isInsideRoot(realTarget, workspacesRoot) ||

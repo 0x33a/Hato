@@ -123,7 +123,7 @@ hindsight_llm = "faux-provider/faux-persona-1"
     const compactionTrace = repo.getLatestTurnTrace("owner");
     assert.ok(compactionTrace);
     assert.equal(compactionTrace.slot, "curator");
-    assert.ok(compactionTrace.userPreview.startsWith("[上下文压缩]"));
+    assert.ok(compactionTrace.userPreview?.startsWith("[上下文压缩]"));
     assert.ok(compactionTrace.timeCardText.includes("task: context_compaction"));
     assert.ok(compactionTrace.timeCardText.includes("compacted_messages: 2"));
     assert.ok(!compactionTrace.timeCardText.includes("warm_prefix_slot: persona"));
@@ -622,7 +622,7 @@ hindsight_llm = "faux-provider/faux-persona-thinking"
         );
       },
       (_ctx, opts) => {
-        seenReasonings.push(opts?.reasoning);
+        if (opts?.reasoning) seenReasonings.push(opts.reasoning);
         return fauxAssistantMessage("已持久化切换");
       },
     ]);
@@ -852,8 +852,7 @@ curator = "minimal"
         const sysMsg = ctx.messages.find((m) => m.role === "system") as
           | { role: "system"; content?: string }
           | undefined;
-        capturedSystemPrompt =
-          typeof sysMsg?.content === "string" ? sysMsg.content : ctx.systemPrompt ?? "";
+        capturedSystemPrompt = typeof sysMsg?.content === "string" ? sysMsg.content : "";
         return fauxAssistantMessage("用户要求明早八点开会提醒，助手已确认记录。");
       },
     ]);
@@ -948,9 +947,9 @@ curator = "minimal"
         const sysMsg = ctx.messages.find((m) => m.role === "system") as
           | { role: "system"; content?: string; toolsAdded?: Array<{ name: string }> }
           | undefined;
-        const sysText = typeof sysMsg?.content === "string" ? sysMsg.content : ctx.systemPrompt ?? "";
+        const sysText = typeof sysMsg?.content === "string" ? sysMsg.content : "";
         compactionHasPersonaMarker = sysText.includes(personaMarker);
-        compactionToolCount = (sysMsg?.toolsAdded ?? ctx.tools ?? []).length;
+        compactionToolCount = (sysMsg?.toolsAdded ?? []).length;
         compactionSawPriorToolCall = ctx.messages.some(
           (m) =>
             m.role === "assistant" &&
@@ -1000,7 +999,7 @@ curator = "minimal"
     assert.equal(trace.slot, "persona");
     assert.equal(trace.provider, "faux-provider");
     assert.equal(trace.modelId, "faux-persona-1");
-    assert.ok(trace.userPreview.startsWith("[上下文压缩·复用对话]"));
+    assert.ok(trace.userPreview?.startsWith("[上下文压缩·复用对话]"));
     assert.ok(trace.timeCardText.includes("compaction_mode: reuse_conversation"));
     assert.ok(trace.timeCardText.includes("forked_live_prefix: true"));
     assert.ok(trace.cacheReadTokens > 0);
@@ -1434,7 +1433,7 @@ hindsight_llm = "faux-provider/faux-persona-1"
       /422 Input tag 'developer' invalid/,
     );
 
-    const traces = repo.listTurnTraces("owner", 10);
+    const traces = repo.listTurnTraces({ canonicalUserId: "owner", limit: 10 });
     assert.equal(traces.length, 1);
     assert.equal(traces[0]?.slot, "persona");
     assert.ok(traces[0]?.timeCardText.includes("[error]"));

@@ -26,6 +26,11 @@ const ScheduleCareParams = obj({
   content: str({ description: "What to care about, follow up on, or remind the user about" }),
   delay_minutes: opt(num({ description: "Optional minutes from now to follow up (e.g. 30)" })),
   due_at: opt(str({ description: "Optional local time 'YYYY-MM-DD HH:mm' in the user's timezone" })),
+  channel: opt(
+    oneOf(["tg", "qq", "default"], {
+      description: "Optional target channel (tg, qq, or default). Defaults to current IM channel when available.",
+    }),
+  ),
 });
 
 const SetScheduleOverrideParams = obj({
@@ -102,11 +107,18 @@ export function buildScheduleTools(params: PersonaReadOnlyToolsParams): AgentToo
           details: { ok: false },
         };
       }
+      const originChannel = params.getOriginChannel?.();
+      const notifyChannel =
+        input.channel === "tg" || input.channel === "qq" || input.channel === "default"
+          ? input.channel
+          : originChannel === "tg" || originChannel === "qq"
+            ? originChannel
+            : "default";
       const created = params.repo.createOpenLoop({
         canonicalUserId: params.canonicalUserId,
         content: input.content,
         dueAt,
-        notifyChannel: "default",
+        notifyChannel,
       });
       const dueStr = formatLocalDateTime(created.dueAt, tz).fullStamp;
       return {

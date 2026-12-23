@@ -10,6 +10,7 @@ export interface PersonaReadOnlyToolsParams {
   repo: HatoRepository;
   canonicalUserId: string;
   getTimezone: () => string;
+  getOriginChannel?: () => "tg" | "qq" | "web";
   getHatoConfig: () => HatoConfig;
   proxyRouter: ScopedProxyRouter;
   browserRuntime?: BrowserRuntime;

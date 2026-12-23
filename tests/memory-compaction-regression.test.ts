@@ -49,9 +49,9 @@ worker = "faux-provider/faux-model-1"
 
 [providers]
 `;
-  const baseCfg = createDefaultHatoConfig(dir);
+  const baseCfg = createDefaultHatoConfig();
   baseCfg.memory.provider = "memoryecho";
-  baseCfg.memory.curator.enabled = true;
+  baseCfg.memory.curator!.enabled = true;
   writeHatoConfig(hatoTomlPath, baseCfg);
   writeFileSync(modelsTomlPath, modelsToml, "utf8");
   process.env.FAUX_KEY = "test-key";
@@ -197,7 +197,7 @@ test("Issue 1b: /forget keeps local record retryable when original provider is u
       memory: {
         ...env.hatoConfig.memory,
         provider: "hindsight" as const,
-        memoryecho: { ...env.hatoConfig.memory.memoryecho, enabled: false },
+        memoryecho: { ...env.hatoConfig.memory.memoryecho!, enabled: false },
       },
     };
     const curator = new MemoryCurator(nextConfig, env.registry, env.proxyRouter, env.repo, hsStore);
@@ -599,6 +599,7 @@ test("Issue 3a: same-millisecond compaction boundary preserves hot messages acro
     const webGateway = new WebChatGateway({
       getRepo: () => repo,
       getOwnerUserId: () => "owner",
+      getTimezone: () => "UTC",
       getBubbleConfig: () => ({ enabled: false, maxPerTurn: 1, delimiter: "\n" }),
       isPendingTakeover: () => false,
       getSlotViews: () => [],
@@ -608,8 +609,8 @@ test("Issue 3a: same-millisecond compaction boundary preserves hot messages acro
       sendJson: (_res, _status, data) => {
         sentPayload = data as Record<string, unknown>;
       },
-      onUserMessage: async () => {},
-      onCommand: async () => null,
+      trySlashCommand: async () => null,
+      handleChatTurn: async () => {},
     });
 
     await webGateway.handleHistory(new URL("http://localhost/api/history"), {} as never);
@@ -719,10 +720,7 @@ test("Issue 4a: /forget rejects mismatched endpoint for same provider after rest
   try {
     env.hatoConfig.memory.provider = "hindsight";
     env.hatoConfig.memory.hindsight = {
-      enabled: true,
       base_url: "http://hindsight-a:8888",
-      api_key_env: "HINDSIGHT_API_KEY",
-      recall_budget: "mid",
       banks: { persona: "persona", tech: "tech" },
     };
 
@@ -840,7 +838,8 @@ test("Issue 4b: /forget preserves retryability on derivedCleanupFailed and synce
       enabled: true,
       base_url: baseUrl,
       api_key_env: "MEMORYECHO_API_KEY",
-      recall_budget: "mid",
+      timeout_ms: 5000,
+      auto_create_vaults: true,
       vaults: { persona: "v_persona", tech: "v_tech" },
     };
 
@@ -943,14 +942,12 @@ test("Issue 4c: retryPendingSyncs paginates past unavailable provider records an
       enabled: false,
       base_url: "http://memoryecho-disabled:8080",
       api_key_env: "MEMORYECHO_API_KEY",
-      recall_budget: "mid",
+      timeout_ms: 5000,
+      auto_create_vaults: false,
       vaults: { persona: "", tech: "" },
     };
     env.hatoConfig.memory.hindsight = {
-      enabled: true,
       base_url: baseUrl,
-      api_key_env: "HINDSIGHT_API_KEY",
-      recall_budget: "mid",
       banks: { persona: "persona", tech: "tech" },
     };
 
@@ -959,8 +956,8 @@ test("Issue 4c: retryPendingSyncs paginates past unavailable provider records an
         enabled: true,
         baseUrl,
         apiKeyEnv: "HINDSIGHT_API_KEY",
-        recallBudget: "mid",
         timeoutMs: 5000,
+        embeddingDimensions: 1024,
         banks: { persona: "persona", tech: "tech" },
       },
       env.proxyRouter,
@@ -1103,7 +1100,7 @@ test("Round-3 P1: pre-upgrade unknown-endpoint /forget refuses fallback to B, si
       memory: {
         ...env.hatoConfig.memory,
         provider: "hindsight" as const,
-        hindsight: { ...env.hatoConfig.memory.hindsight, enabled: true, base_url: urlB },
+        hindsight: { ...env.hatoConfig.memory.hindsight!, base_url: urlB },
       },
     };
     const storeB = new HindsightStore(resolveHindsightConfig(cfgB), env.proxyRouter, fileRepo);
@@ -1132,7 +1129,7 @@ test("Round-3 P1: pre-upgrade unknown-endpoint /forget refuses fallback to B, si
       memory: {
         ...env.hatoConfig.memory,
         provider: "hindsight" as const,
-        hindsight: { ...env.hatoConfig.memory.hindsight, enabled: true, base_url: urlA },
+        hindsight: { ...env.hatoConfig.memory.hindsight!, base_url: urlA },
       },
     };
     const storeA = new HindsightStore(resolveHindsightConfig(cfgA), env.proxyRouter, fileRepo);
@@ -1215,10 +1212,8 @@ test("Round-3 P1: hot-reload + secret rotation isolates credentials for in-fligh
         ...env.hatoConfig.memory,
         provider: "hindsight" as const,
         hindsight: {
-          ...env.hatoConfig.memory.hindsight,
-          enabled: true,
+          ...env.hatoConfig.memory.hindsight!,
           base_url: urlA,
-          api_key_env: envVarName,
         },
       },
     };
@@ -1266,7 +1261,7 @@ test("Round-3 P1: hot-reload + secret rotation isolates credentials for in-fligh
       memory: {
         ...cfgA.memory,
         hindsight: {
-          ...cfgA.memory.hindsight,
+          ...cfgA.memory.hindsight!,
           base_url: urlB,
         },
       },
@@ -1349,7 +1344,7 @@ test("Round-3 P2: MemoryEcho scopes vault cache by normalized endpoint when swit
         ...env.hatoConfig.memory,
         provider: "memoryecho" as const,
         memoryecho: {
-          ...env.hatoConfig.memory.memoryecho,
+          ...env.hatoConfig.memory.memoryecho!,
           enabled: true,
           base_url: `http://127.0.0.1:${serverA.port}`,
           api_key_env: envVarName,
@@ -1366,7 +1361,7 @@ test("Round-3 P2: MemoryEcho scopes vault cache by normalized endpoint when swit
       memory: {
         ...cfgA.memory,
         memoryecho: {
-          ...cfgA.memory.memoryecho,
+          ...cfgA.memory.memoryecho!,
           base_url: `http://127.0.0.1:${serverB.port}`,
         },
       },
@@ -1431,7 +1426,7 @@ test("Round-3 P2: 40 failing 503 records do not starve #41 healthy record, and w
       memory: {
         ...env.hatoConfig.memory,
         provider: "hindsight" as const,
-        hindsight: { ...env.hatoConfig.memory.hindsight, enabled: true, base_url: urlFailing },
+        hindsight: { ...env.hatoConfig.memory.hindsight!, base_url: urlFailing },
       },
     };
     const cfgHealthy = {
@@ -1439,7 +1434,7 @@ test("Round-3 P2: 40 failing 503 records do not starve #41 healthy record, and w
       memory: {
         ...env.hatoConfig.memory,
         provider: "hindsight" as const,
-        hindsight: { ...env.hatoConfig.memory.hindsight, enabled: true, base_url: urlHealthy },
+        hindsight: { ...env.hatoConfig.memory.hindsight!, base_url: urlHealthy },
       },
     };
     const storeFailing = new HindsightStore(resolveHindsightConfig(cfgFailing), env.proxyRouter, env.repo);

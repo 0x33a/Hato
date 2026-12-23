@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, resolve, sep } from "node:path";
@@ -290,6 +290,155 @@ export async function readJsonBody(
   } catch {
     throw new HttpStatusError(400, "Invalid JSON request body");
   }
+}
+
+export const MEDIA_SESSION_COOKIE_NAME = "hato_media_session";
+export const SAFE_RASTER_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+/**
+ * Inspects file magic bytes and returns a safe raster image MIME type, or null if unrecognized.
+ */
+export function detectSafeRasterImageMime(
+  buf: Buffer,
+): "image/png" | "image/jpeg" | "image/webp" | "image/gif" | null {
+  if (buf.length >= 8) {
+    if (
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    ) {
+      return "image/png";
+    }
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (buf.length >= 6) {
+    const sig = buf.subarray(0, 6).toString("ascii");
+    if (sig === "GIF87a" || sig === "GIF89a") {
+      return "image/gif";
+    }
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
+
+/**
+ * Sends image bytes with strict MIME allowlisting, nosniff, and sandbox CSP headers.
+ */
+export function sendSafeImageBuffer(
+  res: ServerResponse,
+  bytes: Buffer,
+  declaredMime?: string | null,
+): void {
+  const sniffed = detectSafeRasterImageMime(bytes);
+  const normalizedDeclared = declaredMime?.trim().toLowerCase() ?? "";
+  const contentType =
+    sniffed ??
+    (SAFE_RASTER_IMAGE_MIMES.has(normalizedDeclared)
+      ? normalizedDeclared
+      : "application/octet-stream");
+  const headers: Record<string, string> = {
+    "Content-Type": contentType,
+    "Cache-Control": "private, max-age=300",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+  };
+  if (contentType === "application/octet-stream") {
+    headers["Content-Disposition"] = "attachment";
+  }
+  res.writeHead(200, headers);
+  res.end(bytes);
+}
+
+/**
+ * Safely decodes a URI path segment, converting malformed percent-encoding to HTTP 400.
+ */
+export function safeDecodeUriComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new HttpStatusError(400, "Malformed URL path parameter");
+  }
+}
+
+export function createMediaSessionCookieValue(
+  secret: string,
+  nowMs = Date.now(),
+  ttlSec = 86_400,
+): string {
+  const exp = Math.floor(nowMs / 1000) + ttlSec;
+  const sig = createHmac("sha256", secret)
+    .update(`hato-media-session-v1:${exp}`)
+    .digest("hex");
+  return `${exp}.${sig}`;
+}
+
+export function verifyMediaSessionCookie(
+  req: IncomingMessage,
+  secret: string,
+  nowMs = Date.now(),
+): boolean {
+  if (!secret) return false;
+  const cookieHeader = req.headers.cookie;
+  if (typeof cookieHeader !== "string" || !cookieHeader) return false;
+  let token = "";
+  for (const part of cookieHeader.split(";")) {
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const name = part.slice(0, eqIdx).trim();
+    if (name === MEDIA_SESSION_COOKIE_NAME) {
+      token = part.slice(eqIdx + 1).trim();
+      break;
+    }
+  }
+  if (!token) return false;
+  const dotIdx = token.indexOf(".");
+  if (dotIdx <= 0) return false;
+  const expRaw = token.slice(0, dotIdx);
+  const providedSig = token.slice(dotIdx + 1);
+  if (!/^\d+$/.test(expRaw) || !/^[a-f0-9]{64}$/i.test(providedSig)) {
+    return false;
+  }
+  const exp = Number.parseInt(expRaw, 10);
+  if (!Number.isFinite(exp) || exp < Math.floor(nowMs / 1000)) {
+    return false;
+  }
+  const expectedSig = createHmac("sha256", secret)
+    .update(`hato-media-session-v1:${expRaw}`)
+    .digest("hex");
+  return timingSafeTokenEqual(providedSig.toLowerCase(), expectedSig.toLowerCase());
+}
+
+export function formatMediaSessionSetCookieHeader(
+  secret: string,
+  req: IncomingMessage,
+  ttlSec = 86_400,
+): string {
+  const value = createMediaSessionCookieValue(secret, Date.now(), ttlSec);
+  const forwardedProto =
+    typeof req.headers["x-forwarded-proto"] === "string"
+      ? req.headers["x-forwarded-proto"].split(",")[0]?.trim().toLowerCase()
+      : "";
+  const isSecure =
+    forwardedProto === "https" || Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
+  return `${MEDIA_SESSION_COOKIE_NAME}=${value}; HttpOnly; SameSite=Strict; Path=/api/; Max-Age=${ttlSec}${isSecure ? "; Secure" : ""}`;
 }
 
 export function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {

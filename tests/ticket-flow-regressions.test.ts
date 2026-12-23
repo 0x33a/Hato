@@ -40,8 +40,10 @@ function makeBatch(text: string, msgId = `pm_${Date.now()}_${Math.random()}`): I
   return {
     canonicalUserId: "owner",
     originChannel: "tg",
+    originPlatformUserId: "tg-owner",
     combinedText: text,
     attachments: [],
+    platformMsgIds: [msgId],
     latestPlatformMsgId: msgId,
     firstTimestampMs: Date.now(),
     lastTimestampMs: Date.now(),
@@ -669,17 +671,18 @@ test("Issue P1: two-round worker confirmation rejects stale round-1 token and Te
     };
 
     const router = {
-      routeDelegation: async (): Promise<RouterDecision> => ({
-        decision: "dispatch",
-        backend: "builtin-pi",
-        brief_title: "两轮确认",
-        workspace_mode: "isolated",
-        network: "egress",
-        skills: [],
-        deliver_files: false,
-        context_summary: "ctx",
-        context_range: { from_msg_id: "m1", to_msg_id: "m1" },
-      }),
+      routeDelegation: async (): Promise<RouterDecision> =>
+        ({
+          decision: "dispatch",
+          backend: "builtin-pi",
+          brief_title: "两轮确认",
+          workspace_mode: "isolated",
+          network: "egress",
+          skills: [],
+          deliver_files: false,
+          context_summary: "ctx",
+          context_range: { from_msg_id: "m1", to_msg_id: "m1" },
+        }) as unknown as RouterDecision,
     } as unknown as NeutralRouter;
 
     let confirmationService!: ConfirmationService;
@@ -902,11 +905,12 @@ test("Round-3 P1: drawer/button confirm requires current token on both approve a
 
     const router = {
       classifyInbound: async () => ({ action: "new_task" }),
-      routeDelegation: async (): Promise<RouterDecision> => ({
-        action: "dispatch",
-        backend: "builtin-pi",
-        brief_title: "两轮确认工单",
-        context_range: { from_msg_id: null, to_msg_id: null },
+      routeDelegation: async (): Promise<RouterDecision> =>
+        ({
+          action: "dispatch",
+          backend: "builtin-pi",
+          brief_title: "两轮确认工单",
+          context_range: { from_msg_id: null, to_msg_id: null },
         mandate: {
           goal: "do two-round confirm",
           context: "",
@@ -917,7 +921,7 @@ test("Round-3 P1: drawer/button confirm requires current token on both approve a
           timeout_sec: 30,
         },
         ack_message: "已派发",
-      }),
+      }) as unknown as RouterDecision,
     } as unknown as NeutralRouter;
 
     const dispatcher: WorkerExecutionDispatcher = {

@@ -55,6 +55,8 @@ export function persistUserInboundBatch(
 /**
  * Runs abort-safe automatic memory recall for a user turn when enabled by config.
  */
+export const AUTO_RECALL_TIMEOUT_MS = 4_000;
+
 export async function recallAutoMemoriesForTurn(
   deps: {
     hatoConfig: HatoConfig;
@@ -65,6 +67,7 @@ export async function recallAutoMemoriesForTurn(
     queryText: string;
     signal?: AbortSignal;
     seenMemoryKeys?: Set<string>;
+    timeoutMs?: number;
   },
 ): Promise<MemoryRecallItem[]> {
   const recallCfg = resolveMemoryRecallConfig(deps.hatoConfig);
@@ -77,38 +80,48 @@ export async function recallAutoMemoriesForTurn(
     return [];
   }
 
+  const effectiveTimeoutMs = Math.max(50, params.timeoutMs ?? AUTO_RECALL_TIMEOUT_MS);
+  const timeoutController = new AbortController();
+  let timedOut = false;
+  const timeoutTimer = setTimeout(() => {
+    timedOut = true;
+    timeoutController.abort(new Error(`auto recall timed out after ${effectiveTimeoutMs}ms`));
+  }, effectiveTimeoutMs);
+  timeoutTimer.unref?.();
+  const recallSignal = params.signal
+    ? AbortSignal.any([params.signal, timeoutController.signal])
+    : timeoutController.signal;
+
   try {
-    const recallSignal = params.signal;
     const recallPromise = deps.memoryStore.recall(params.canonicalUserId, {
       bank: "persona",
       query: params.queryText,
       limit: recallCfg.maxResults,
-      ...(recallSignal ? { signal: recallSignal } : {}),
+      signal: recallSignal,
     });
-    let recallRes: Awaited<typeof recallPromise> | null = null;
-    if (recallSignal) {
-      recallPromise.catch(() => undefined);
-      let onAbort: (() => void) | undefined;
-      recallRes = await Promise.race([
-        recallPromise,
-        new Promise<null>((resolvePromise) => {
-          if (recallSignal.aborted) {
-            resolvePromise(null);
-            return;
-          }
-          onAbort = () => resolvePromise(null);
-          recallSignal.addEventListener("abort", onAbort, { once: true });
-        }),
-      ]).finally(() => {
-        if (onAbort) {
-          recallSignal.removeEventListener("abort", onAbort);
+    recallPromise.catch(() => undefined);
+    let onAbort: (() => void) | undefined;
+    const recallRes = await Promise.race([
+      recallPromise,
+      new Promise<null>((resolvePromise) => {
+        if (recallSignal.aborted) {
+          resolvePromise(null);
+          return;
         }
-      });
-    } else {
-      recallRes = await recallPromise;
-    }
+        onAbort = () => resolvePromise(null);
+        recallSignal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]).finally(() => {
+      if (onAbort) {
+        recallSignal.removeEventListener("abort", onAbort);
+      }
+    });
 
-    if (recallSignal?.aborted || !recallRes) {
+    if (timedOut && !params.signal?.aborted) {
+      logWarn("MEMORY", `auto recall timed out after ${effectiveTimeoutMs}ms; skipping`);
+      return [];
+    }
+    if (recallSignal.aborted || !recallRes) {
       return [];
     }
     if (!recallRes.ok && recallRes.errorCode) {

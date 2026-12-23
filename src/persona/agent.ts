@@ -1,131 +1,90 @@
-import { readFileSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
 import {
-  Agent,
-  DEFAULT_AGENT_IDENTITY,
-  type AgentMessage,
-  type AgentTool,
-} from "@earendil-works/pi-agent-core";
-import {
-  createInitialSystemMessage,
-  normalizeContext,
-  toToolDeclaration,
   type AssistantMessage,
   type ImageContent,
-  type Message,
   type ModelThinkingLevel,
-  type Usage,
 } from "@earendil-works/pi-ai";
 import type { BrowserRuntime, SendPhotoToUserFn } from "../browser/runtime.js";
 import {
   HATO_CONFIG_DEFAULTS,
   resolveLlmRetryConfig,
-  resolveMemoryRecallConfig,
-  resolvePromptDisabled,
-  resolvePromptOrder,
-  resolveWebToolLimitsConfig,
   toConfigGetter,
   type HatoConfig,
 } from "../config/app.js";
-import { supportsCustomFetchOption, type ModelRegistry } from "../config/models.js";
 import { GoogleExplicitCacheManager } from "../config/google-explicit-cache.js";
+import { supportsCustomFetchOption, type ModelRegistry } from "../config/models.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
 import type { HatoRepository, RawMessageRecord } from "../db/repo.js";
 import type { InboundBatch, InboundMessage } from "../gateway/types.js";
 import type { McpClientPool } from "../mcp/pool.js";
-import { shouldAutoRecall, type MemoryRecallItem, type MemoryStore } from "../memory/store.js";
-import {
-  formatSkillsIndexBlock,
-  loadZoneSkills,
-  type SkillEntry,
-} from "../skills/loader.js";
-import {
-  aggregateAssistantTraceMetrics,
-  buildFailedTraceSteps,
-  computeTurnMetrics,
-  extractTraceSteps,
-  formatLlmTelemetryLog,
-} from "../stats/metrics.js";
+import type { MemoryRecallItem, MemoryStore } from "../memory/store.js";
+import type { SkillEntry } from "../skills/loader.js";
 import type { LiveTraceTracker } from "../stats/live-trace.js";
 import {
-  formatLlmRetryNotice,
-  rememberReasoningFallback,
-  resolveCachedReasoningFallback,
-  streamSimpleWithRetry,
+  streamSimpleWithReasoningFallback,
   type LlmRetryNotice,
 } from "../utils/llm-retry.js";
-import { formatLocalDateTime } from "../time/clock.js";
-import { logWarn, summarizeError } from "../utils/logger.js";
 import {
-  joinPersistedBubbles,
-  splitIntoBubbles,
-  type BubbleSplitOptions,
-} from "./bubbles.js";
+  narratePersonaBackgroundEvent,
+  type NarrateBackgroundEventParams,
+} from "./background-narrator.js";
+import { type BubbleSplitOptions } from "./bubbles.js";
 import {
-  NARRATION_STYLE_ANCHOR,
+  summarizeCompactionByForkingConversation,
+  type EphemeralTailSnapshot,
+} from "./compaction-fork.js";
+import { summarizeCompactionWithCurator } from "./compaction-summarizer.js";
+import {
   buildEphemeralContextBlock,
   buildStaticSystemPrompt,
   convertHatoMessagesToLlm,
   hydrateTranscriptFromDb,
   rawRecordToAgentMessage,
 } from "./context.js";
-import {
-  buildInterruptedAssistantText,
-  parsePureErrorInterruptionNotice,
-  stripErrorInterruptionNotices,
-  summarizeErrorForContext,
-} from "./interruption.js";
-import { loadLayeredPrompts, type LoadedLayeredPrompts } from "./prompts.js";
+import { loadPersonaPromptBundle } from "./prompt-loader.js";
+import type { LoadedLayeredPrompts } from "./prompts.js";
 import {
   createEmptyPersonaToolHost,
   type IPersonaRuntime,
   type PersonaToolHost,
 } from "./runtime-interface.js";
-import { summarizeCompactionWithCurator } from "./compaction-summarizer.js";
-import { loadPersonaPromptBundle } from "./prompt-loader.js";
 import { buildPersonaToolSet } from "./tool-registry.js";
 import {
+  NO_REPLY_SENTINEL,
+  buildBatchUserPreview,
+  flushPendingExecutedEventsIntoAgent,
+  hydrateAgentTranscriptFromDb,
+  isNoReplyOutput,
+  isTranscriptDrifted,
+  pruneTurnPayloadBloat,
+  shouldAllowSilentNoReply,
+  type ActivePersonaTurnState,
+  type ActiveTurnInterruptOutcome,
+  type PersonaTurnOutput,
+} from "./transcript-sync.js";
+import {
   persistInterruptedTurn,
-  persistUserInboundBatch,
-  recallAutoMemoriesForTurn,
   recordDispatchedTaskExecutedEvent,
   recordSentFileExecutedEvent,
 } from "./turn-persistence.js";
+import {
+  subscribeTurnTelemetry,
+  type SubscribeTurnTelemetryParams,
+  type TurnTelemetrySubscription,
+} from "./turn-telemetry.js";
+import {
+  runPersonaUserBatch,
+  type HandleUserBatchOptions,
+} from "./user-batch-turn.js";
 
-export const NO_REPLY_SENTINEL = "[NO_REPLY]";
-const MAX_INSPECT_TICKETS_PER_TURN = 3;
-
-export type ActiveTurnInterruptOutcome =
-  | { action: "none" }
-  | { action: "aborted" }
-  | { action: "steered"; shouldSendAck: boolean };
-
-interface ActivePersonaTurnState {
-  canonicalUserId: string;
-  hasToolActivity: boolean;
-  abortedForSupersede: boolean;
-  abortedByStop: boolean;
-  sentAnyBubble: boolean;
-  sentSteerAck: boolean;
-  promptSettled: boolean;
-  unsentStopMsgExists: boolean;
-  lastUserCreatedAt: number;
-}
-
-export interface PersonaTurnOutput {
-  rawText: string;
-  bubbles: string[];
-  earlyBubbles: string[];
-  silent: boolean;
-  superseded: boolean;
-  abortedByStop?: boolean;
-  usage: Usage;
-  toolCalls: string[];
-  latencyMs: number;
-  ttftMs: number;
-  cacheHitRate: number;
-  tps: number | null;
-}
+export {
+  NO_REPLY_SENTINEL,
+  buildBatchUserPreview,
+  isNoReplyOutput,
+  shouldAllowSilentNoReply,
+  type ActiveTurnInterruptOutcome,
+  type PersonaTurnOutput,
+};
 
 /**
  * Manages the stateful Persona pi-agent-core runtime, prefix-layered context,
@@ -149,20 +108,8 @@ export class PersonaRuntime implements IPersonaRuntime {
   private readonly sessionInjectedMemoryIds = new Set<string>();
   private activeTurnTailPinnedOnMessage = false;
   private activeTurn: ActivePersonaTurnState | null = null;
-  private activeTurnEphemeralTail: {
-    tailText: string;
-    timeCardText: string;
-    timestamp: number;
-    anchorMessageId?: string;
-    anchorAgentIndex?: number;
-  } | null = null;
-  private lastCompletedEphemeralTail: {
-    tailText: string;
-    timeCardText: string;
-    timestamp: number;
-    anchorMessageId?: string;
-    anchorAgentIndex?: number;
-  } | null = null;
+  private activeTurnEphemeralTail: EphemeralTailSnapshot | null = null;
+  private lastCompletedEphemeralTail: EphemeralTailSnapshot | null = null;
   private liveTraceTracker: LiveTraceTracker | null = null;
   private readonly pendingSupersededImages = new Map<string, ImageContent[]>();
   private syncedCompactedUntilTs = 0;
@@ -174,18 +121,17 @@ export class PersonaRuntime implements IPersonaRuntime {
   private turnInspectTicketsCount = 0;
   private turnWebToolCallCount = 0;
   private turnConsecutiveWebFailures = 0;
+  private activePhotoSender: SendPhotoToUserFn | null = null;
+  private activeTurnOriginChannel: InboundBatch["originChannel"] = "tg";
+  private readonly getHatoConfig: () => HatoConfig;
+  private readonly getMemoryStore: () => MemoryStore | null;
+  private readonly toolHost: PersonaToolHost;
 
   private resetTurnCounters(): void {
     this.turnInspectTicketsCount = 0;
     this.turnWebToolCallCount = 0;
     this.turnConsecutiveWebFailures = 0;
   }
-
-  private activePhotoSender: SendPhotoToUserFn | null = null;
-  private activeTurnOriginChannel: InboundBatch["originChannel"] = "tg";
-  private readonly getHatoConfig: () => HatoConfig;
-  private readonly getMemoryStore: () => MemoryStore | null;
-  private readonly toolHost: PersonaToolHost;
 
   constructor(
     hatoConfigOrGetter: HatoConfig | (() => HatoConfig),
@@ -236,9 +182,8 @@ export class PersonaRuntime implements IPersonaRuntime {
         const scopedFetch = this.proxyRouter.createScopedFetch(`llm-calling.${model.provider}`);
         const baseOnPayload = options?.onPayload;
         const requestedThinking: ModelThinkingLevel = options?.reasoning ?? "off";
-        let effectiveThinking = resolveCachedReasoningFallback(model, requestedThinking);
-        return streamSimpleWithRetry(
-          () => {
+        return streamSimpleWithReasoningFallback(
+          (effectiveThinking) => {
             this.activeCallStartPerf = performance.now();
             this.activeCallFirstDeltaPerf = null;
             return this.proxyRouter.runWithScope(`llm-calling.${model.provider}`, () =>
@@ -282,17 +227,7 @@ export class PersonaRuntime implements IPersonaRuntime {
             signal: options?.signal,
             model,
             slot: "PERSONA",
-            onReasoningFallback:
-              requestedThinking === "off"
-                ? undefined
-                : (fallbackLevel) => {
-                    if (fallbackLevel === effectiveThinking) {
-                      return false;
-                    }
-                    effectiveThinking = fallbackLevel;
-                    rememberReasoningFallback(model, requestedThinking, fallbackLevel);
-                    return true;
-                  },
+            requestedThinking,
             onFirstDelta: () => {
               if (this.activeCallFirstDeltaPerf === null) {
                 this.activeCallFirstDeltaPerf = performance.now();
@@ -336,27 +271,19 @@ export class PersonaRuntime implements IPersonaRuntime {
         this.lastTimeCardSnapshot = tailText;
         return [
           ...messages,
-          {
-            role: "hato_ephemeral_tail",
-            text: tailText,
-            timestamp: nowMs,
-          },
+          { role: "hato_ephemeral_tail", text: tailText, timestamp: nowMs },
         ];
       },
       prepareNextTurnWithContext: (lastTurn) => ({
-        context: {
-          ...lastTurn.context,
-          tools: this.agent.state.tools.slice(),
-        },
+        context: { ...lastTurn.context, tools: this.agent.state.tools.slice() },
         thinkingLevel: this.agent.state.thinkingLevel,
       }),
-      convertToLlm: (messages) => {
-        return convertHatoMessagesToLlm(messages, {
+      convertToLlm: (messages) =>
+        convertHatoMessagesToLlm(messages, {
           getTimezone: () => this.getEffectiveTimezone(canonicalUserId),
           gapMarkerThresholdMinutes: this.hatoConfig.context.gap_marker_threshold_minutes,
           modelApi: this.agent.state.model?.api,
-        });
-      },
+        }),
     });
   }
 
@@ -437,85 +364,36 @@ export class PersonaRuntime implements IPersonaRuntime {
       this.pendingTranscriptRefresh = true;
       return;
     }
-    const canonicalUserId = this.hatoConfig.owner.canonical_user_id;
-    const systemPromptText = buildStaticSystemPrompt(
-      this.basePersonaPrompt,
-      this.repo,
-      this.personalSkillsIndexText,
-      "",
-      this.getBubbleOptions(),
-    );
-    const leadingSystem = createInitialSystemMessage(
-      systemPromptText,
-      this.agent.state.tools.map(toToolDeclaration),
-    );
-    const history = hydrateTranscriptFromDb(this.repo, canonicalUserId);
-    this.agent.state.messages = leadingSystem ? [leadingSystem, ...history] : history;
-    const wm = this.repo.getWorkingMemory(canonicalUserId);
-    this.syncedCompactedUntilTs = wm.compactedUntilTs;
-    this.syncedCompactedUntilMsgId = wm.compactedUntilMsgId;
+    const synced = hydrateAgentTranscriptFromDb({
+      agent: this.agent,
+      repo: this.repo,
+      canonicalUserId: this.hatoConfig.owner.canonical_user_id,
+      basePersonaPrompt: this.basePersonaPrompt,
+      personalSkillsIndexText: this.personalSkillsIndexText,
+      bubbleOptions: this.getBubbleOptions(),
+    });
+    this.syncedCompactedUntilTs = synced.compactedUntilTs;
+    this.syncedCompactedUntilMsgId = synced.compactedUntilMsgId;
     this.pendingTranscriptRefresh = false;
     this.lastCompletedEphemeralTail = null;
     this.sessionInjectedMemoryIds.clear();
   }
 
   private syncTranscriptIfDrifted(canonicalUserId: string): void {
-    const wm = this.repo.getWorkingMemory(canonicalUserId);
     if (
-      wm.compactedUntilTs !== this.syncedCompactedUntilTs ||
-      wm.compactedUntilMsgId !== this.syncedCompactedUntilMsgId
+      isTranscriptDrifted(
+        this.repo,
+        canonicalUserId,
+        this.syncedCompactedUntilTs,
+        this.syncedCompactedUntilMsgId,
+      )
     ) {
       this.refreshTranscriptFromDb();
     }
   }
 
   private pruneTurnPayloadBloat(): void {
-    const messages = this.agent.state.messages;
-    if (messages.length === 0) return;
-
-    let changed = false;
-    const pruned = messages.map((msg): AgentMessage => {
-      if (msg.role === "hato_user_batch") {
-        if (msg.images.length > 0) {
-          changed = true;
-          return { ...msg, images: [] };
-        }
-        return msg;
-      }
-
-      if (msg.role === "user" && Array.isArray(msg.content)) {
-        const hasImage = msg.content.some((part) => part.type === "image");
-        if (!hasImage) return msg;
-        changed = true;
-        const filtered = msg.content.filter((part) => part.type !== "image");
-        return {
-          ...msg,
-          content:
-            filtered.length > 0
-              ? filtered
-              : [{ type: "text", text: "[历史图片内容已省略]" }],
-        };
-      }
-
-      if (msg.role === "toolResult" && Array.isArray(msg.content)) {
-        const hasImage = msg.content.some((part) => part.type === "image");
-        if (!hasImage) return msg;
-        changed = true;
-        const filtered = msg.content.filter((part) => part.type !== "image");
-        return {
-          ...msg,
-          content:
-            filtered.length > 0
-              ? filtered
-              : [{ type: "text", text: "[工具返回的历史图片已省略]" }],
-        };
-      }
-
-      return msg;
-    });
-
-    if (changed) {
-      this.agent.state.messages = pruned;
+    if (pruneTurnPayloadBloat(this.agent)) {
       this.lastCompletedEphemeralTail = null;
     }
   }
@@ -671,554 +549,61 @@ export class PersonaRuntime implements IPersonaRuntime {
   async handleUserBatch(
     batch: InboundBatch,
     loadedImages: ImageContent[] = [],
-    options?: {
-      sendPhotoToUser?: SendPhotoToUserFn;
-      sendBubblesToUser?: (bubbles: string[]) => Promise<void>;
-      onRetryNotice?: (message: string, notice: LlmRetryNotice) => Promise<void>;
-      shouldSuppressSend?: () => boolean;
-      signal?: AbortSignal;
-    },
+    options?: HandleUserBatchOptions,
   ): Promise<PersonaTurnOutput> {
-    const canonicalUserId = batch.canonicalUserId;
-    this.activeTurnOriginChannel = batch.originChannel;
-    const resolved = this.modelRegistry.resolveSlot("persona");
-    this.agent.state.model = resolved.model;
-    this.agent.state.thinkingLevel = this.modelRegistry.resolveSlotThinkingLevel("persona");
-    this.syncTranscriptIfDrifted(canonicalUserId);
-    this.turnPendingExecutedEvents = [];
-    this.turnDispatchedTicketIds.clear();
-    this.resetTurnCounters();
-
-    const { savedUserMsg, wmState } = persistUserInboundBatch(this.repo, batch);
-
-    const priorImages = this.pendingSupersededImages.get(canonicalUserId) ?? [];
-    const effectiveImages = [...priorImages, ...loadedImages].slice(0, 4);
-
-    const userAgentMsg = rawRecordToAgentMessage(savedUserMsg, this.repo);
-    if (userAgentMsg.role === "hato_user_batch" && effectiveImages.length > 0) {
-      userAgentMsg.images = effectiveImages;
-    }
-
-    const turnState: ActivePersonaTurnState = {
-      canonicalUserId,
-      hasToolActivity: false,
-      abortedForSupersede: false,
-      abortedByStop: false,
-      sentAnyBubble: false,
-      sentSteerAck: false,
-      promptSettled: false,
-      unsentStopMsgExists: false,
-      lastUserCreatedAt: savedUserMsg.createdAt,
-    };
-    this.activeTurn = turnState;
-    const onTurnAbort = () => {
-      if (this.activeTurn === turnState) {
-        turnState.abortedByStop = true;
-        this.agent.abort();
-      }
-    };
-    if (options?.signal) {
-      if (options.signal.aborted) {
-        turnState.abortedByStop = true;
-      } else {
-        options.signal.addEventListener("abort", onTurnAbort, { once: true });
-      }
-    }
-    this.agent.clearAllQueues();
-
-    const startIndex = this.agent.state.messages.length;
-    const turnStartPerf = performance.now();
-    const userPreview = batch.combinedText.replace(/\s+/g, " ").trim().slice(0, 60) || null;
-    const liveTraceId = `live_persona_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-
-    const preReplyState: {
-      latestToolUseMsg: AssistantMessage | null;
-      flushedInTurn: boolean;
-      sentMessageRefs: Set<AssistantMessage>;
-      sentBubbles: string[];
-    } = {
-      latestToolUseMsg: null,
-      flushedInTurn: false,
-      sentMessageRefs: new Set(),
-      sentBubbles: [],
-    };
-    const sentMediaNotes: string[] = [];
-
-    const trackedSendPhoto: SendPhotoToUserFn | undefined = options?.sendPhotoToUser
-      ? async (photo, caption) => {
-          await options.sendPhotoToUser!(photo, caption);
-          const cap = caption?.trim();
-          sentMediaNotes.push(cap ? `[已发送图片：${cap.slice(0, 40)}]` : "[已发送图片]");
-        }
-      : undefined;
-
-    this.liveTraceTracker?.start({
-      id: liveTraceId,
-      canonicalUserId,
-      slot: "persona",
-      provider: resolved.providerSlug,
-      modelId: resolved.model.id,
-      api: String(resolved.model.api),
-      userPreview,
-      startedAt: Date.now(),
-      progressNote: "思考与生成回复中",
-    });
-
-    const telemetry = this.subscribeTurnTelemetry({
-      startIndex,
-      turnStartPerf,
-      liveTraceId,
-      onToolStart: () => {
-        turnState.hasToolActivity = true;
-      },
-      onToolEnd: (toolName, isError, result) => {
-        if (toolName === "send_sticker" && !isError) {
-          const resObj =
-            result && typeof result === "object"
-              ? (result as {
-                  details?: { ok?: boolean; stickerId?: string };
-                  content?: Array<{ type?: string; text?: string }>;
-                })
-              : undefined;
-          if (resObj?.details?.ok) {
-            const textBlock = Array.isArray(resObj.content)
-              ? (resObj.content.find((c) => c.type === "text")?.text ?? "")
-              : "";
-            const note = textBlock.trim() || `已发送表情包 ${resObj.details.stickerId ?? ""}`.trim();
-            sentMediaNotes.push(`[${note}]`);
-          }
-        }
-      },
-      onAssistantMessageEnd: (msg) => {
-        if (msg.stopReason === "toolUse") {
-          turnState.hasToolActivity = true;
-          preReplyState.latestToolUseMsg = msg;
-        } else {
-          preReplyState.latestToolUseMsg = null;
-          if (msg.stopReason === "stop" && extractAssistantText(msg).trim().length > 0) {
-            turnState.unsentStopMsgExists = true;
-          }
-        }
-      },
-    });
-
-    const sendBubblesToUser = options?.sendBubblesToUser;
-    this.activeBeforeToolHook = sendBubblesToUser
-      ? async () => {
-          if (preReplyState.flushedInTurn) return;
-          if (turnState.abortedForSupersede || (!turnState.hasToolActivity && options?.shouldSuppressSend?.())) {
-            turnState.abortedForSupersede = true;
-            this.agent.abort();
-            return;
-          }
-
-          const latestMsg = preReplyState.latestToolUseMsg;
-          const rawModelPreText = latestMsg ? extractAssistantText(latestMsg).trim() : "";
-          const modelPreText = isNoReplyOutput(rawModelPreText) ? "" : rawModelPreText;
-          if (!modelPreText) return;
-
-          const preBubbles = splitIntoBubbles(modelPreText, {
-            enabled: this.hatoConfig.gateway.bubbles.enabled,
-            maxPerTurn: this.hatoConfig.gateway.bubbles.max_per_turn,
-            delimiter: this.hatoConfig.gateway.bubbles.delimiter,
-          });
-          if (preBubbles.length === 0) return;
-
-          preReplyState.flushedInTurn = true;
-          turnState.sentAnyBubble = true;
-          if (latestMsg && modelPreText) {
-            preReplyState.sentMessageRefs.add(latestMsg);
-          }
-          preReplyState.sentBubbles.push(...preBubbles);
-          await sendBubblesToUser(preBubbles);
-        }
-      : null;
-
-    this.activeTurnRecalledMemories = [];
-    this.activeTurnRecalledIds.clear();
-
-    let retryNoticeSent = false;
-    this.activeRetryNoticeHook = options?.onRetryNotice
-      ? async (notice) => {
-          if (retryNoticeSent || turnState.abortedForSupersede || options?.shouldSuppressSend?.()) {
-            return;
-          }
-          retryNoticeSent = true;
-          await options.onRetryNotice!(formatLlmRetryNotice(notice), notice);
-        }
-      : null;
-
-    if (
-      !turnState.abortedForSupersede &&
-      !options?.signal?.aborted &&
-      !options?.shouldSuppressSend?.()
-    ) {
-      const recalledItems = await recallAutoMemoriesForTurn(
-        { hatoConfig: this.hatoConfig, memoryStore: this.memoryStore },
-        {
-          canonicalUserId,
-          queryText: batch.combinedText,
-          signal: options?.signal,
+    return runPersonaUserBatch(
+      {
+        agent: this.agent,
+        repo: this.repo,
+        modelRegistry: this.modelRegistry,
+        browserRuntime: this.browserRuntime,
+        getHatoConfig: () => this.hatoConfig,
+        getMemoryStore: () => this.memoryStore,
+        getBasePersonaPrompt: () => this.basePersonaPrompt,
+        getPersonalSkillsIndexText: () => this.personalSkillsIndexText,
+        getAllTools: () => this.allTools,
+        getBubbleOptions: () => this.getBubbleOptions(),
+        getLiveTraceTracker: () => this.liveTraceTracker,
+        pendingSupersededImages: this.pendingSupersededImages,
+        sessionInjectedMemoryIds: this.sessionInjectedMemoryIds,
+        activeTurnRecalledIds: this.activeTurnRecalledIds,
+        turnDispatchedTicketIds: this.turnDispatchedTicketIds,
+        setActiveTurnOriginChannel: (ch) => { this.activeTurnOriginChannel = ch; },
+        setActiveTurn: (turn) => { this.activeTurn = turn; },
+        getActiveTurn: () => this.activeTurn,
+        setActiveBeforeToolHook: (hook) => { this.activeBeforeToolHook = hook; },
+        setActiveRetryNoticeHook: (hook) => { this.activeRetryNoticeHook = hook; },
+        setActivePhotoSender: (sender) => { this.activePhotoSender = sender; },
+        setActiveCallPerf: (start, firstDelta) => {
+          this.activeCallStartPerf = start;
+          this.activeCallFirstDeltaPerf = firstDelta;
         },
-      );
-      if (recalledItems.length > 0) {
-        const freshItems: MemoryRecallItem[] = [];
-        for (const item of recalledItems) {
-          const key = `${item.bank}:${item.id}`;
-          this.activeTurnRecalledIds.add(key);
-          if (!this.sessionInjectedMemoryIds.has(key)) {
-            this.sessionInjectedMemoryIds.add(key);
-            freshItems.push(item);
-          }
-        }
-        this.activeTurnRecalledMemories = freshItems;
-      }
-    }
-
-    this.activePhotoSender = trackedSendPhoto ?? null;
-    this.browserRuntime?.setPhotoSender(trackedSendPhoto ?? null);
-    this.agent.state.tools = this.allTools;
-    if (
-      this.agent.state.messages.length === 1 &&
-      this.agent.state.messages[0]?.role === "system"
-    ) {
-      const systemPromptText = buildStaticSystemPrompt(
-        this.basePersonaPrompt,
-        this.repo,
-        this.personalSkillsIndexText,
-        "",
-        this.getBubbleOptions(),
-      );
-      const refreshedLeading = createInitialSystemMessage(
-        systemPromptText,
-        this.allTools.map(toToolDeclaration),
-      );
-      if (refreshedLeading) {
-        this.agent.state.messages = [refreshedLeading];
-      }
-    }
-    const frozenNowMs = Date.now();
-    const frozenEphemeral = buildEphemeralContextBlock({
-      nowMs: frozenNowMs,
-      repo: this.repo,
-      canonicalUserId,
-      baseTimezone: this.hatoConfig.owner.timezone,
-      quietHours: this.hatoConfig.owner.quiet_hours,
-      recalledMemories: this.activeTurnRecalledMemories,
-    });
-    this.lastTimeCardSnapshot = frozenEphemeral.tailText;
-    if (userAgentMsg.role === "hato_user_batch") {
-      userAgentMsg.ephemeralTail = frozenEphemeral.tailText;
-      this.activeTurnTailPinnedOnMessage = true;
-      this.activeTurnEphemeralTail = null;
-    } else {
-      this.activeTurnTailPinnedOnMessage = false;
-      this.activeTurnEphemeralTail = {
-        tailText: frozenEphemeral.tailText,
-        timeCardText: frozenEphemeral.tailText,
-        timestamp: frozenNowMs,
-      };
-    }
-
-    let promptErr: unknown = null;
-    try {
-      if (!turnState.abortedForSupersede && !turnState.abortedByStop && !options?.shouldSuppressSend?.()) {
-        await this.agent.prompt(userAgentMsg);
-        while (!turnState.abortedForSupersede && !turnState.abortedByStop && this.agent.hasQueuedMessages()) {
-          await this.agent.continue();
-        }
-      } else if (!turnState.abortedByStop) {
-        turnState.abortedForSupersede = true;
-      }
-    } catch (err) {
-      promptErr = err;
-    } finally {
-      turnState.promptSettled = true;
-      this.activeTurnTailPinnedOnMessage = false;
-      this.activeBeforeToolHook = null;
-      this.activeRetryNoticeHook = null;
-      this.activePhotoSender = null;
-      this.browserRuntime?.setPhotoSender(null);
-      telemetry.unsubscribe();
-      this.activeCallStartPerf = null;
-      this.activeCallFirstDeltaPerf = null;
-      this.activeTurnRecalledMemories = [];
-      this.turnDispatchedTicketIds.clear();
-      this.resetTurnCounters();
-      if (!promptErr && !turnState.abortedForSupersede && !turnState.abortedByStop && this.activeTurnEphemeralTail) {
-        this.lastCompletedEphemeralTail = this.activeTurnEphemeralTail;
-      }
-      this.activeTurnEphemeralTail = null;
-      this.liveTraceTracker?.finish(liveTraceId);
-      options?.signal?.removeEventListener("abort", onTurnAbort);
-      if (this.activeTurn === turnState) {
-        this.activeTurn = null;
-      }
-    }
-
-    const { turnFirstDeltaPerf, totalDecodeMs } = telemetry.getTiming();
-    const latencyMs = Math.max(1, Math.round(performance.now() - turnStartPerf));
-    const ttftMs =
-      turnFirstDeltaPerf !== null ? Math.max(0, Math.round(turnFirstDeltaPerf - turnStartPerf)) : latencyMs;
-
-    if (turnState.abortedByStop) {
-      this.pendingSupersededImages.delete(canonicalUserId);
-      const sentParts = [...preReplyState.sentBubbles, ...sentMediaNotes]
-        .map((p) => p.trim())
-        .filter(Boolean);
-      if (sentParts.length > 0) {
-        const delimiter = this.hatoConfig.gateway.bubbles.enabled
-          ? this.hatoConfig.gateway.bubbles.delimiter
-          : "\n";
-        this.repo.appendRawMessage({
-          canonicalUserId,
-          channel: batch.originChannel,
-          role: "assistant",
-          content: sentParts.join(delimiter),
-          createdAt: Math.max(Date.now(), savedUserMsg.createdAt + 1),
-        });
-      }
-      this.activeTurnRecalledIds.clear();
-      this.turnPendingExecutedEvents = [];
-      this.refreshTranscriptFromDb();
-      return {
-        rawText: "",
-        bubbles: [],
-        earlyBubbles: preReplyState.sentBubbles,
-        silent: true,
-        superseded: false,
-        abortedByStop: true,
-        usage: {
-          input: 0,
-          output: 0,
-          cacheRead: 0,
-          cacheWrite: 0,
-          totalTokens: 0,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        },
-        toolCalls: [],
-        latencyMs,
-        ttftMs,
-        cacheHitRate: 0,
-        tps: null,
-      };
-    }
-
-    const superseded =
-      !turnState.hasToolActivity &&
-      !turnState.sentAnyBubble &&
-      (turnState.abortedForSupersede || Boolean(options?.shouldSuppressSend?.()));
-
-    if (superseded) {
-      if (effectiveImages.length > 0) {
-        this.pendingSupersededImages.set(canonicalUserId, effectiveImages);
-      }
-      this.activeTurnRecalledIds.clear();
-      this.turnPendingExecutedEvents = [];
-      if (this.pendingTranscriptRefresh) {
-        if (this.pendingToolSync) {
-          this.pendingToolSync = false;
-          this.syncTools();
-        }
-        this.refreshTranscriptFromDb();
-      } else {
-        const retainedUserMsg =
-          userAgentMsg.role === "hato_user_batch" && userAgentMsg.images.length > 0
-            ? { ...userAgentMsg, images: [] }
-            : userAgentMsg;
-        this.agent.state.messages = [
-          ...this.agent.state.messages.slice(0, startIndex),
-          retainedUserMsg,
-        ];
-      }
-      return {
-        rawText: "",
-        bubbles: [],
-        earlyBubbles: [],
-        silent: true,
-        superseded: true,
-        usage: {
-          input: 0,
-          output: 0,
-          cacheRead: 0,
-          cacheWrite: 0,
-          totalTokens: 0,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        },
-        toolCalls: [],
-        latencyMs,
-        ttftMs,
-        cacheHitRate: 0,
-        tps: null,
-      };
-    }
-
-    this.pendingSupersededImages.delete(canonicalUserId);
-
-    const turnFailure =
-      promptErr ?? (this.agent.state.errorMessage ? new Error(this.agent.state.errorMessage) : null);
-    if (turnFailure) {
-      const failedMessages = this.agent.state.messages.slice(startIndex);
-      const { totalUsage, toolCalls } = extractTurnMetrics(
-        failedMessages,
-        preReplyState.sentMessageRefs,
-      );
-      const failedMetrics = computeTurnMetrics({
-        inputTokens: totalUsage.input,
-        outputTokens: totalUsage.output,
-        cacheReadTokens: totalUsage.cacheRead,
-        cacheWriteTokens: totalUsage.cacheWrite,
-        latencyMs,
-        ttftMs,
-        decodeMs: totalDecodeMs > 0 ? totalDecodeMs : undefined,
-      });
-      try {
-        this.repo.insertTurnTrace({
-          canonicalUserId,
-          slot: "persona",
-          provider: resolved.providerSlug,
-          modelId: resolved.model.id,
-          api: String(resolved.model.api),
-          inputTokens: totalUsage.input,
-          outputTokens: totalUsage.output,
-          cacheReadTokens: totalUsage.cacheRead,
-          cacheWriteTokens: totalUsage.cacheWrite,
-          cacheHitRate: failedMetrics.cacheHitRate,
-          ttftMs,
-          tps: failedMetrics.decodeTps,
-          userPreview,
-          recalledIds: [...this.activeTurnRecalledIds],
-          timeCardText: `${this.lastTimeCardSnapshot}\n[error] ${summarizeError(turnFailure)}`.trim(),
-          toolCalls,
-          steps: buildFailedTraceSteps(failedMessages, turnFailure),
-          latencyMs,
-        });
-      } catch {
-        // Never let trace recording mask the original turn failure.
-      }
-      this.persistInterruptedTurn({
-        canonicalUserId,
-        channel: batch.originChannel,
-        minCreatedAt: savedUserMsg.createdAt + 1,
-        compactedUntilTs: wmState.compactedUntilTs,
-        compactedUntilMsgId: wmState.compactedUntilMsgId,
-        sentParts: [...preReplyState.sentBubbles, ...sentMediaNotes],
-        err: turnFailure,
-      });
-      this.activeTurnRecalledIds.clear();
-      this.turnPendingExecutedEvents = [];
-      this.refreshTranscriptFromDb();
-      throw turnFailure;
-    }
-
-    const newMessages = this.agent.state.messages.slice(startIndex);
-    const { finalText, totalUsage, toolCalls } = extractTurnMetrics(
-      newMessages,
-      preReplyState.sentMessageRefs,
+        setActiveTurnRecalledMemories: (items) => { this.activeTurnRecalledMemories = items; },
+        getActiveTurnRecalledMemories: () => this.activeTurnRecalledMemories,
+        setActiveTurnTailPinnedOnMessage: (pinned) => { this.activeTurnTailPinnedOnMessage = pinned; },
+        setActiveTurnEphemeralTail: (tail) => { this.activeTurnEphemeralTail = tail; },
+        getActiveTurnEphemeralTail: () => this.activeTurnEphemeralTail,
+        setLastCompletedEphemeralTail: (tail) => { this.lastCompletedEphemeralTail = tail; },
+        setLastTimeCardSnapshot: (text) => { this.lastTimeCardSnapshot = text; },
+        getLastTimeCardSnapshot: () => this.lastTimeCardSnapshot,
+        clearTurnPendingExecutedEvents: () => { this.turnPendingExecutedEvents = []; },
+        resetTurnCounters: () => this.resetTurnCounters(),
+        syncTranscriptIfDrifted: (uid) => this.syncTranscriptIfDrifted(uid),
+        subscribeTurnTelemetry: (params) => this.subscribeTurnTelemetry(params),
+        isPendingTranscriptRefresh: () => this.pendingTranscriptRefresh,
+        isPendingToolSync: () => this.pendingToolSync,
+        clearPendingToolSync: () => { this.pendingToolSync = false; },
+        syncTools: () => this.syncTools(),
+        refreshTranscriptFromDb: () => this.refreshTranscriptFromDb(),
+        pruneTurnPayloadBloat: () => this.pruneTurnPayloadBloat(),
+        flushTurnPendingExecutedEvents: () => this.flushTurnPendingExecutedEvents(),
+      },
+      batch,
+      loadedImages,
+      options,
     );
-    const turnMetrics = computeTurnMetrics({
-      inputTokens: totalUsage.input,
-      outputTokens: totalUsage.output,
-      cacheReadTokens: totalUsage.cacheRead,
-      cacheWriteTokens: totalUsage.cacheWrite,
-      latencyMs,
-      ttftMs,
-      decodeMs: totalDecodeMs > 0 ? totalDecodeMs : undefined,
-    });
-
-    const trimmedFinal = finalText.trim();
-    const isNoReplyFinal = isNoReplyOutput(trimmedFinal);
-    const allowSilent = isNoReplyFinal && shouldAllowSilentNoReply(batch.combinedText);
-    const isSilentNoReply = isNoReplyFinal && preReplyState.sentBubbles.length === 0 && allowSilent;
-    const trailingReply = isNoReplyFinal
-      ? allowSilent
-        ? ""
-        : preReplyState.sentBubbles.length > 0
-          ? ""
-          : "嗯……我在，刚刚差点走神了，你刚才说的再跟我说说？"
-      : trimmedFinal ||
-        (preReplyState.sentBubbles.length > 0 ? "" : "嗯……刚刚走神了一下，你再说一遍？");
-
-    const bubbles = trailingReply
-      ? splitIntoBubbles(trailingReply, {
-          enabled: this.hatoConfig.gateway.bubbles.enabled,
-          maxPerTurn: this.hatoConfig.gateway.bubbles.max_per_turn,
-          delimiter: this.hatoConfig.gateway.bubbles.delimiter,
-        })
-      : [];
-    const allBubbles = [...preReplyState.sentBubbles, ...bubbles];
-    const persistedText = joinPersistedBubbles(allBubbles, {
-      enabled: this.hatoConfig.gateway.bubbles.enabled,
-      delimiter: this.hatoConfig.gateway.bubbles.delimiter,
-    });
-
-    if (!isSilentNoReply && persistedText.length > 0) {
-      this.repo.appendRawMessage({
-        canonicalUserId,
-        channel: batch.originChannel,
-        role: "assistant",
-        content: persistedText,
-        createdAt: Math.max(Date.now(), savedUserMsg.createdAt + 1),
-      });
-    }
-
-    if (this.pendingTranscriptRefresh) {
-      if (this.pendingToolSync) {
-        this.pendingToolSync = false;
-        this.syncTools();
-      }
-      this.turnPendingExecutedEvents = [];
-      this.refreshTranscriptFromDb();
-    } else {
-      this.pruneTurnPayloadBloat();
-      this.flushTurnPendingExecutedEvents();
-    }
-
-    const recalledIds = [...this.activeTurnRecalledIds];
-    this.activeTurnRecalledIds.clear();
-
-    this.repo.insertTurnTrace({
-      canonicalUserId,
-      slot: "persona",
-      provider: resolved.providerSlug,
-      modelId: resolved.model.id,
-      api: String(resolved.model.api),
-      inputTokens: totalUsage.input,
-      outputTokens: totalUsage.output,
-      cacheReadTokens: totalUsage.cacheRead,
-      cacheWriteTokens: totalUsage.cacheWrite,
-      cacheHitRate: turnMetrics.cacheHitRate,
-      ttftMs,
-      tps: turnMetrics.decodeTps,
-      userPreview,
-      recalledIds,
-      timeCardText: isSilentNoReply
-        ? `${this.lastTimeCardSnapshot}\n[silent: NO_REPLY]`
-        : this.lastTimeCardSnapshot,
-      toolCalls,
-      steps: extractTraceSteps(newMessages),
-      latencyMs,
-    });
-
-    return {
-      rawText: persistedText,
-      bubbles,
-      earlyBubbles: preReplyState.sentBubbles,
-      silent: isSilentNoReply,
-      superseded: false,
-      usage: totalUsage,
-      toolCalls,
-      latencyMs,
-      ttftMs,
-      cacheHitRate: turnMetrics.cacheHitRate,
-      tps: turnMetrics.decodeTps,
-    };
   }
 
-  /**
-   * Narrate a background ticket result, question, or schedule event in Persona's voice
-   * without touching verbatim blocks or artifacts.
-   */
   private persistInterruptedTurn(params: {
     canonicalUserId: string;
     channel: InboundBatch["originChannel"];
@@ -1231,264 +616,60 @@ export class PersonaRuntime implements IPersonaRuntime {
     persistInterruptedTurn({ repo: this.repo, hatoConfig: this.hatoConfig }, params);
   }
 
-  async narrateBackgroundEvent(params: {
-    canonicalUserId: string;
-    channel: InboundBatch["originChannel"];
-    eventSummary: string;
-    promptInstruction: string;
-    images?: ImageContent[];
-    fallbackToSummary?: boolean;
-    fallbackMessage?: string;
-    persistEvent?: boolean;
-    sendPhotoToUser?: SendPhotoToUserFn;
-    onAssistantMessagePersisted?: (messageId: string) => void;
-  }): Promise<string[]> {
-    this.activeTurnOriginChannel = params.channel;
-    const resolved = this.modelRegistry.resolveSlot("persona");
-    this.agent.state.model = resolved.model;
-    this.agent.state.thinkingLevel = this.modelRegistry.resolveSlotThinkingLevel("persona");
-    this.syncTranscriptIfDrifted(params.canonicalUserId);
-    this.turnPendingExecutedEvents = [];
-    this.turnDispatchedTicketIds.clear();
-    this.resetTurnCounters();
-    this.agent.state.tools = this.allTools;
-
-    if (params.persistEvent !== false) {
-      const savedEvent = this.repo.appendRawMessage({
-        canonicalUserId: params.canonicalUserId,
-        channel: params.channel,
-        role: "executed_event",
-        content: params.eventSummary,
-        createdAt: Date.now(),
-      });
-      this.agent.state.messages = [
-        ...this.agent.state.messages,
-        rawRecordToAgentMessage(savedEvent, this.repo),
-      ];
-    }
-
-    const startIndex = this.agent.state.messages.length;
-    const startPerf = performance.now();
-    const userPreview = params.eventSummary.replace(/\s+/g, " ").trim().slice(0, 100);
-    const liveTraceId = `live_persona_bg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-
-    this.liveTraceTracker?.start({
-      id: liveTraceId,
-      canonicalUserId: params.canonicalUserId,
-      slot: "persona",
-      provider: resolved.providerSlug,
-      modelId: resolved.model.id,
-      api: String(resolved.model.api),
-      userPreview,
-      startedAt: Date.now(),
-      progressNote: "处理后台事件回复",
-    });
-
-    const telemetry = this.subscribeTurnTelemetry({
-      startIndex,
-      turnStartPerf: startPerf,
-      liveTraceId,
-    });
-
-    const frozenNowMs = Date.now();
-    const frozenEphemeral = buildEphemeralContextBlock({
-      nowMs: frozenNowMs,
-      repo: this.repo,
-      canonicalUserId: params.canonicalUserId,
-      baseTimezone: this.hatoConfig.owner.timezone,
-      quietHours: this.hatoConfig.owner.quiet_hours,
-    });
-    this.lastTimeCardSnapshot = frozenEphemeral.tailText;
-    this.activeTurnTailPinnedOnMessage = true;
-    this.activeTurnEphemeralTail = null;
-    this.activePhotoSender = params.sendPhotoToUser ?? null;
-    this.browserRuntime?.setPhotoSender(
-      params.sendPhotoToUser
-        ? (photo, caption) => params.sendPhotoToUser!(photo, caption)
-        : null,
+  async narrateBackgroundEvent(params: NarrateBackgroundEventParams): Promise<string[]> {
+    return narratePersonaBackgroundEvent(
+      {
+        agent: this.agent,
+        modelRegistry: this.modelRegistry,
+        repo: this.repo,
+        browserRuntime: this.browserRuntime,
+        getHatoConfig: () => this.hatoConfig,
+        getAllTools: () => this.allTools,
+        getLiveTraceTracker: () => this.liveTraceTracker,
+        setActiveTurnOriginChannel: (channel) => {
+          this.activeTurnOriginChannel = channel;
+        },
+        setActivePhotoSender: (sender) => {
+          this.activePhotoSender = sender;
+        },
+        setActiveTurnTailPinnedOnMessage: (pinned) => {
+          this.activeTurnTailPinnedOnMessage = pinned;
+        },
+        setLastTimeCardSnapshot: (snapshot) => {
+          this.lastTimeCardSnapshot = snapshot;
+        },
+        getActiveTurnEphemeralTail: () => this.activeTurnEphemeralTail,
+        setActiveTurnEphemeralTail: (tail) => {
+          this.activeTurnEphemeralTail = tail;
+        },
+        setLastCompletedEphemeralTail: (tail) => {
+          this.lastCompletedEphemeralTail = tail;
+        },
+        clearActiveCallTiming: () => {
+          this.activeCallStartPerf = null;
+          this.activeCallFirstDeltaPerf = null;
+        },
+        clearTurnDispatchedTicketIds: () => {
+          this.turnDispatchedTicketIds.clear();
+        },
+        clearTurnPendingExecutedEvents: () => {
+          this.turnPendingExecutedEvents = [];
+        },
+        resetTurnCounters: () => this.resetTurnCounters(),
+        syncTranscriptIfDrifted: (uid) => this.syncTranscriptIfDrifted(uid),
+        subscribeTurnTelemetry: (p) => this.subscribeTurnTelemetry(p),
+        isPendingTranscriptRefresh: () => this.pendingTranscriptRefresh,
+        isPendingToolSync: () => this.pendingToolSync,
+        clearPendingToolSync: () => {
+          this.pendingToolSync = false;
+        },
+        syncTools: () => this.syncTools(),
+        refreshTranscriptFromDb: () => this.refreshTranscriptFromDb(),
+        pruneTurnPayloadBloat: () => this.pruneTurnPayloadBloat(),
+        flushTurnPendingExecutedEvents: () => this.flushTurnPendingExecutedEvents(),
+      },
+      params,
     );
-
-    let promptErr: unknown = null;
-    try {
-      const attachedImages = params.images?.slice(0, 4) ?? [];
-      const narrationPromptText =
-        params.persistEvent !== false
-          ? `${params.promptInstruction}\n${NARRATION_STYLE_ANCHOR}`
-          : params.promptInstruction;
-      await this.agent.prompt({
-        role: "user",
-        content: [
-          { type: "text", text: narrationPromptText },
-          ...attachedImages,
-          { type: "text", text: frozenEphemeral.tailText },
-        ],
-        timestamp: frozenNowMs,
-      });
-    } catch (err) {
-      promptErr = err;
-    } finally {
-      telemetry.unsubscribe();
-      this.activePhotoSender = null;
-      this.browserRuntime?.setPhotoSender(null);
-      this.activeTurnTailPinnedOnMessage = false;
-      this.activeCallStartPerf = null;
-      this.activeCallFirstDeltaPerf = null;
-      if (!promptErr && !this.agent.state.errorMessage && this.activeTurnEphemeralTail) {
-        this.lastCompletedEphemeralTail = this.activeTurnEphemeralTail;
-      }
-      this.activeTurnEphemeralTail = null;
-      this.turnDispatchedTicketIds.clear();
-      this.resetTurnCounters();
-      this.liveTraceTracker?.finish(liveTraceId);
-    }
-
-    const turnFailure =
-      promptErr ?? (this.agent.state.errorMessage ? new Error(this.agent.state.errorMessage) : null);
-    if (turnFailure) {
-      logWarn("PERSONA", `narrateBackgroundEvent failed: ${summarizeError(turnFailure)}`);
-      const { turnFirstDeltaPerf, totalDecodeMs } = telemetry.getTiming();
-      const latencyMs = Math.max(1, Math.round(performance.now() - startPerf));
-      const ttftMs =
-        turnFirstDeltaPerf !== null ? Math.max(0, Math.round(turnFirstDeltaPerf - startPerf)) : latencyMs;
-      const failedMessages = this.agent.state.messages.slice(startIndex);
-      const { totalUsage, toolCalls } = extractTurnMetrics(failedMessages);
-      const failedMetrics = computeTurnMetrics({
-        inputTokens: totalUsage.input,
-        outputTokens: totalUsage.output,
-        cacheReadTokens: totalUsage.cacheRead,
-        cacheWriteTokens: totalUsage.cacheWrite,
-        latencyMs,
-        ttftMs,
-        decodeMs: totalDecodeMs > 0 ? totalDecodeMs : undefined,
-      });
-      try {
-        this.repo.insertTurnTrace({
-          canonicalUserId: params.canonicalUserId,
-          slot: "persona",
-          provider: resolved.providerSlug,
-          modelId: resolved.model.id,
-          api: String(resolved.model.api),
-          inputTokens: totalUsage.input,
-          outputTokens: totalUsage.output,
-          cacheReadTokens: totalUsage.cacheRead,
-          cacheWriteTokens: totalUsage.cacheWrite,
-          cacheHitRate: failedMetrics.cacheHitRate,
-          ttftMs,
-          tps: failedMetrics.decodeTps,
-          userPreview,
-          recalledIds: [],
-          timeCardText: `${params.promptInstruction}\n[error] ${summarizeError(turnFailure)}`.trim(),
-          toolCalls,
-          steps: buildFailedTraceSteps(failedMessages, turnFailure),
-          latencyMs,
-        });
-      } catch {
-        // Ignore trace persistence failures on background narration errors.
-      }
-      this.turnPendingExecutedEvents = [];
-      if (params.fallbackToSummary === false) {
-        this.refreshTranscriptFromDb();
-        return [];
-      }
-      const fallbackText = (params.fallbackMessage ?? params.eventSummary).trim();
-      if (fallbackText) {
-        const saved = this.repo.appendRawMessage({
-          canonicalUserId: params.canonicalUserId,
-          channel: params.channel,
-          role: "assistant",
-          content: fallbackText,
-          createdAt: Date.now(),
-        });
-        params.onAssistantMessagePersisted?.(saved.id);
-      }
-      this.refreshTranscriptFromDb();
-      return fallbackText ? [fallbackText] : [];
-    }
-
-    const { turnFirstDeltaPerf, totalDecodeMs } = telemetry.getTiming();
-    const latencyMs = Math.max(1, Math.round(performance.now() - startPerf));
-    const ttftMs =
-      turnFirstDeltaPerf !== null ? Math.max(0, Math.round(turnFirstDeltaPerf - startPerf)) : latencyMs;
-
-    const newMessages = this.agent.state.messages.slice(startIndex);
-    const { finalText, totalUsage, toolCalls } = extractTurnMetrics(newMessages);
-    const trimmed = finalText.trim();
-    if (!trimmed && params.fallbackToSummary === false) {
-      this.turnPendingExecutedEvents = [];
-      this.refreshTranscriptFromDb();
-      return [];
-    }
-    if (isNoReplyOutput(trimmed)) {
-      if (params.fallbackToSummary === false) {
-        this.turnPendingExecutedEvents = [];
-        this.refreshTranscriptFromDb();
-        return [NO_REPLY_SENTINEL];
-      }
-    }
-    const reply = (isNoReplyOutput(trimmed) ? "" : trimmed) || params.fallbackMessage || params.eventSummary;
-    const bubbles = splitIntoBubbles(reply, {
-      enabled: this.hatoConfig.gateway.bubbles.enabled,
-      maxPerTurn: this.hatoConfig.gateway.bubbles.max_per_turn,
-      delimiter: this.hatoConfig.gateway.bubbles.delimiter,
-    });
-
-    const persisted = joinPersistedBubbles(bubbles, {
-      enabled: this.hatoConfig.gateway.bubbles.enabled,
-      delimiter: this.hatoConfig.gateway.bubbles.delimiter,
-    });
-    if (persisted) {
-      const saved = this.repo.appendRawMessage({
-        canonicalUserId: params.canonicalUserId,
-        channel: params.channel,
-        role: "assistant",
-        content: persisted,
-        createdAt: Date.now(),
-      });
-      params.onAssistantMessagePersisted?.(saved.id);
-    }
-
-    const metrics = computeTurnMetrics({
-      inputTokens: totalUsage.input,
-      outputTokens: totalUsage.output,
-      cacheReadTokens: totalUsage.cacheRead,
-      cacheWriteTokens: totalUsage.cacheWrite,
-      latencyMs,
-      ttftMs,
-      decodeMs: totalDecodeMs > 0 ? totalDecodeMs : undefined,
-    });
-    this.repo.insertTurnTrace({
-      canonicalUserId: params.canonicalUserId,
-      slot: "persona",
-      provider: resolved.providerSlug,
-      modelId: resolved.model.id,
-      api: String(resolved.model.api),
-      inputTokens: totalUsage.input,
-      outputTokens: totalUsage.output,
-      cacheReadTokens: totalUsage.cacheRead,
-      cacheWriteTokens: totalUsage.cacheWrite,
-      cacheHitRate: metrics.cacheHitRate,
-      ttftMs,
-      tps: metrics.decodeTps,
-      userPreview,
-      recalledIds: [],
-      timeCardText: params.promptInstruction,
-      toolCalls,
-      steps: extractTraceSteps(newMessages),
-      latencyMs,
-    });
-
-    if (this.pendingTranscriptRefresh) {
-      if (this.pendingToolSync) {
-        this.pendingToolSync = false;
-        this.syncTools();
-      }
-      this.turnPendingExecutedEvents = [];
-      this.refreshTranscriptFromDb();
-    } else {
-      this.pruneTurnPayloadBloat();
-      this.flushTurnPendingExecutedEvents();
-    }
-    return bubbles.length > 0 ? bubbles : [reply];
   }
 
   private recordSentFileEvent(params: {
@@ -1516,128 +697,26 @@ export class PersonaRuntime implements IPersonaRuntime {
     if (this.turnPendingExecutedEvents.length === 0) return;
     const pending = this.turnPendingExecutedEvents;
     this.turnPendingExecutedEvents = [];
-    this.agent.state.messages = [
-      ...this.agent.state.messages,
-      ...pending.map((rec) => rawRecordToAgentMessage(rec, this.repo)),
-    ];
+    flushPendingExecutedEventsIntoAgent(this.agent, this.repo, pending);
   }
 
-  private subscribeTurnTelemetry(params: {
-    startIndex: number;
-    turnStartPerf: number;
-    liveTraceId?: string;
-    onToolStart?: (toolName: string) => void;
-    onToolEnd?: (toolName: string, isError: boolean, result: unknown) => void;
-    onAssistantMessageEnd?: (msg: AssistantMessage) => void;
-  }): {
-    unsubscribe: () => void;
-    getTiming: () => { turnFirstDeltaPerf: number | null; totalDecodeMs: number };
-  } {
-    let turnFirstDeltaPerf: number | null = null;
-    let msgStartPerf = params.turnStartPerf;
-    let msgFirstDeltaPerf: number | null = null;
-    let totalDecodeMs = 0;
-
-    const syncLiveTrace = (progressNote?: string) => {
-      if (!this.liveTraceTracker || !params.liveTraceId) return;
-      const agg = aggregateAssistantTraceMetrics(this.agent.state.messages.slice(params.startIndex));
-      this.liveTraceTracker.update(params.liveTraceId, {
-        ...(progressNote !== undefined ? { progressNote } : {}),
-        steps: agg.steps,
-        toolCalls: agg.toolCalls,
-      });
-    };
-
-    const unsubscribe = this.agent.subscribe((ev) => {
-      if (ev.type === "message_start" && ev.message.role === "assistant") {
-        msgStartPerf = this.activeCallStartPerf ?? performance.now();
-        msgFirstDeltaPerf = null;
-        return;
-      }
-
-      if (ev.type === "message_update") {
-        const sub = ev.assistantMessageEvent;
-        const hasDelta =
-          (sub.type === "text_delta" || sub.type === "thinking_delta" || sub.type === "toolcall_delta") &&
-          sub.delta.length > 0;
-        if (hasDelta) {
-          const nowPerf = performance.now();
-          if (turnFirstDeltaPerf === null) turnFirstDeltaPerf = nowPerf;
-          if (msgFirstDeltaPerf === null) msgFirstDeltaPerf = nowPerf;
-        }
-        return;
-      }
-
-      if (ev.type === "tool_execution_start") {
-        params.onToolStart?.(ev.toolName);
-        syncLiveTrace(`正在调用: ${ev.toolName}`);
-        return;
-      }
-
-      if (ev.type === "tool_execution_end") {
-        params.onToolEnd?.(ev.toolName, ev.isError, ev.result);
-        syncLiveTrace();
-        return;
-      }
-
-      if (ev.type === "message_end" && ev.message.role === "assistant") {
-        const msg = ev.message;
-        params.onAssistantMessageEnd?.(msg);
-
-        const nowPerf = performance.now();
-        const callStart = this.activeCallStartPerf ?? msgStartPerf;
-        const callTotalMs = Math.max(1, Math.round(nowPerf - callStart));
-        const effectiveFirstDelta = this.activeCallFirstDeltaPerf ?? msgFirstDeltaPerf;
-        if (turnFirstDeltaPerf === null) turnFirstDeltaPerf = effectiveFirstDelta ?? nowPerf;
-        const callTtftMs =
-          effectiveFirstDelta !== null ? Math.max(0, Math.round(effectiveFirstDelta - callStart)) : callTotalMs;
-        const callDecodeMs =
-          effectiveFirstDelta !== null ? Math.max(1, nowPerf - effectiveFirstDelta) : undefined;
-        if (callDecodeMs !== undefined) {
-          totalDecodeMs += callDecodeMs;
-        }
-        this.activeCallStartPerf = null;
-        this.activeCallFirstDeltaPerf = null;
-        msgFirstDeltaPerf = null;
-
-        const msgTools = msg.content
-          .filter((b): b is Extract<AssistantMessage["content"][number], { type: "toolCall" }> => b.type === "toolCall")
-          .map((b) => b.name);
-
-        console.log(
-          formatLlmTelemetryLog({
-            slot: "persona",
-            provider: msg.provider,
-            modelId: msg.model,
-            responseModel: msg.responseModel,
-            responseId: msg.responseId,
-            api: String(msg.api),
-            stopReason: msg.stopReason,
-            rawStopReason: msg.rawStopReason,
-            errorMessage: msg.errorMessage,
-            thinkingLevel: msg.providerThinkingLevel ?? msg.thinkingLevel,
-            inputTokens: msg.usage.input,
-            outputTokens: msg.usage.output,
-            reasoningTokens: msg.usage.reasoning,
-            cacheReadTokens: msg.usage.cacheRead,
-            cacheWriteTokens: msg.usage.cacheWrite,
-            cacheWrite1hTokens: msg.usage.cacheWrite1h,
-            costTotal: msg.usage.cost.total,
-            ttftMs: callTtftMs,
-            decodeMs: callDecodeMs,
-            latencyMs: callTotalMs,
-            toolCalls: msgTools,
-            timeZone: this.hatoConfig.owner.timezone,
-          }),
-        );
-        syncLiveTrace();
-      }
-    });
-
-    return {
-      unsubscribe,
-      getTiming: () => ({ turnFirstDeltaPerf, totalDecodeMs }),
-    };
+  private subscribeTurnTelemetry(params: SubscribeTurnTelemetryParams): TurnTelemetrySubscription {
+    return subscribeTurnTelemetry(
+      {
+        agent: this.agent,
+        getLiveTraceTracker: () => this.liveTraceTracker,
+        getTimezone: () => this.hatoConfig.owner.timezone,
+        getActiveCallTiming: () => ({
+          startPerf: this.activeCallStartPerf,
+          firstDeltaPerf: this.activeCallFirstDeltaPerf,
+        }),
+        clearActiveCallTiming: () => {
+          this.activeCallStartPerf = null;
+          this.activeCallFirstDeltaPerf = null;
+        },
+      },
+      params,
+    );
   }
 
   /**
@@ -1673,393 +752,27 @@ export class PersonaRuntime implements IPersonaRuntime {
     );
   }
 
-  /**
-   * Cache-safe read-only forked compaction (CodingAgent pattern):
-   * clones the live Persona wire prefix (system prompt, tool declarations, conversation history,
-   * and last completed ephemeral tail) without mutating `this.agent.state.messages`, appends a
-   * single no-tool compaction prompt, and falls back to `curator` if tools/empty output occur.
-   */
-  private async summarizeCompactionByForkingConversation(params: {
+  private summarizeCompactionByForkingConversation(params: {
     canonicalUserId: string;
     previousSummary: string;
     messagesToSummarize: RawMessageRecord[];
   }): Promise<string> {
-    const resolved = this.modelRegistry.resolveSlot("persona");
-    const tz = this.getEffectiveTimezone(params.canonicalUserId);
-
-    const isOwner = params.canonicalUserId === this.hatoConfig.owner.canonical_user_id;
-    const liveMessages = isOwner ? this.agent.state.messages : [];
-    const hasLivePrefix = liveMessages.some((m) => m.role === "system");
-
-    const forkedAgentMessages: AgentMessage[] = [];
-    if (hasLivePrefix) {
-      forkedAgentMessages.push(...liveMessages);
-      const tail = this.lastCompletedEphemeralTail;
-      if (tail) {
-        const anchorMatches =
-          (tail.anchorMessageId !== undefined &&
-            forkedAgentMessages.some(
-              (m) => "id" in m && typeof m.id === "string" && m.id === tail.anchorMessageId,
-            )) ||
-          (tail.anchorAgentIndex !== undefined &&
-            tail.anchorAgentIndex >= 0 &&
-            tail.anchorAgentIndex < forkedAgentMessages.length);
-        if (anchorMatches) {
-          forkedAgentMessages.push({
-            role: "hato_ephemeral_tail",
-            text: tail.tailText,
-            timestamp: tail.timestamp,
-            anchorMessageId: tail.anchorMessageId,
-            anchorAgentIndex: tail.anchorAgentIndex,
-          });
-        }
-      }
-    } else {
-      const leadingSystem = createInitialSystemMessage(
-        buildStaticSystemPrompt(
-          this.basePersonaPrompt,
-          this.repo,
-          this.personalSkillsIndexText,
-          "",
-          this.getBubbleOptions(),
-        ),
-        this.agent.state.tools.map(toToolDeclaration),
-      );
-      if (leadingSystem) {
-        forkedAgentMessages.push(leadingSystem);
-      }
-      if (params.previousSummary.trim()) {
-        forkedAgentMessages.push({
-          role: "hato_compaction_summary",
-          text: params.previousSummary,
-          compactedUntilTs: params.messagesToSummarize[0]?.createdAt ?? Date.now(),
-          timestamp: params.messagesToSummarize[0]?.createdAt ?? Date.now(),
-        });
-      }
-      for (const row of params.messagesToSummarize) {
-        if (row.role === "assistant") {
-          const cleaned = stripErrorInterruptionNotices(row.content);
-          if (!cleaned && row.attachments.length === 0) {
-            continue;
-          }
-          forkedAgentMessages.push(rawRecordToAgentMessage({ ...row, content: cleaned }, this.repo));
-        } else {
-          forkedAgentMessages.push(rawRecordToAgentMessage(row, this.repo));
-        }
-      }
-    }
-
-    const llmMessages: Message[] = convertHatoMessagesToLlm(forkedAgentMessages, {
-      getTimezone: () => tz,
-      gapMarkerThresholdMinutes: this.hatoConfig.context.gap_marker_threshold_minutes,
-      modelApi: resolved.model.api,
-    });
-
-    const lastCompact = params.messagesToSummarize[params.messagesToSummarize.length - 1];
-    const cutoffStamp = lastCompact ? formatLocalDateTime(lastCompact.createdAt, tz).compactStamp : "";
-    const cutoffSnippet = lastCompact?.content.replace(/\s+/g, " ").trim().slice(0, 60) ?? "";
-    const scopeLine =
-      hasLivePrefix && lastCompact
-        ? `- Compaction scope: merge the existing rolling summary (if any) with the ${params.messagesToSummarize.length} earlier messages up through [${cutoffStamp}]${cutoffSnippet ? ` ("${cutoffSnippet}")` : ""}; do NOT include newer messages still kept in the hot zone after that timestamp.`
-        : `- Compaction scope: summarize the ${params.messagesToSummarize.length} historical messages above (including any existing rolling summary).`;
-
-    llmMessages.push({
-      role: "user",
-      content: [
-        "[SYSTEM INTERNAL DIRECTIVE: Context Compaction (NO tools allowed; output plain-text summary ONLY)]",
-        "- This is a read-only branch to generate a rolling transition summary for upcoming turns. NEVER call any tools and NEVER greet or reply to the user.",
-        scopeLine,
-        "- Write in the same language as the conversation, using neutral third-person phrasing (e.g., user / assistant) to record: core topics and progress, explicit user facts/preferences/commitments with timestamps, and unresolved items.",
-        "- Do NOT adopt any persona tone, do NOT fabricate unstated events, keep it under 350 Chinese characters (or equivalent), and output ONLY the summary body.",
-      ].join("\n"),
-      timestamp: Date.now(),
-    });
-
-    const llmContext = normalizeContext({ messages: llmMessages });
-    const apiKey = this.modelRegistry.resolveApiKeyForProvider(resolved.providerSlug);
-    const scopedFetch = this.proxyRouter.createScopedFetch(`llm-calling.${resolved.providerSlug}`);
-
-    const requestedCompactionThinking: ModelThinkingLevel =
-      this.modelRegistry.resolveSlotThinkingLevel("persona");
-    let effectiveCompactionThinking = resolveCachedReasoningFallback(
-      resolved.model,
-      requestedCompactionThinking,
+    return summarizeCompactionByForkingConversation(
+      {
+        agent: this.agent,
+        modelRegistry: this.modelRegistry,
+        proxyRouter: this.proxyRouter,
+        repo: this.repo,
+        googleExplicitCache: this.googleExplicitCache,
+        getHatoConfig: () => this.hatoConfig,
+        getEffectiveTimezone: (uid) => this.getEffectiveTimezone(uid),
+        getBasePersonaPrompt: () => this.basePersonaPrompt,
+        getPersonalSkillsIndexText: () => this.personalSkillsIndexText,
+        getBubbleOptions: () => this.getBubbleOptions(),
+        getLastCompletedEphemeralTail: () => this.lastCompletedEphemeralTail,
+        fallbackToCurator: (p) => this.summarizeCompactionWithCurator(p),
+      },
+      params,
     );
-
-    const callStartPerf = performance.now();
-    let firstDeltaPerf: number | null = null;
-    const prevSummaryChars = params.previousSummary.trim().length;
-    const baseForkSnapshot = [
-      "task: context_compaction",
-      "compaction_mode: reuse_conversation",
-      `forked_live_prefix: ${hasLivePrefix}`,
-      `compacted_messages: ${params.messagesToSummarize.length}`,
-      `timezone: ${tz}`,
-      prevSummaryChars > 0 ? `previous_summary_chars: ${prevSummaryChars}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    let result;
-    try {
-      result = await this.proxyRouter.runWithScope(`llm-calling.${resolved.providerSlug}`, async () => {
-        const stream = streamSimpleWithRetry(
-          () =>
-            this.modelRegistry.models.streamSimple(resolved.model, llmContext, {
-              apiKey,
-              sessionId: params.canonicalUserId,
-              disableContinuation: true,
-              identity: DEFAULT_AGENT_IDENTITY,
-              ...(supportsCustomFetchOption(resolved.model.api) ? { fetch: scopedFetch } : {}),
-              reasoning:
-                effectiveCompactionThinking === "off" ? undefined : effectiveCompactionThinking,
-              onPayload: async (payload, targetModel) => {
-                if (targetModel.api !== "google-generative-ai" || !resolved.explicitCache) {
-                  return undefined;
-                }
-                return this.googleExplicitCache.preparePayload({
-                  model: targetModel,
-                  apiKey,
-                  payload,
-                  ttlMinutes: resolved.cacheTtlMinutes,
-                });
-              },
-            }),
-          {
-            policy: resolveLlmRetryConfig(this.hatoConfig),
-            model: resolved.model,
-            slot: "COMPACTION",
-            onReasoningFallback: (fallbackLevel) => {
-              if (fallbackLevel === effectiveCompactionThinking) {
-                return false;
-              }
-              effectiveCompactionThinking = fallbackLevel;
-              rememberReasoningFallback(
-                resolved.model,
-                requestedCompactionThinking,
-                fallbackLevel,
-              );
-              return true;
-            },
-          },
-        );
-        for await (const ev of stream) {
-          if (
-            firstDeltaPerf === null &&
-            (ev.type === "text_delta" || ev.type === "thinking_delta" || ev.type === "toolcall_delta") &&
-            ev.delta.length > 0
-          ) {
-            firstDeltaPerf = performance.now();
-          }
-        }
-        return stream.result();
-      });
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      if (errMsg.toLowerCase().includes("cachedcontent")) {
-        this.googleExplicitCache.invalidateForModel(resolved.providerSlug, resolved.model.id);
-      }
-      const latencyMs = Math.max(1, Math.round(performance.now() - callStartPerf));
-      try {
-        this.repo.insertTurnTrace({
-          canonicalUserId: params.canonicalUserId,
-          slot: "persona",
-          provider: resolved.providerSlug,
-          modelId: resolved.model.id,
-          api: String(resolved.model.api),
-          inputTokens: 0,
-          outputTokens: 0,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          cacheHitRate: 0,
-          ttftMs: latencyMs,
-          tps: null,
-          userPreview: `[上下文压缩·复用对话] 压缩 ${params.messagesToSummarize.length} 条历史对话`,
-          recalledIds: [],
-          timeCardText: `${baseForkSnapshot}\n[error] ${summarizeError(err)}`,
-          toolCalls: [],
-          steps: buildFailedTraceSteps([], err),
-          latencyMs,
-        });
-      } catch {
-        // Ignore trace DB error
-      }
-      throw err;
-    }
-
-    const nowPerf = performance.now();
-    const latencyMs = Math.max(1, Math.round(nowPerf - callStartPerf));
-    const ttftMs =
-      firstDeltaPerf !== null ? Math.max(0, Math.round(firstDeltaPerf - callStartPerf)) : latencyMs;
-    const decodeMs =
-      firstDeltaPerf !== null ? Math.max(1, nowPerf - firstDeltaPerf) : undefined;
-
-    console.log(
-      formatLlmTelemetryLog({
-        slot: "persona-compact",
-        provider: result.provider,
-        modelId: result.model,
-        responseModel: result.responseModel,
-        responseId: result.responseId,
-        api: String(result.api),
-        stopReason: result.stopReason,
-        rawStopReason: result.rawStopReason,
-        errorMessage: result.errorMessage,
-        thinkingLevel: result.providerThinkingLevel ?? result.thinkingLevel,
-        inputTokens: result.usage.input,
-        outputTokens: result.usage.output,
-        reasoningTokens: result.usage.reasoning,
-        cacheReadTokens: result.usage.cacheRead,
-        cacheWriteTokens: result.usage.cacheWrite,
-        cacheWrite1hTokens: result.usage.cacheWrite1h,
-        costTotal: result.usage.cost.total,
-        ttftMs,
-        decodeMs,
-        latencyMs,
-        timeZone: this.hatoConfig.owner.timezone,
-      }),
-    );
-
-    const metrics = computeTurnMetrics({
-      inputTokens: result.usage.input,
-      outputTokens: result.usage.output,
-      cacheReadTokens: result.usage.cacheRead,
-      cacheWriteTokens: result.usage.cacheWrite,
-      latencyMs,
-      ttftMs,
-      decodeMs,
-    });
-
-    if (result.stopReason === "error" || result.stopReason === "aborted") {
-      if (result.stopReason === "error") {
-        const errMsg = result.errorMessage || "Forked compaction summary generation failed";
-        try {
-          this.repo.insertTurnTrace({
-            canonicalUserId: params.canonicalUserId,
-            slot: "persona",
-            provider: resolved.providerSlug,
-            modelId: result.model || resolved.model.id,
-            api: String(result.api),
-            inputTokens: result.usage.input,
-            outputTokens: result.usage.output,
-            cacheReadTokens: result.usage.cacheRead,
-            cacheWriteTokens: result.usage.cacheWrite,
-            cacheHitRate: metrics.cacheHitRate,
-            ttftMs,
-            tps: metrics.decodeTps,
-            userPreview: `[上下文压缩·复用对话] 压缩 ${params.messagesToSummarize.length} 条历史对话`,
-            recalledIds: [],
-            timeCardText: `${baseForkSnapshot}\n[error] ${summarizeError(errMsg)}`,
-            toolCalls: [],
-            steps: buildFailedTraceSteps([result], errMsg),
-            latencyMs,
-          });
-        } catch {
-          // Ignore trace DB error
-        }
-      }
-      throw new Error(result.errorMessage || "Forked compaction summary generation failed");
-    }
-
-    this.repo.insertTurnTrace({
-      canonicalUserId: params.canonicalUserId,
-      slot: "persona",
-      provider: resolved.providerSlug,
-      modelId: result.model || resolved.model.id,
-      api: String(result.api),
-      inputTokens: result.usage.input,
-      outputTokens: result.usage.output,
-      cacheReadTokens: result.usage.cacheRead,
-      cacheWriteTokens: result.usage.cacheWrite,
-      cacheHitRate: metrics.cacheHitRate,
-      ttftMs,
-      tps: metrics.decodeTps,
-      userPreview: `[上下文压缩·复用对话] 压缩 ${params.messagesToSummarize.length} 条历史对话`,
-      recalledIds: [],
-      timeCardText: baseForkSnapshot,
-      toolCalls: [],
-      steps: extractTraceSteps([result]),
-      latencyMs,
-    });
-
-    const summaryText = extractAssistantText(result).trim();
-    if (!summaryText) {
-      logWarn(
-        "COMPACTION",
-        `reuse_conversation compaction returned empty text (stopReason=${result.stopReason}); falling back to curator slot`,
-      );
-      return this.summarizeCompactionWithCurator(params);
-    }
-    return summaryText;
   }
-}
-
-function extractTurnMetrics(
-  messages: AgentMessage[],
-  skipTextMessages: ReadonlySet<AssistantMessage> = new Set(),
-): {
-  finalText: string;
-  totalUsage: Usage;
-  toolCalls: string[];
-} {
-  const totalUsage: Usage = {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-  const toolCalls: string[] = [];
-  let finalText = "";
-
-  for (const msg of messages) {
-    if (msg.role !== "assistant") continue;
-    totalUsage.input += msg.usage.input;
-    totalUsage.output += msg.usage.output;
-    totalUsage.cacheRead += msg.usage.cacheRead;
-    totalUsage.cacheWrite += msg.usage.cacheWrite;
-    totalUsage.totalTokens += msg.usage.totalTokens;
-    totalUsage.cost.input += msg.usage.cost.input;
-    totalUsage.cost.output += msg.usage.cost.output;
-    totalUsage.cost.cacheRead += msg.usage.cost.cacheRead;
-    totalUsage.cost.cacheWrite += msg.usage.cost.cacheWrite;
-    totalUsage.cost.total += msg.usage.cost.total;
-
-    for (const block of msg.content) {
-      if (block.type === "toolCall") {
-        toolCalls.push(block.name);
-      }
-    }
-    if (!skipTextMessages.has(msg)) {
-      const text = extractAssistantText(msg);
-      if (text) finalText = text;
-    }
-  }
-
-  return { finalText, totalUsage, toolCalls };
-}
-
-function extractAssistantText(msg: AssistantMessage): string {
-  return msg.content
-    .filter((block): block is Extract<AssistantMessage["content"][number], { type: "text" }> => block.type === "text")
-    .map((block) => block.text)
-    .join("");
-}
-
-export function isNoReplyOutput(text: string): boolean {
-  if (!text) return false;
-  const normalized = text.replace(/[`\s]/g, "").toUpperCase();
-  return normalized === "[NO_REPLY]" || normalized === "NO_REPLY";
-}
-
-export function shouldAllowSilentNoReply(userText: string): boolean {
-  const trimmed = userText.trim();
-  if (!trimmed) return true;
-  if (/[?？]/.test(trimmed)) return false;
-  if (/进度|怎么|为什么|啥|什么|吗|呢|行不行|能不能|可以吗|好了没|弄好了/.test(trimmed)) {
-    return false;
-  }
-  if (trimmed.length > 16) return false;
-  return true;
 }

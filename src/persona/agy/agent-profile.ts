@@ -333,6 +333,7 @@ export function renderAgyPersonaWorkspaceFiles(params: {
   personalSkillsIndexText: string;
   bubbles?: BubbleSplitOptions;
   splitTargetBytes?: number;
+  exposedToolNames?: readonly string[];
 }): AgyRenderedWorkspaceFiles {
   const splitTargetBytes = Math.min(
     AGY_RULE_FILE_HARD_LIMIT_BYTES - 1_000,
@@ -418,8 +419,13 @@ export function renderAgyPersonaWorkspaceFiles(params: {
     }
   }
 
+  const finalAgentsMd =
+    params.exposedToolNames && params.exposedToolNames.length > 0
+      ? `${agentsMdContent.trimEnd()}\n\n## Active \`hato_tools\`\nActive \`hato_tools\` in this session: ${[...new Set(params.exposedToolNames)].sort().map((n) => `\`${n}\``).join(", ")}.\n`
+      : agentsMdContent;
+
   const budgetCheck = inspectAgyWorkspaceRuleBudgets([
-    { relativePath: "AGENTS.md", bytes: Buffer.byteLength(agentsMdContent, "utf8") },
+    { relativePath: "AGENTS.md", bytes: Buffer.byteLength(finalAgentsMd, "utf8") },
     ...ruleFiles.map((f) => ({
       relativePath: `.agents/rules/${f.filename}`,
       bytes: f.bytes,
@@ -427,7 +433,7 @@ export function renderAgyPersonaWorkspaceFiles(params: {
   ]);
 
   return {
-    agentsMdContent,
+    agentsMdContent: finalAgentsMd,
     ruleFiles,
     warnings: budgetCheck.warnings,
     stats: budgetCheck.stats,

@@ -1,37 +1,41 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { resolve } from "node:path";
 import type { EventBus } from "../bus/actor-bus.js";
-import {
-  resolveWorkerExecutionMode,
-  resolveWorkerExternalCliConfig,
-  resolveWorkerVmWorkdir,
-  type HatoConfig,
-} from "../config/app.js";
+import type { HatoConfig } from "../config/app.js";
 import type { ModelRegistry } from "../config/models.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
-import {
-  ACTIVE_TICKET_STATUSES,
-  type ActiveTicketsCursor,
-  type HatoRepository,
-} from "../db/repo.js";
-import type { ChannelName, InboundBatch } from "../gateway/types.js";
+import type { TicketActivitySink, WorkerExecutionDispatcher } from "../contracts/worker.js";
+import type { HatoRepository } from "../db/repo.js";
 import {
   buildTicketSummaryView,
-  EXPIRED_CONFIRM_MESSAGE,
-  resolveConfirmActionOptions,
-  resolveFailedConfirmTransition,
-  validateConfirmToken,
   type ConfirmActionDetailedResult,
   type ConfirmActionOptions,
   type GenericConfirmAbortResult,
 } from "../gateway/confirmation.js";
+import type { ChannelName, InboundBatch } from "../gateway/types.js";
 import type { LiveTraceTracker } from "../stats/live-trace.js";
-import { computeTurnMetrics } from "../stats/metrics.js";
 import { logError, logInfo, summarizeError } from "../utils/logger.js";
-import type { TicketActivitySink, WorkerExecutionDispatcher } from "../contracts/worker.js";
-import { isValidCronExpression, nextCronTime } from "./script-scheduler.js";
-import { parseLocalDateTimeToEpochMs } from "../time/clock.js";
+import {
+  abortActiveForUserDetailed as runAbortActiveForUserDetailed,
+  abortTicketDetailed as runAbortTicketDetailed,
+  formatBulkStopMessage,
+  handleConfirmActionDetailed as runConfirmActionDetailed,
+  type BulkTicketAbortResult,
+  type CoordinatorAbortDeps,
+  type TicketAbortOutcome,
+  type TicketAbortResult,
+} from "./coordinator-abort.js";
+import {
+  applyNeedsInputDecision,
+  applyScheduleOpDecision,
+  buildDefaultMandate,
+  buildMandateFromRouterDecision,
+  handleWorkerOutcome as runHandleWorkerOutcome,
+  parseDeliverFilesFromResultJson,
+  recordWorkerTrace as writeWorkerTrace,
+  resolveExternalCliModelId,
+  type RecordWorkerTraceParams,
+} from "./coordinator-mandate.js";
 import type { NeutralRouter } from "./router.js";
 import {
   parseWorkerMandate,
@@ -40,53 +44,12 @@ import {
   type WorkerResult,
 } from "./schema.js";
 
-export type TicketAbortOutcome =
-  | "stopped"
-  | "process_exit_unconfirmed"
-  | "non_cancellable"
-  | "already_finished"
-  | "not_found";
-
-export interface TicketAbortResult {
-  ticketId: string;
-  outcome: TicketAbortOutcome;
-  message: string;
-}
-
-export interface BulkTicketAbortResult {
-  stopped: Array<{ id: string; briefTitle: string }>;
-  nonCancellable: Array<{ id: string; briefTitle: string; message: string }>;
-  exitUnconfirmed?: Array<{ id: string; briefTitle: string; message: string }>;
-}
-
-export function formatBulkStopMessage(
-  stopped: ReadonlyArray<{ id: string; briefTitle: string }>,
-  nonCancellable: ReadonlyArray<{ id: string; briefTitle: string }>,
-  exitUnconfirmed: ReadonlyArray<{ id: string; briefTitle: string }> = [],
-): string {
-  if (stopped.length === 0 && nonCancellable.length === 0) {
-    return "当前没有运行中的后台任务。";
-  }
-  const parts: string[] = [];
-  if (stopped.length > 0) {
-    parts.push(
-      `已停止 ${stopped.length} 个后台任务：${stopped.map((t) => `${t.id} (${t.briefTitle})`).join("、")}`,
-    );
-  }
-  if (exitUnconfirmed.length > 0) {
-    const label = exitUnconfirmed.map((t) => `${t.id} (${t.briefTitle})`).join("、");
-    parts.push(`其中 ${exitUnconfirmed.length} 个任务后台进程退出尚未确认（${label}），请留意残留进程`);
-  }
-  if (nonCancellable.length > 0) {
-    const label = nonCancellable.map((t) => `${t.id} (${t.briefTitle})`).join("、");
-    parts.push(
-      stopped.length > 0
-        ? `另有 ${nonCancellable.length} 个任务已进入不可取消的确认执行阶段（${label}），请等待其完成`
-        : `未停止任何任务：${nonCancellable.length} 个任务已进入不可取消的确认执行阶段（${label}），请等待其完成`,
-    );
-  }
-  return parts.length === 1 && stopped.length > 0 ? parts[0]! : `${parts.join("；")}。`;
-}
+export {
+  formatBulkStopMessage,
+  type BulkTicketAbortResult,
+  type TicketAbortOutcome,
+  type TicketAbortResult,
+};
 
 export interface TicketCoordinatorDeps {
   getHatoConfig: () => HatoConfig;
@@ -139,69 +102,20 @@ export class TicketCoordinator {
     );
   }
 
-  async abortTicketDetailed(ticketId: string): Promise<TicketAbortResult> {
-    if (this.deps.onAbortGenericConfirm) {
-      const genericResult = await this.deps.onAbortGenericConfirm(ticketId);
-      if (genericResult.handled) {
-        this.emitTicketLiveMeta(ticketId);
-        const outcome: TicketAbortOutcome = genericResult.cancelled
-          ? "stopped"
-          : genericResult.reason === "non_cancellable"
-            ? "non_cancellable"
-            : "already_finished";
-        return {
-          ticketId,
-          outcome,
-          message: genericResult.message,
-        };
-      }
-    }
-    const cancelled = this.deps.repo.transitionTicketStatus(ticketId, {
-      fromStatuses: ACTIVE_TICKET_STATUSES,
-      toStatus: "cancelled",
-      patch: {
-        progressNote: "已手动中止任务",
-      },
-    });
-    if (!cancelled) {
-      const row = this.deps.repo.getTicket(ticketId);
-      if (!row) {
-        return {
-          ticketId,
-          outcome: "not_found",
-          message: `未找到工单 ${ticketId}`,
-        };
-      }
-      return {
-        ticketId,
-        outcome: "already_finished",
-        message: `工单 ${ticketId} 已结束（${row.status}）。`,
-      };
-    }
-    this.emitTicketLiveMeta(ticketId);
-    this.waitingWorkspaceAbort.get(ticketId)?.();
-    let processExitUnconfirmed = false;
-    try {
-      const abortRes = await this.deps.dispatcher.abort(ticketId);
-      if (abortRes && abortRes.processExitUnconfirmed === true) {
-        processExitUnconfirmed = true;
-      }
-    } catch (err) {
-      logError("DISPATCH", `abort backend cleanup failed for ${ticketId}`, err);
-      processExitUnconfirmed = true;
-    }
-    if (processExitUnconfirmed) {
-      return {
-        ticketId,
-        outcome: "process_exit_unconfirmed",
-        message: `已中止工单 ${ticketId}，但后台进程退出尚未确认，请留意残留进程。`,
-      };
-    }
+  private getAbortDeps(): CoordinatorAbortDeps {
     return {
-      ticketId,
-      outcome: "stopped",
-      message: `已中止工单 ${ticketId}`,
+      repo: this.deps.repo,
+      dispatcher: this.deps.dispatcher,
+      onAbortGenericConfirm: this.deps.onAbortGenericConfirm,
+      emitTicketLiveMeta: (ticketId) => this.emitTicketLiveMeta(ticketId),
+      abortWaitingWorkspace: (ticketId) => {
+        this.waitingWorkspaceAbort.get(ticketId)?.();
+      },
     };
+  }
+
+  async abortTicketDetailed(ticketId: string): Promise<TicketAbortResult> {
+    return runAbortTicketDetailed(this.getAbortDeps(), ticketId);
   }
 
   async abortTicket(ticketId: string): Promise<string> {
@@ -209,57 +123,7 @@ export class TicketCoordinator {
   }
 
   async abortActiveForUserDetailed(canonicalUserId: string): Promise<BulkTicketAbortResult> {
-    const snapshot: Array<{ id: string; briefTitle: string }> = [];
-    const seenIds = new Set<string>();
-
-    if (typeof this.deps.repo.listAllActiveTickets === "function") {
-      for (const row of this.deps.repo.listAllActiveTickets(canonicalUserId)) {
-        if (seenIds.has(row.id)) continue;
-        seenIds.add(row.id);
-        snapshot.push({ id: row.id, briefTitle: row.briefTitle });
-      }
-    } else {
-      const pageSize = 50;
-      let cursor: ActiveTicketsCursor | undefined;
-      while (true) {
-        const page = this.deps.repo.listActiveTickets(canonicalUserId, pageSize, cursor);
-        if (page.length === 0) break;
-        for (const row of page) {
-          if (seenIds.has(row.id)) continue;
-          seenIds.add(row.id);
-          snapshot.push({ id: row.id, briefTitle: row.briefTitle });
-        }
-        if (page.length < pageSize) break;
-        const last = page[page.length - 1]!;
-        cursor = { updatedAt: last.updatedAt, id: last.id };
-      }
-    }
-
-    const stopped: Array<{ id: string; briefTitle: string }> = [];
-    const nonCancellable: Array<{ id: string; briefTitle: string; message: string }> = [];
-    const exitUnconfirmed: Array<{ id: string; briefTitle: string; message: string }> = [];
-
-    for (const row of snapshot) {
-      const res = await this.abortTicketDetailed(row.id);
-      if (res.outcome === "stopped") {
-        stopped.push({ id: row.id, briefTitle: row.briefTitle });
-      } else if (res.outcome === "process_exit_unconfirmed") {
-        stopped.push({ id: row.id, briefTitle: row.briefTitle });
-        exitUnconfirmed.push({
-          id: row.id,
-          briefTitle: row.briefTitle,
-          message: res.message,
-        });
-      } else if (res.outcome === "non_cancellable") {
-        nonCancellable.push({
-          id: row.id,
-          briefTitle: row.briefTitle,
-          message: res.message,
-        });
-      }
-    }
-
-    return { stopped, nonCancellable, exitUnconfirmed };
+    return runAbortActiveForUserDetailed(this.getAbortDeps(), canonicalUserId);
   }
 
   async abortActiveForUser(
@@ -465,87 +329,20 @@ export class TicketCoordinator {
     approved: boolean,
     tokenOrOptions?: string | ConfirmActionOptions,
   ): Promise<ConfirmActionDetailedResult> {
-    const options = resolveConfirmActionOptions(tokenOrOptions);
-    const current = this.deps.repo.getTicket(ticketId);
-    if (!current) {
-      return {
-        outcome: "not_found",
-        message: `未找到工单 ${ticketId}`,
-      };
-    }
-    if (current.status !== "awaiting_confirm") {
-      return {
-        outcome: "already_finished",
-        message: `工单 ${ticketId} 当前状态为 ${current.status}，无需确认。`,
-      };
-    }
-    if (!validateConfirmToken(current.resultJson, options)) {
-      return {
-        outcome: "expired",
-        message: EXPIRED_CONFIRM_MESSAGE,
-      };
-    }
-
-    if (!approved) {
-      const cancelled = this.deps.repo.transitionTicketStatus(ticketId, {
-        fromStatuses: ["awaiting_confirm"],
-        toStatus: "cancelled",
-        expectedResultJson: current.resultJson ?? null,
-        patch: {
-          progressNote: "用户已取消执行",
-        },
-      });
-      if (!cancelled) {
-        return resolveFailedConfirmTransition(this.deps.repo, ticketId);
-      }
-      this.emitTicketLiveMeta(ticketId);
-      return {
-        outcome: "cancelled",
-        message: `已取消工单 ${ticketId}`,
-      };
-    }
-
-    const claimed = this.deps.repo.transitionTicketStatus(ticketId, {
-      fromStatuses: ["awaiting_confirm"],
-      toStatus: "running",
-      expectedResultJson: current.resultJson ?? null,
-      patch: {
-        progressNote: "用户已确认，恢复执行",
+    return runConfirmActionDetailed(
+      {
+        repo: this.deps.repo,
+        getHatoConfig: this.deps.getHatoConfig,
+        runDetached: this.deps.runDetached,
+        emitTicketLiveMeta: (id) => this.emitTicketLiveMeta(id),
+        trackPending: (p) => this.trackPending(p),
+        runTicketResume: (ctx, mandate, originChannel, userReply, isConfirmed) =>
+          this.runTicketResume(ctx, mandate, originChannel, userReply, isConfirmed),
       },
-    });
-    if (!claimed) {
-      return resolveFailedConfirmTransition(this.deps.repo, ticketId);
-    }
-
-    const cfg = this.deps.getHatoConfig();
-    const mandate =
-      parseWorkerMandate(claimed.mandateJson) ?? buildDefaultMandate(cfg, claimed.id);
-
-    const detach = this.deps.runDetached ?? (<T>(fn: () => T) => fn());
-    const job = detach(() =>
-      this.runTicketResume(
-        {
-          ticketId: claimed.id,
-          canonicalUserId: claimed.canonicalUserId,
-          backend: claimed.backend as any,
-          briefTitle: claimed.briefTitle,
-          contextId: claimed.contextId || `ctx_${claimed.id}`,
-          externalSessionId: claimed.externalSessionId,
-        },
-        mandate,
-        claimed.originChannel as ChannelName,
-        "用户已确认批准该高危操作，请继续完成任务。",
-        true,
-      ).catch((err) => {
-        logError("DISPATCH", `confirmed resume ${ticketId} failed`, err);
-      }),
+      ticketId,
+      approved,
+      tokenOrOptions,
     );
-    this.trackPending(job);
-
-    return {
-      outcome: "approved",
-      message: `已确认执行工单 ${ticketId}`,
-    };
   }
 
   async handleConfirmAction(
@@ -612,111 +409,32 @@ export class TicketCoordinator {
     }
 
     if (decision.decision === "schedule_op") {
-      let applied = false;
-      let invalidSchedule = false;
-      if (decision.target_type === "script") {
-        if (decision.action === "delete") {
-          applied = this.deps.repo.deleteScript(decision.target_id);
-        } else if (decision.action === "pause" || decision.action === "resume") {
-          applied = this.deps.repo.updateScriptSchedule(decision.target_id, {
-            enabled: decision.action === "resume",
-          });
-        } else if (decision.action === "reschedule") {
-          const cron = decision.cron_expr?.trim();
-          const tz = this.deps.getHatoConfig().owner.timezone;
-          if (cron && nextCronTime(cron, Date.now(), tz) !== null) {
-            applied = this.deps.repo.updateScriptSchedule(decision.target_id, { cronExpr: cron });
-          } else {
-            invalidSchedule = true;
-          }
-        }
-      } else if (decision.target_type === "open_loop") {
-        if (decision.action === "reschedule") {
-          const tz = this.deps.getHatoConfig().owner.timezone;
-          const nextDueAt = decision.cron_expr
-            ? resolveNextDueAtFromExpr(decision.cron_expr, tz)
-            : null;
-          if (nextDueAt === null) {
-            invalidSchedule = true;
-          } else {
-            applied = this.deps.repo.updateOpenLoop(decision.target_id, { status: "pending", dueAt: nextDueAt });
-          }
-        } else {
-          const nextStatus =
-            decision.action === "delete"
-              ? "cancelled"
-              : decision.action === "pause"
-                ? "paused"
-                : "pending";
-          applied = this.deps.repo.updateOpenLoopStatus(decision.target_id, nextStatus);
-        }
-      }
-
-      const summary = applied
-        ? `已执行调度修改: ${decision.summary}`
-        : invalidSchedule
-          ? "无效或已过期的调度时间，原计划保持不变"
-          : `未找到目标调度项 (${decision.target_id})，未作变更`;
-
-      const updated = this.deps.repo.transitionTicketStatus(ticketId, {
-        fromStatuses: ["routing"],
-        toStatus: applied ? "done" : "failed",
-        patch: {
-          briefTitle: decision.summary.slice(0, 48),
-          progressNote: summary,
+      await applyScheduleOpDecision(
+        {
+          repo: this.deps.repo,
+          bus: this.deps.bus,
+          getHatoConfig: this.deps.getHatoConfig,
         },
-      });
-      if (!updated) {
-        return;
-      }
-
-      await this.deps.bus.emit({
-        type: "executed_event",
+        ticketId,
         canonicalUserId,
-        channel: originChannel,
-        summary,
-        occurredAtMs: Date.now(),
-      });
+        originChannel,
+        decision,
+      );
       return;
     }
 
     if (decision.decision === "needs_input") {
-      const recentMsgs = this.deps.repo.listRecentMessages(canonicalUserId, 20);
-      const fromMsgId = recentMsgs[0]?.id ?? null;
-      const toMsgId = recentMsgs[recentMsgs.length - 1]?.id ?? null;
-      const updated = this.deps.repo.transitionTicketStatus(ticketId, {
-        fromStatuses: ["routing"],
-        toStatus: "needs_input",
-        patch: {
-          briefTitle: decision.brief_title,
-          contextId: `ctx_${ticketId}`,
-          ...(fromMsgId ? { contextFromMsgId: fromMsgId } : {}),
-          ...(toMsgId ? { contextToMsgId: toMsgId } : {}),
-          progressNote: "等待补充信息",
-          resultJson: JSON.stringify({
-            ticket_id: ticketId,
-            status: "needs_input",
-            narration_hint: decision.question,
-            verbatim_blocks: [],
-            artifacts: [],
-            required_secrets: [],
-            caveats: [],
-            question: decision.question,
-            ...(deliverFiles ? { deliver_files: true } : {}),
-          }),
+      await applyNeedsInputDecision(
+        {
+          repo: this.deps.repo,
+          bus: this.deps.bus,
         },
-      });
-      if (!updated) {
-        return;
-      }
-      await this.deps.bus.emit({
-        type: "ticket_needs_input",
+        ticketId,
         canonicalUserId,
         originChannel,
-        ticketId,
-        briefTitle: decision.brief_title,
-        question: decision.question,
-      });
+        decision,
+        deliverFiles,
+      );
       return;
     }
 
@@ -748,97 +466,29 @@ export class TicketCoordinator {
 
     logInfo("DISPATCH", `ticket=${ticketId} backend=${decision.backend} ctx=${contextId}`);
 
-    const outcome = await this.withSharedWorkspaceLock(
+    const outcome = await this.runTicketExecutionUnderWorkspaceLock({
       ticketId,
+      canonicalUserId,
+      backend: decision.backend,
+      briefTitle: decision.brief_title,
       mandate,
-      async (waited) => {
-        if (waited) {
-          this.deps.repo.updateTicketIfStatus(ticketId, ["running"], {
-            progressNote: `已派发给 ${decision.backend} 执行`,
-          });
-          this.emitTicketLiveMeta(ticketId);
-        }
-
-        const extLiveTraceId =
-          decision.backend !== "builtin-pi" ? `live_worker_${ticketId}` : null;
-        if (extLiveTraceId) {
-          this.deps.liveTraceTracker?.start({
-            id: extLiveTraceId,
+      initialProgressNote: `已派发给 ${decision.backend} 执行`,
+      failurePrefix: "后台执行异常",
+      contextRange: decision.context_range,
+      execute: (callbacks) =>
+        this.deps.dispatcher.execute(
+          {
+            ticketId,
             canonicalUserId,
-            slot: "worker",
-            provider: decision.backend,
-            modelId: decision.backend,
-            api: "worker-cli",
-            userPreview: `[工单 ${ticketId}] ${decision.brief_title}`,
-            startedAt: Date.now(),
-            progressNote: `已派发给 ${decision.backend} 执行`,
-          });
-        }
-
-        let result: WorkerResult;
-        const workerStartPerf = performance.now();
-        try {
-          result = await this.deps.dispatcher.execute(
-            {
-              ticketId,
-              canonicalUserId,
-              backend: decision.backend,
-              briefTitle: decision.brief_title,
-              contextId,
-              externalSessionId: null,
-            },
-            mandate,
-            {
-              onSessionId: (sid) => {
-                this.deps.repo.updateTicketIfStatus(ticketId, ["running"], {
-                  externalSessionId: sid,
-                });
-              },
-              onProgress: (note) => {
-                if (
-                  !this.deps.repo.updateTicketIfStatus(ticketId, ["running"], {
-                    progressNote: note,
-                  })
-                ) {
-                  return;
-                }
-                this.emitTicketLiveMeta(ticketId);
-                if (extLiveTraceId) {
-                  this.deps.liveTraceTracker?.update(extLiveTraceId, { progressNote: note });
-                }
-              },
-            },
-          );
-        } catch (err) {
-          result = {
-            ticket_id: ticketId,
-            status: "failed",
-            narration_hint: `后台执行异常：${summarizeError(err)}`,
-            verbatim_blocks: [],
-            artifacts: [],
-            required_secrets: [],
-            caveats: [summarizeError(err)],
-          };
-        } finally {
-          if (extLiveTraceId) {
-            this.deps.liveTraceTracker?.finish(extLiveTraceId);
-          }
-        }
-
-        this.recordWorkerTrace({
-          ticketId,
-          canonicalUserId,
-          backend: decision.backend,
-          briefTitle: decision.brief_title,
+            backend: decision.backend,
+            briefTitle: decision.brief_title,
+            contextId,
+            externalSessionId: null,
+          },
           mandate,
-          contextRange: decision.context_range,
-          result,
-          latencyMs: Math.max(1, Math.round(performance.now() - workerStartPerf)),
-        });
-
-        return result;
-      },
-    );
+          callbacks,
+        ),
+    });
 
     if (!outcome.executed) {
       return;
@@ -861,33 +511,16 @@ export class TicketCoordinator {
     approvedConfirm = false,
   ): Promise<void> {
     this.emitTicketLiveMeta(ticket.ticketId);
-    const outcome = await this.withSharedWorkspaceLock(
-      ticket.ticketId,
+    const outcome = await this.runTicketExecutionUnderWorkspaceLock({
+      ticketId: ticket.ticketId,
+      canonicalUserId: ticket.canonicalUserId,
+      backend: ticket.backend,
+      briefTitle: ticket.briefTitle,
       mandate,
-      async (waited) => {
-        if (waited) {
-          this.deps.repo.updateTicketIfStatus(ticket.ticketId, ["running"], {
-            progressNote: "正在续跑后台任务",
-          });
-          this.emitTicketLiveMeta(ticket.ticketId);
-        }
-
-        const extLiveTraceId =
-          ticket.backend !== "builtin-pi" ? `live_worker_${ticket.ticketId}` : null;
-        if (extLiveTraceId) {
-          this.deps.liveTraceTracker?.start({
-            id: extLiveTraceId,
-            canonicalUserId: ticket.canonicalUserId,
-            slot: "worker",
-            provider: ticket.backend,
-            modelId: ticket.backend,
-            api: "worker-cli",
-            userPreview: `[工单 ${ticket.ticketId}] ${ticket.briefTitle}`,
-            startedAt: Date.now(),
-            progressNote: "正在续跑后台任务",
-          });
-        }
-
+      initialProgressNote: "正在续跑后台任务",
+      failurePrefix: "工单续跑失败",
+      userReply,
+      execute: (callbacks) => {
         let approvedConfirmKey: string | undefined;
         if (approvedConfirm) {
           const row = this.deps.repo.getTicket(ticket.ticketId);
@@ -902,31 +535,92 @@ export class TicketCoordinator {
             }
           }
         }
+        return this.deps.dispatcher.resume(ticket, mandate, userReply, {
+          ...(approvedConfirm
+            ? {
+                approvedConfirm: true,
+                ...(approvedConfirmKey ? { approvedConfirmKey } : {}),
+              }
+            : {}),
+          ...callbacks,
+        });
+      },
+    });
+
+    if (!outcome.executed) {
+      return;
+    }
+
+    await this.handleWorkerOutcome(
+      ticket.ticketId,
+      ticket.canonicalUserId,
+      originChannel,
+      ticket.briefTitle,
+      outcome.result,
+    );
+  }
+
+  private async runTicketExecutionUnderWorkspaceLock(params: {
+    ticketId: string;
+    canonicalUserId: string;
+    backend: string;
+    briefTitle: string;
+    mandate: WorkerMandate;
+    initialProgressNote: string;
+    failurePrefix: string;
+    contextRange?: { from_msg_id: string; to_msg_id: string };
+    userReply?: string;
+    execute: (callbacks: {
+      onSessionId: (sid: string) => void;
+      onProgress: (note: string) => void;
+    }) => Promise<WorkerResult>;
+  }): Promise<{ executed: true; result: WorkerResult } | { executed: false }> {
+    const cfg = this.deps.getHatoConfig();
+    return this.withSharedWorkspaceLock(
+      params.ticketId,
+      params.mandate,
+      async (waited) => {
+        if (waited) {
+          this.deps.repo.updateTicketIfStatus(params.ticketId, ["running"], {
+            progressNote: params.initialProgressNote,
+          });
+          this.emitTicketLiveMeta(params.ticketId);
+        }
+
+        const extLiveTraceId =
+          params.backend !== "builtin-pi" ? `live_worker_${params.ticketId}` : null;
+        if (extLiveTraceId) {
+          this.deps.liveTraceTracker?.start({
+            id: extLiveTraceId,
+            canonicalUserId: params.canonicalUserId,
+            slot: "worker",
+            provider: params.backend,
+            modelId: resolveExternalCliModelId(cfg, params.backend),
+            api: "worker-cli",
+            userPreview: `[工单 ${params.ticketId}] ${params.briefTitle}`,
+            startedAt: Date.now(),
+            progressNote: params.initialProgressNote,
+          });
+        }
 
         let result: WorkerResult;
         const workerStartPerf = performance.now();
         try {
-          result = await this.deps.dispatcher.resume(ticket, mandate, userReply, {
-            ...(approvedConfirm
-              ? {
-                  approvedConfirm: true,
-                  ...(approvedConfirmKey ? { approvedConfirmKey } : {}),
-                }
-              : {}),
+          result = await params.execute({
             onSessionId: (sid) => {
-              this.deps.repo.updateTicketIfStatus(ticket.ticketId, ["running"], {
+              this.deps.repo.updateTicketIfStatus(params.ticketId, ["running"], {
                 externalSessionId: sid,
               });
             },
             onProgress: (note) => {
               if (
-                !this.deps.repo.updateTicketIfStatus(ticket.ticketId, ["running"], {
+                !this.deps.repo.updateTicketIfStatus(params.ticketId, ["running"], {
                   progressNote: note,
                 })
               ) {
                 return;
               }
-              this.emitTicketLiveMeta(ticket.ticketId);
+              this.emitTicketLiveMeta(params.ticketId);
               if (extLiveTraceId) {
                 this.deps.liveTraceTracker?.update(extLiveTraceId, { progressNote: note });
               }
@@ -934,9 +628,9 @@ export class TicketCoordinator {
           });
         } catch (err) {
           result = {
-            ticket_id: ticket.ticketId,
+            ticket_id: params.ticketId,
             status: "failed",
-            narration_hint: `工单续跑失败：${summarizeError(err)}`,
+            narration_hint: `${params.failurePrefix}：${summarizeError(err)}`,
             verbatim_blocks: [],
             artifacts: [],
             required_secrets: [],
@@ -949,30 +643,19 @@ export class TicketCoordinator {
         }
 
         this.recordWorkerTrace({
-          ticketId: ticket.ticketId,
-          canonicalUserId: ticket.canonicalUserId,
-          backend: ticket.backend,
-          briefTitle: ticket.briefTitle,
-          mandate,
-          userReply,
+          ticketId: params.ticketId,
+          canonicalUserId: params.canonicalUserId,
+          backend: params.backend,
+          briefTitle: params.briefTitle,
+          mandate: params.mandate,
+          ...(params.contextRange ? { contextRange: params.contextRange } : {}),
+          ...(params.userReply !== undefined ? { userReply: params.userReply } : {}),
           result,
           latencyMs: Math.max(1, Math.round(performance.now() - workerStartPerf)),
         });
 
         return result;
       },
-    );
-
-    if (!outcome.executed) {
-      return;
-    }
-
-    await this.handleWorkerOutcome(
-      ticket.ticketId,
-      ticket.canonicalUserId,
-      originChannel,
-      ticket.briefTitle,
-      outcome.result,
     );
   }
 
@@ -1031,87 +714,8 @@ export class TicketCoordinator {
     }
   }
 
-  private recordWorkerTrace(params: {
-    ticketId: string;
-    canonicalUserId: string;
-    backend: string;
-    briefTitle: string;
-    mandate: WorkerMandate;
-    contextRange?: { from_msg_id: string; to_msg_id: string };
-    userReply?: string;
-    result: WorkerResult;
-    latencyMs: number;
-  }): void {
-    const outputParts = [params.result.narration_hint];
-    for (const block of params.result.verbatim_blocks) {
-      outputParts.push(`**${block.title}**\n${block.content}`);
-    }
-    if (params.result.artifacts.length > 0) {
-      outputParts.push(
-        `产物: ${params.result.artifacts.map((a) => `${a.filename} (${a.path})`).join(", ")}`,
-      );
-    }
-    if (params.result.caveats.length > 0) {
-      outputParts.push(`注意: ${params.result.caveats.join("；")}`);
-    }
-    const outputText = outputParts.filter(Boolean).join("\n\n").trim();
-
-    const workerTrace = params.result.trace;
-    const steps =
-      workerTrace && workerTrace.steps.length > 0
-        ? workerTrace.steps
-        : [
-            {
-              step: 1,
-              kind: "assistant" as const,
-              text: outputText || `status=${params.result.status}`,
-              stopReason: params.result.status === "failed" ? "error" : "stop",
-              toolCalls: [],
-            },
-          ];
-
-    const workerMetrics = workerTrace
-      ? computeTurnMetrics({
-          inputTokens: workerTrace.inputTokens,
-          outputTokens: workerTrace.outputTokens,
-          cacheReadTokens: workerTrace.cacheReadTokens,
-          cacheWriteTokens: workerTrace.cacheWriteTokens,
-          latencyMs: params.latencyMs,
-        })
-      : null;
-
-    this.deps.repo.insertTurnTrace({
-      canonicalUserId: params.canonicalUserId,
-      slot: "worker",
-      provider: workerTrace?.provider ?? params.backend,
-      modelId: workerTrace?.modelId ?? params.backend,
-      api: workerTrace?.api ?? "worker-cli",
-      inputTokens: workerTrace?.inputTokens ?? 0,
-      outputTokens: workerTrace?.outputTokens ?? 0,
-      cacheReadTokens: workerTrace?.cacheReadTokens ?? 0,
-      cacheWriteTokens: workerTrace?.cacheWriteTokens ?? 0,
-      cacheHitRate: workerMetrics?.cacheHitRate ?? 0,
-      ttftMs: null,
-      tps: null,
-      userPreview: `[工单 ${params.ticketId}] ${params.briefTitle}`,
-      recalledIds: [],
-      timeCardText: [
-        `ticket_id: ${params.ticketId}`,
-        `backend: ${params.backend}`,
-        `status: ${params.result.status}`,
-        `workspace_mode: ${params.mandate.workspace_mode}`,
-        `workspace_dir: ${params.mandate.workspace_dir}`,
-        params.contextRange
-          ? `context_range: ${params.contextRange.from_msg_id} .. ${params.contextRange.to_msg_id}`
-          : "",
-        params.userReply ? `user_reply: ${params.userReply}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n"),
-      toolCalls: workerTrace?.toolCalls ?? [],
-      steps,
-      latencyMs: params.latencyMs,
-    });
+  private recordWorkerTrace(params: RecordWorkerTraceParams): void {
+    writeWorkerTrace(this.deps.repo, this.deps.getHatoConfig(), params);
   }
 
   private async handleWorkerOutcome(
@@ -1121,165 +725,17 @@ export class TicketCoordinator {
     briefTitle: string,
     result: WorkerResult,
   ): Promise<void> {
-    const { trace: _trace, ...persistedResult } = result;
-    const confirmToken =
-      result.status === "awaiting_confirm" ? randomBytes(4).toString("hex") : undefined;
-    const resultPayload = confirmToken
-      ? { ...persistedResult, confirm_token: confirmToken }
-      : persistedResult;
-    const updated = this.deps.repo.transitionTicketStatus(ticketId, {
-      fromStatuses: ["running"],
-      toStatus: result.status,
-      patch: {
-        progressNote: result.narration_hint.slice(0, 120),
-        resultJson: JSON.stringify(resultPayload),
+    await runHandleWorkerOutcome(
+      {
+        repo: this.deps.repo,
+        bus: this.deps.bus,
+        emitTicketLiveMeta: (id) => this.emitTicketLiveMeta(id),
       },
-    });
-    if (!updated) {
-      this.emitTicketLiveMeta(ticketId);
-      return;
-    }
-    this.emitTicketLiveMeta(ticketId);
-
-    if (result.status === "needs_input") {
-      await this.deps.bus.emit({
-        type: "ticket_needs_input",
-        canonicalUserId,
-        originChannel,
-        ticketId,
-        briefTitle,
-        question: result.question || result.narration_hint,
-      });
-      return;
-    }
-
-    if (result.status === "awaiting_confirm") {
-      await this.deps.bus.emit({
-        type: "ticket_confirm_required",
-        canonicalUserId,
-        originChannel,
-        ticketId,
-        briefTitle,
-        promptText: result.confirm_action || result.narration_hint,
-      });
-      return;
-    }
-
-    await this.deps.bus.emit({
-      type: "ticket_result",
+      ticketId,
       canonicalUserId,
       originChannel,
       briefTitle,
       result,
-    });
+    );
   }
-}
-
-function parseDeliverFilesFromResultJson(resultJson: string | null | undefined): boolean {
-  if (!resultJson) return false;
-  try {
-    const parsed = JSON.parse(resultJson) as { deliver_files?: unknown };
-    return parsed.deliver_files === true;
-  } catch {
-    return false;
-  }
-}
-
-function buildDefaultMandate(cfg: HatoConfig, ticketId: string): WorkerMandate {
-  const extCfg = resolveWorkerExternalCliConfig(cfg);
-  return {
-    workspace_mode: "isolated",
-    workspace_dir: resolve(cfg.paths.workspaces_dir, ticketId),
-    is_host_repo: false,
-    network: "egress",
-    timeout_ms: extCfg.timeoutMs,
-    idle_timeout_ms: extCfg.idleTimeoutMs,
-    skills: [],
-    allowed_mcp_servers: [],
-    confirm_before: [],
-  };
-}
-
-function buildMandateFromRouterDecision(
-  cfg: HatoConfig,
-  ticketId: string,
-  decision: Extract<RouterDecision, { decision: "ticket" }>,
-): WorkerMandate {
-  const extCfg = resolveWorkerExternalCliConfig(cfg);
-  const executionMode = resolveWorkerExecutionMode(cfg);
-
-  if (executionMode === "vm_unrestricted") {
-    const vmWorkdir = resolveWorkerVmWorkdir(cfg);
-    return {
-      workspace_mode: "host_repo",
-      workspace_dir: vmWorkdir,
-      is_host_repo: false,
-      network: "egress",
-      timeout_ms: extCfg.timeoutMs,
-      idle_timeout_ms: extCfg.idleTimeoutMs,
-      skills: decision.skills ?? [],
-      allowed_mcp_servers: decision.allowed_mcp_servers ?? [],
-      confirm_before: decision.confirm_before ?? [],
-      execution_mode: "vm_unrestricted",
-    };
-  }
-
-  let workspaceDir = resolve(cfg.paths.workspaces_dir, ticketId);
-  let isHostRepo = false;
-
-  if (decision.workspace_mode === "host_repo" && decision.repo_path?.trim()) {
-    const candidate = resolve(decision.repo_path.trim());
-    if (existsSync(candidate)) {
-      let realCandidate = candidate;
-      try {
-        realCandidate = realpathSync(candidate);
-      } catch {
-        realCandidate = candidate;
-      }
-      const allowed = extCfg.allowedRepos.some((rawRoot) => {
-        const root = resolve(rawRoot);
-        let realRoot = root;
-        try {
-          if (existsSync(root)) realRoot = realpathSync(root);
-        } catch {
-          realRoot = root;
-        }
-        return realCandidate === realRoot || realCandidate.startsWith(realRoot + sep);
-      });
-      if (allowed) {
-        workspaceDir = realCandidate;
-        isHostRepo = true;
-      }
-    }
-  }
-
-  return {
-    workspace_mode: isHostRepo ? "host_repo" : "isolated",
-    workspace_dir: workspaceDir,
-    is_host_repo: isHostRepo,
-    network: decision.network ?? "egress",
-    timeout_ms: extCfg.timeoutMs,
-    idle_timeout_ms: extCfg.idleTimeoutMs,
-    skills: decision.skills ?? [],
-    allowed_mcp_servers: decision.allowed_mcp_servers ?? [],
-    confirm_before: decision.confirm_before ?? [],
-  };
-}
-
-function resolveNextDueAtFromExpr(expr: string, timeZone: string, nowMs = Date.now()): number | null {
-  const trimmed = expr.trim();
-  if (!trimmed) return null;
-
-  if (isValidCronExpression(trimmed)) {
-    return nextCronTime(trimmed, nowMs, timeZone);
-  }
-
-  // Date.parse normalizes impossible dates, e.g. February 30. Reject them before
-  // timezone conversion so a mistyped date can never silently move a reminder.
-  const parts = /^(\d{4})-(\d{2})-(\d{2})(?:$|[ T])/.exec(trimmed);
-  if (!parts) return null;
-  const date = new Date(Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3])));
-  if (date.toISOString().slice(0, 10) !== trimmed.slice(0, 10)) return null;
-  const parsed = parseLocalDateTimeToEpochMs(trimmed, timeZone);
-  return parsed !== null && parsed > nowMs ? parsed : null;
 }

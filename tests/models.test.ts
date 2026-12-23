@@ -631,15 +631,16 @@ supportsStore = false
     });
 
     // End-to-end verification with pi-ai's convertMessages: role must be "system", not "developer"
+    const { normalizeContext } = await import("@earendil-works/pi-ai");
     const completionsMod = await import("@earendil-works/pi-ai/api/openai-completions");
     const messages = completionsMod.convertMessages(
       defaultResolved.model as Parameters<typeof completionsMod.convertMessages>[0],
-      {
+      normalizeContext({
         messages: [
           { role: "system", content: "You are a helpful assistant.", timestamp: Date.now() },
           { role: "user", content: "hi", timestamp: Date.now() },
         ],
-      },
+      }),
       {
         supportsDeveloperRole: defaultResolved.model.compat?.supportsDeveloperRole,
         supportsMidConvoSystemMessages: false,

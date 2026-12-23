@@ -5,6 +5,7 @@ import type { HatoConfig } from "../config/app.js";
 import type { HatoRepository } from "../db/repo.js";
 import { formatLocalDateTime, parseLocalDateTimeToEpochMs } from "../time/clock.js";
 import { logWarn, summarizeError } from "../utils/logger.js";
+import { signalProcessTree } from "../utils/process-tree.js";
 
 const WEEKDAY_INDEX: Record<string, number> = {
   周日: 0,
@@ -548,18 +549,19 @@ async function defaultExecuteScript(
     let stderrTail = "";
     let stoppedReason = "";
     let outputBytes = 0;
+    let settled = false;
+    const finish = (result: ScriptExecutionResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      resolveRun(result);
+    };
     const stop = (reason: string) => {
       if (stoppedReason) return;
       stoppedReason = reason;
       if (!child.pid) return;
-      try {
-        if (grouped) process.kill(-child.pid, "SIGKILL");
-        else child.kill("SIGKILL");
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "ESRCH") {
-          logWarn("SCRIPT", `could not stop script process: ${summarizeError(err)}`);
-        }
-      }
+      signalProcessTree(child, "SIGKILL", { hasOwnProcessGroup: grouped });
     };
     const receive = (chunk: string, stderr: boolean) => {
       outputBytes += Buffer.byteLength(chunk);
@@ -574,13 +576,18 @@ async function defaultExecuteScript(
     );
     signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) onAbort();
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => receive(chunk, false));
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => receive(chunk, true));
-    child.once("error", (err) => { stoppedReason ||= err.message; });
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => receive(chunk, false));
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => receive(chunk, true));
+    child.once("error", (err) => {
+      stoppedReason ||= err.message;
+      finish({ exitCode: 1, stdoutTail, stderrTail: stoppedReason });
+    });
     child.once("close", (code) => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
-      resolveRun({ exitCode: stoppedReason ? 1 : code ?? 1, stdoutTail, stderrTail: stoppedReason || stderrTail });
+      finish({
+        exitCode: stoppedReason ? 1 : code ?? 1,
+        stdoutTail,
+        stderrTail: stoppedReason || stderrTail,
+      });
     });
   });
 }

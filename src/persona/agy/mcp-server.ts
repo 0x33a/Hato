@@ -5,20 +5,37 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { HATO_VERSION } from "../../version.js";
+import { timingSafeTokenEqual } from "../../web-console/http-utils.js";
+
+const MAX_MCP_TRANSPORTS = 32;
 
 export const AGY_CORE_TOOL_NAMES = new Set([
   "recall_memory",
   "search_past_sessions",
   "web_search",
   "web_fetch",
+  "browser_task",
   "delegate",
+  "image_gen",
   "inspect_tickets",
   "cancel_ticket",
   "send_file",
   "send_message",
   "read_artifact",
+  "read_skill",
+  "notebook_save",
+  "notebook_search",
+  "notebook_read",
+  "notebook_manage",
+  "sticker_search",
+  "send_sticker",
+  "save_sticker",
+  "collect_stickers",
+  "render_markdown_image",
   "schedule_care",
   "list_schedules",
+  "set_schedule_override",
+  "date_math",
   "self_config",
   "agy_usage",
 ]);
@@ -174,15 +191,29 @@ export class HatoToolsHttpMcpServer {
   }
 
   async handleHttpRequest(req: Request): Promise<Response> {
-    const auth = req.headers.get("authorization");
-    if (auth !== `Bearer ${this.bearerToken}`) {
+    const auth = req.headers.get("authorization") ?? "";
+    const providedToken = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    if (!providedToken || !timingSafeTokenEqual(providedToken, this.bearerToken)) {
       return new Response("Unauthorized", { status: 401 });
     }
 
-    const sid = req.headers.get("mcp-session-id");
-    if (sid && this.transports.has(sid)) {
-      const res = await this.transports.get(sid)!.handleRequest(req);
+    const sid = req.headers.get("mcp-session-id")?.trim();
+    if (sid) {
+      const existing = this.transports.get(sid);
+      if (!existing) {
+        return new Response("Session not found", { status: 404 });
+      }
+      const res = await existing.handleRequest(req);
       return this.finalizeHttpResponse(req, res);
+    }
+
+    if (this.transports.size >= MAX_MCP_TRANSPORTS) {
+      const oldestKey = this.transports.keys().next().value;
+      if (oldestKey !== undefined) {
+        const oldest = this.transports.get(oldestKey);
+        this.transports.delete(oldestKey);
+        await oldest?.close().catch(() => undefined);
+      }
     }
 
     const transport = new WebStandardStreamableHTTPServerTransport({

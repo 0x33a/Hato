@@ -51,9 +51,9 @@ worker = "faux-provider/faux-model-1"
 
 [providers]
 `;
-  const baseCfg = createDefaultHatoConfig(dir);
+  const baseCfg = createDefaultHatoConfig();
   baseCfg.memory.provider = "memoryecho";
-  baseCfg.memory.curator.enabled = true;
+  baseCfg.memory.curator!.enabled = true;
   writeHatoConfig(hatoTomlPath, baseCfg);
   writeFileSync(modelsTomlPath, modelsToml, "utf8");
   const prevFauxKey = process.env.FAUX_KEY;
@@ -261,7 +261,7 @@ test("P1-1: pre-upgrade degraded record with externalMemoryId skips retry & /for
         ...env.hatoConfig.memory,
         provider: "memoryecho" as const,
         memoryecho: {
-          ...env.hatoConfig.memory.memoryecho,
+          ...env.hatoConfig.memory.memoryecho!,
           enabled: true,
           base_url: urlB,
           auto_create_vaults: false,
@@ -347,7 +347,7 @@ test("P1-1: pre-upgrade degraded record with externalMemoryId skips retry & /for
         ...env.hatoConfig.memory,
         provider: "memoryecho" as const,
         memoryecho: {
-          ...env.hatoConfig.memory.memoryecho,
+          ...env.hatoConfig.memory.memoryecho!,
           enabled: true,
           base_url: urlA,
           auto_create_vaults: false,

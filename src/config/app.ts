@@ -6,6 +6,7 @@ import { Value } from "@sinclair/typebox/value";
 import { parse as parseToml } from "smol-toml";
 import type { RetryPolicyConfig } from "../utils/retry.js";
 import { DEFAULT_LLM_RETRY_CONFIG, type LlmRetryConfig } from "../utils/llm-retry.js";
+import type { SharedHatoConfig } from "../contracts/console-api.js";
 
 export const ProxyRuleSchema = Type.Object({
   name: Type.String({ minLength: 1 }),
@@ -353,6 +354,16 @@ export type WebBrowserConfig = Static<typeof WebBrowserConfigSchema>;
 export type WebConsoleConfig = Static<typeof WebConsoleConfigSchema>;
 export type HatoConfig = Static<typeof HatoConfigSchema>;
 
+// Compile-time SSOT drift guard between backend TypeBox schema and frontend shared contract.
+type _AssertHatoConfigMatchesShared<
+  T extends SharedHatoConfig,
+  U extends HatoConfig,
+> = [T, U];
+export type _HatoConfigContractCheck = _AssertHatoConfigMatchesShared<
+  HatoConfig,
+  SharedHatoConfig
+>;
+
 export const HATO_CONFIG_DEFAULTS = {
   paths: {
     sqlite: "./data/hato.db",
@@ -366,7 +377,7 @@ export const HATO_CONFIG_DEFAULTS = {
   },
   owner: {
     canonicalUserId: "owner",
-    proactiveChannel: "tg" as const,
+    proactiveChannel: "last_active" as const,
     quietHours: { start: "00:00", end: "00:00" },
   },
   web: {

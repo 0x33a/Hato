@@ -1,10 +1,13 @@
+import { randomBytes, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { openDatabase } from "../db/client.js";
 import { HatoRepository } from "../db/repo.js";
 import { HATO_VERSION } from "../version.js";
+import { timingSafeTokenEqual } from "../web-console/http-utils.js";
 import {
   computeContextToken,
   expandEarlierContext,
@@ -132,6 +135,134 @@ export function createScopedContextMcpServer(params: {
   });
 
   return server;
+}
+
+const MAX_CONTEXT_HTTP_TRANSPORTS = 16;
+
+export interface HttpContextMcpSpec {
+  type: "http";
+  url: string;
+  headers: Array<{ name: string; value: string }>;
+}
+
+/**
+ * In-process loopback HTTP MCP server (`127.0.0.1:0` + ephemeral Bearer token) exposing
+ * `read_task_context` and `expand_earlier_context` for one ticket without leaking
+ * SQLite paths or signing secrets to external worker CLIs.
+ */
+export class ScopedContextHttpMcpServer {
+  private readonly bearerToken = randomBytes(24).toString("hex");
+  private readonly transports = new Map<string, WebStandardStreamableHTTPServerTransport>();
+  private readonly server: ReturnType<typeof Bun.serve>;
+  private closed = false;
+
+  constructor(
+    private readonly options: {
+      repo: HatoRepository;
+      allowedContextId: string;
+      timezone?: string;
+      lookback?: ContextLookbackLimits;
+    },
+  ) {
+    this.server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      idleTimeout: 0,
+      fetch: (req) => this.handleHttpRequest(req),
+    });
+  }
+
+  getPort(): number {
+    return this.server.port ?? 0;
+  }
+
+  getUrl(): string {
+    return `http://127.0.0.1:${this.getPort()}/mcp`;
+  }
+
+  getBearerToken(): string {
+    return this.bearerToken;
+  }
+
+  getSpec(): HttpContextMcpSpec {
+    return {
+      type: "http",
+      url: this.getUrl(),
+      headers: [{ name: "Authorization", value: `Bearer ${this.bearerToken}` }],
+    };
+  }
+
+  private finalizeResponse(req: Request, res: Response): Response {
+    const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+    if (req.method !== "GET" && !contentType.includes("text/event-stream")) {
+      const headers = new Headers(res.headers);
+      headers.set("Connection", "close");
+      return new Response(res.body, {
+        status: res.status,
+        statusText: res.statusText,
+        headers,
+      });
+    }
+    return res;
+  }
+
+  async handleHttpRequest(req: Request): Promise<Response> {
+    if (this.closed) {
+      return new Response("Gone", { status: 410 });
+    }
+    const auth = req.headers.get("authorization") ?? "";
+    const provided = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    if (!provided || !timingSafeTokenEqual(provided, this.bearerToken)) {
+      return new Response("Unauthorized", { status: 401 });
+    }
+
+    const sid = req.headers.get("mcp-session-id")?.trim();
+    if (sid) {
+      const existing = this.transports.get(sid);
+      if (!existing) {
+        return new Response("Session not found", { status: 404 });
+      }
+      const res = await existing.handleRequest(req);
+      return this.finalizeResponse(req, res);
+    }
+
+    if (this.transports.size >= MAX_CONTEXT_HTTP_TRANSPORTS) {
+      const oldestKey = this.transports.keys().next().value;
+      if (oldestKey !== undefined) {
+        const oldest = this.transports.get(oldestKey);
+        this.transports.delete(oldestKey);
+        await oldest?.close().catch(() => undefined);
+      }
+    }
+
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: () => randomUUID(),
+      enableJsonResponse: true,
+      onsessioninitialized: (newSid) => {
+        this.transports.set(newSid, transport);
+      },
+      onsessionclosed: (closedSid) => {
+        this.transports.delete(closedSid);
+      },
+    });
+    const mcp = createScopedContextMcpServer(this.options);
+    await mcp.connect(transport);
+    const res = await transport.handleRequest(req);
+    return this.finalizeResponse(req, res);
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    const toClose = [...this.transports.values()];
+    this.transports.clear();
+    await Promise.allSettled(toClose.map((t) => t.close()));
+    try {
+      this.server.stop(true);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 async function runCliEntrypoint(): Promise<void> {

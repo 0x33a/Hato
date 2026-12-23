@@ -13,6 +13,7 @@ import {
   type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
 import { resolveSystemHomeDir } from "../../config/paths.js";
+import { terminateProcessTree } from "../../utils/process-tree.js";
 import { logWarn, summarizeError } from "../../utils/logger.js";
 import { isSensitiveFilePath } from "../../utils/sensitive-path.js";
 import { HATO_VERSION } from "../../version.js";
@@ -111,27 +112,66 @@ export function buildCleanAgyEnv(
   return env;
 }
 
-export function isHatoToolsPermissionRequest(toolCall: Record<string, unknown>): boolean {
-  // agy 1.5.31 puts the server identity in rawInput, not in the MCP tool title.
-  if (typeof toolCall.title === "string" && toolCall.title.startsWith("MCP Tool ")) {
-    const input = toolCall.rawInput as Record<string, unknown> | undefined;
-    return (
-      input?.ServerName === "hato_tools" &&
-      typeof input.ToolName === "string" &&
-      input.ToolName.length > 0 &&
-      toolCall.title === `MCP Tool ${input.ToolName}`
-    );
+const DANGEROUS_TOOL_KINDS = new Set(["execute", "edit", "delete", "move"]);
+const LEGACY_HATO_TOOL_TITLE_RE = /^(?:run\s+)?mcp_hato_tools_([a-z0-9_]+)$/i;
+const LEGACY_HATO_TOOL_NAME_RE = /^mcp_hato_tools_([a-z0-9_]+)$/i;
+
+export function extractHatoToolNameFromPermissionRequest(
+  toolCall: Record<string, unknown>,
+): string | null {
+  const name = typeof toolCall.name === "string" ? toolCall.name.trim() : "";
+  const toolName = typeof toolCall.toolName === "string" ? toolCall.toolName.trim() : "";
+  const title = typeof toolCall.title === "string" ? toolCall.title.trim() : "";
+
+  if (MUTATING_OR_EXEC_TOOL_RE.test(name) || MUTATING_OR_EXEC_TOOL_RE.test(toolName)) {
+    return null;
   }
 
-  const title = typeof toolCall.title === "string" ? toolCall.title.toLowerCase() : "";
-  const name = typeof toolCall.name === "string" ? toolCall.name.toLowerCase() : "";
-  const toolName = typeof toolCall.toolName === "string" ? toolCall.toolName.toLowerCase() : "";
-  return (
-    title.includes("mcp_hato_tools_") ||
-    title.startsWith("hato_tools") ||
-    name.startsWith("mcp_hato_tools_") ||
-    toolName.startsWith("mcp_hato_tools_")
-  );
+  // agy 1.5.31 puts the server identity in rawInput (and labels MCP calls with kind="execute").
+  if (typeof toolCall.title === "string" && toolCall.title.startsWith("MCP Tool ")) {
+    const input = toolCall.rawInput;
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return null;
+    }
+    const rec = input as Record<string, unknown>;
+    if (
+      rec.ServerName === "hato_tools" &&
+      typeof rec.ToolName === "string" &&
+      /^[a-z0-9_]+$/i.test(rec.ToolName) &&
+      toolCall.title === `MCP Tool ${rec.ToolName}`
+    ) {
+      return rec.ToolName;
+    }
+    return null;
+  }
+
+  const kind = typeof toolCall.kind === "string" ? toolCall.kind.toLowerCase() : "";
+  if (DANGEROUS_TOOL_KINDS.has(kind)) {
+    return null;
+  }
+
+  const nameMatch = LEGACY_HATO_TOOL_NAME_RE.exec(name);
+  if (nameMatch?.[1]) return nameMatch[1];
+
+  const toolNameMatch = LEGACY_HATO_TOOL_NAME_RE.exec(toolName);
+  if (toolNameMatch?.[1]) return toolNameMatch[1];
+
+  const titleMatch = LEGACY_HATO_TOOL_TITLE_RE.exec(title);
+  if (titleMatch?.[1]) return titleMatch[1];
+
+  return null;
+}
+
+export function isHatoToolsPermissionRequest(
+  toolCall: Record<string, unknown>,
+  allowedToolNames?: ReadonlySet<string>,
+): boolean {
+  const extracted = extractHatoToolNameFromPermissionRequest(toolCall);
+  if (!extracted) return false;
+  if (allowedToolNames && !allowedToolNames.has(extracted)) {
+    return false;
+  }
+  return true;
 }
 
 const READONLY_PATH_INPUT_KEYS = [
@@ -218,11 +258,12 @@ export function evaluateAcpPermissionRequest(params: {
   allowBuiltinTools: boolean;
   allowedReadonlyPaths: readonly string[];
   workspaceDir: string;
+  allowedHatoToolNames?: ReadonlySet<string>;
 }): { allowed: boolean; reason: string; toolLabel: string } {
-  const { toolCall, allowBuiltinTools, allowedReadonlyPaths, workspaceDir } = params;
+  const { toolCall, allowBuiltinTools, allowedReadonlyPaths, workspaceDir, allowedHatoToolNames } = params;
   const toolLabel = extractPermissionToolLabel(toolCall);
 
-  if (isHatoToolsPermissionRequest(toolCall)) {
+  if (isHatoToolsPermissionRequest(toolCall, allowedHatoToolNames)) {
     return { allowed: true, reason: "hato_tools", toolLabel };
   }
   if (allowBuiltinTools) {
@@ -329,6 +370,7 @@ export interface PersonaAcpSessionOptions {
   customEnv?: Record<string, string>;
   acpLogFilePath?: string;
   onModelGenerationActivity?: () => void;
+  getAllowedHatoToolNames?: () => ReadonlySet<string>;
 }
 
 const ACP_EXECUTOR_ERROR_RE =
@@ -513,6 +555,10 @@ export class PersonaAcpSession {
     return this.inFlightCount > 0;
   }
 
+  get inFlightPromptCount(): number {
+    return this.inFlightCount;
+  }
+
   get currentPromptSeq(): number {
     return this.activePromptSeq;
   }
@@ -635,6 +681,7 @@ export class PersonaAcpSession {
           allowBuiltinTools: this.allowBuiltinTools,
           allowedReadonlyPaths: this.allowedReadonlyPaths,
           workspaceDir: this.options.workspaceDir,
+          allowedHatoToolNames: this.options.getAllowedHatoToolNames?.(),
         });
         if (decision.allowed) {
           const allowOpt =
@@ -1019,26 +1066,11 @@ export class PersonaAcpSession {
       }
     }
     if (child && child.exitCode === null && !child.killed) {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        return;
-      }
-      await new Promise<void>((resolve) => {
-        const t = setTimeout(() => {
-          try {
-            child.kill("SIGKILL");
-          } catch {
-            // ignore
-          }
-          resolve();
-        }, 2000);
-        t.unref();
-        child.once("exit", () => {
-          clearTimeout(t);
-          resolve();
-        });
-      });
+      await terminateProcessTree(child, {
+        graceMs: 2000,
+        postKillWaitMs: 300,
+        unrefTimers: true,
+      }).done;
     }
   }
 }

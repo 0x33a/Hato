@@ -584,12 +584,28 @@ name = "M"
       expect(listJson.entries.some((e) => e.id === entryId)).toBe(true);
       expect(listJson.stats.total).toBe(1);
 
-      // Image endpoint with ?token= query auth (for <img> tags)
+      // Image endpoint uses HttpOnly HMAC session cookie (rejects raw ?token= query auth)
+      const sessionRes = await fetch(`${base}/api/auth/session`, {
+        method: "POST",
+        headers: authHeaders,
+      });
+      expect(sessionRes.status).toBe(200);
+      const setCookie = sessionRes.headers.get("set-cookie") ?? "";
+      expect(setCookie).toContain("HttpOnly");
+      expect(setCookie).toContain("SameSite=Strict");
+      const cookiePair = setCookie.split(";")[0]!;
+
       const unauthImgRes = await fetch(`${base}/api/notebook/${entryId}/image`);
       expect(unauthImgRes.status).toBe(401);
-      const imgRes = await fetch(`${base}/api/notebook/${entryId}/image?token=${token}`);
+      const queryTokenImgRes = await fetch(`${base}/api/notebook/${entryId}/image?token=${token}`);
+      expect(queryTokenImgRes.status).toBe(401);
+      const imgRes = await fetch(`${base}/api/notebook/${entryId}/image`, {
+        headers: { Cookie: cookiePair },
+      });
       expect(imgRes.status).toBe(200);
       expect(imgRes.headers.get("content-type")).toBe("image/png");
+      expect(imgRes.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(imgRes.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
 
       // Patch entry
       const patchRes = await fetch(`${base}/api/notebook/${entryId}`, {

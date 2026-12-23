@@ -5,7 +5,7 @@ import type { NotebookService } from "../notebook/service.js";
 import type { NotebookEntryKind } from "../notebook/store.js";
 import type { StickerService } from "../stickers/service.js";
 import { summarizeError } from "../utils/logger.js";
-import { readJsonBody, sendJson } from "./http-utils.js";
+import { readJsonBody, safeDecodeUriComponent, sendJson, sendSafeImageBuffer } from "./http-utils.js";
 
 export interface MediaNotebookRoutesDeps {
   getConfig(): HatoConfig;
@@ -38,17 +38,13 @@ export async function tryHandleMediaNotebookRoute(
   if (stickerImageMatch && method === "GET") {
     const svc = deps.getStickerService?.();
     const uid = deps.getConfig().owner.canonical_user_id;
-    const id = decodeURIComponent(stickerImageMatch[1]!);
+    const id = safeDecodeUriComponent(stickerImageMatch[1]!);
     const rec = svc?.getStore().getById(uid, id);
     if (!rec || !existsSync(rec.localPath)) {
       sendJson(res, 404, { ok: false, error: "Sticker not found" });
       return true;
     }
-    res.writeHead(200, {
-      "Content-Type": rec.mimeType || "image/webp",
-      "Cache-Control": "private, max-age=300",
-    });
-    res.end(readFileSync(rec.localPath));
+    sendSafeImageBuffer(res, readFileSync(rec.localPath), rec.mimeType || "image/webp");
     return true;
   }
 
@@ -60,7 +56,7 @@ export async function tryHandleMediaNotebookRoute(
       return true;
     }
     const uid = deps.getConfig().owner.canonical_user_id;
-    const id = decodeURIComponent(stickerItemMatch[1]!);
+    const id = safeDecodeUriComponent(stickerItemMatch[1]!);
     const body = (await readJsonBody(req)) as {
       caption?: string;
       emotions?: string[];
@@ -90,7 +86,7 @@ export async function tryHandleMediaNotebookRoute(
       return true;
     }
     const uid = deps.getConfig().owner.canonical_user_id;
-    const id = decodeURIComponent(stickerItemMatch[1]!);
+    const id = safeDecodeUriComponent(stickerItemMatch[1]!);
     const deleted = svc.deleteSticker(uid, id);
     if (!deleted) {
       sendJson(res, 404, { ok: false, error: "Sticker not found" });
@@ -182,17 +178,13 @@ export async function tryHandleMediaNotebookRoute(
   if (notebookImageMatch && method === "GET") {
     const svc = deps.getNotebookService?.();
     const uid = deps.getConfig().owner.canonical_user_id;
-    const id = decodeURIComponent(notebookImageMatch[1]!);
+    const id = safeDecodeUriComponent(notebookImageMatch[1]!);
     const entry = svc?.getStore().getById(uid, id);
     if (!entry || !entry.imagePath || !existsSync(entry.imagePath)) {
       sendJson(res, 404, { ok: false, error: "Notebook image not found" });
       return true;
     }
-    res.writeHead(200, {
-      "Content-Type": entry.imageMimeType || "image/png",
-      "Cache-Control": "private, max-age=300",
-    });
-    res.end(readFileSync(entry.imagePath));
+    sendSafeImageBuffer(res, readFileSync(entry.imagePath), entry.imageMimeType || "image/png");
     return true;
   }
 
@@ -204,7 +196,7 @@ export async function tryHandleMediaNotebookRoute(
       return true;
     }
     const uid = deps.getConfig().owner.canonical_user_id;
-    const id = decodeURIComponent(notebookItemMatch[1]!);
+    const id = safeDecodeUriComponent(notebookItemMatch[1]!);
     const entry = svc.getStore().getById(uid, id);
     if (!entry) {
       sendJson(res, 404, { ok: false, error: "Notebook entry not found" });
@@ -221,7 +213,7 @@ export async function tryHandleMediaNotebookRoute(
       return true;
     }
     const uid = deps.getConfig().owner.canonical_user_id;
-    const id = decodeURIComponent(notebookItemMatch[1]!);
+    const id = safeDecodeUriComponent(notebookItemMatch[1]!);
     const body = (await readJsonBody(req)) as {
       title?: unknown;
       summary?: unknown;
@@ -261,7 +253,7 @@ export async function tryHandleMediaNotebookRoute(
       return true;
     }
     const uid = deps.getConfig().owner.canonical_user_id;
-    const id = decodeURIComponent(notebookItemMatch[1]!);
+    const id = safeDecodeUriComponent(notebookItemMatch[1]!);
     let deleted: boolean;
     try {
       deleted = await svc.deleteEntry(uid, id);

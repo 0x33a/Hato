@@ -1,0 +1,43 @@
+# Hato systemd unit template (non-root deployment)
+#
+# Recommended setup on Linux servers:
+#   1. Create a dedicated system user/group:
+#        sudo useradd --system --home-dir /var/lib/hato --create-home --shell /usr/sbin/nologin hato
+#   2. Place Hato source under /opt/hato and grant read access (write only to data/ if needed):
+#        sudo chown -R hato:hato /var/lib/hato
+#        sudo mkdir -p /opt/hato/data && sudo chown -R hato:hato /opt/hato/data
+#   3. Copy this file and customize ExecStart / paths for your environment:
+#        sudo cp scripts/hato.service.example /etc/systemd/system/hato.service
+#        sudo systemctl daemon-reload
+#        sudo systemctl enable --now hato
+#   4. Inspect logs:
+#        sudo journalctl -u hato -f
+
+[Unit]
+Description=Hato Personal Companion & Delegated Task Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hato
+Group=hato
+WorkingDirectory=/opt/hato
+Environment=NODE_ENV=production
+Environment=HATO_HOME=/var/lib/hato
+EnvironmentFile=-/var/lib/hato/.env
+ExecStart=/usr/local/bin/bun /opt/hato/src/main.ts
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=25
+KillMode=control-group
+
+# Security hardening (adjust ReadWritePaths if your workspaces/repos live elsewhere)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/hato /opt/hato/data
+
+[Install]
+WantedBy=multi-user.target

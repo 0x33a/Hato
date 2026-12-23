@@ -346,6 +346,44 @@ function formatLlmFailureContext(
   return parts.length > 0 ? parts.join(" ") : "LLM request";
 }
 
+export interface StreamReasoningFallbackOptions
+  extends Omit<StreamRetryOptions, "onReasoningFallback"> {
+  requestedThinking: ModelThinkingLevel;
+  /** Disable fallback handling when `requestedThinking` is `"off"` (default `true`). */
+  disableWhenOff?: boolean;
+  onFallbackApplied?: (fallbackLevel: ModelThinkingLevel, errorSummary: string) => void;
+}
+
+/**
+ * Convenience wrapper over `streamSimpleWithRetry` that resolves cached
+ * `reasoning_effort` fallbacks, passes the effective thinking level into
+ * `createStream`, and remembers a fallback once if the provider rejects it.
+ */
+export function streamSimpleWithReasoningFallback(
+  createStream: (
+    effectiveThinking: ModelThinkingLevel,
+  ) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>,
+  options: StreamReasoningFallbackOptions,
+): AssistantMessageEventStream {
+  const { requestedThinking, disableWhenOff = true, onFallbackApplied, ...retryOptions } = options;
+  let effectiveThinking = resolveCachedReasoningFallback(retryOptions.model, requestedThinking);
+  const canFallback = !disableWhenOff || requestedThinking !== "off";
+  return streamSimpleWithRetry(() => createStream(effectiveThinking), {
+    ...retryOptions,
+    onReasoningFallback: !canFallback
+      ? undefined
+      : (fallbackLevel, errorSummary) => {
+          if (fallbackLevel === effectiveThinking) {
+            return false;
+          }
+          effectiveThinking = fallbackLevel;
+          rememberReasoningFallback(retryOptions.model, requestedThinking, fallbackLevel);
+          onFallbackApplied?.(fallbackLevel, errorSummary);
+          return true;
+        },
+  });
+}
+
 /**
  * Wraps a `streamSimple` invocation with automatic exponential-backoff retries on transient LLM errors
  * (e.g. HTTP 503/429/5xx or network failures) before any content delta is emitted.

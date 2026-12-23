@@ -142,11 +142,14 @@ export interface ProactiveCareSchedulerDeps {
 export class ProactiveCareScheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
   private running = false;
+  private disposed = false;
+  private activeTickPromise: Promise<void> | null = null;
+  private readonly nonSentAttempts = new Map<string, number>();
 
   constructor(private readonly deps: ProactiveCareSchedulerDeps) {}
 
   start(intervalMs = 60_000): void {
-    if (this.timer) return;
+    if (this.timer || this.disposed) return;
     this.timer = setInterval(() => {
       void this.tick().catch((err) => {
         logWarn("PROACTIVE", `tick failed: ${summarizeError(err)}`);
@@ -155,99 +158,136 @@ export class ProactiveCareScheduler {
     this.timer.unref?.();
   }
 
-  dispose(): void {
-    if (!this.timer) return;
-    clearInterval(this.timer);
-    this.timer = null;
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    if (this.activeTickPromise) {
+      await this.activeTickPromise.catch(() => undefined);
+    }
   }
 
   async tick(nowMs = Date.now()): Promise<void> {
-    if (this.running) return;
+    if (this.running || this.disposed) return;
     this.running = true;
+    const run = this.runTick(nowMs);
+    this.activeTickPromise = run;
     try {
-      const cfg = this.deps.getHatoConfig();
-      const dueLoops = this.deps.repo.listDueOpenLoops(nowMs, 10);
-      if (dueLoops.length === 0) return;
-
-      const deferMs = Math.max(0, cfg.memory.open_loops.defer_after_chat_minutes) * 60_000;
-      const maxStreak = Math.max(1, cfg.memory.open_loops.max_unanswered_streak);
-      const retryDelayMs = Math.max(60, cfg.memory.open_loops.defer_after_chat_minutes * 12) * 60_000;
-      const snoozeDelayMs = Math.max(30, cfg.memory.open_loops.defer_after_chat_minutes * 6) * 60_000;
-
-      for (const loop of dueLoops) {
-        try {
-          const override = this.deps.repo.getActiveScheduleOverride(loop.canonicalUserId, nowMs);
-          const tz = override?.tempTimezone || cfg.owner.timezone;
-
-          if (isWithinQuietHours(nowMs, tz, cfg.owner.quiet_hours.start, cfg.owner.quiet_hours.end)) {
-            continue;
-          }
-
-          const lastUserTs = this.deps.repo.getLastUserMessageTimestamp(loop.canonicalUserId);
-          if (lastUserTs !== null && deferMs > 0 && nowMs - lastUserTs < deferMs) {
-            continue;
-          }
-
-          if (loop.unansweredStreak >= maxStreak) {
-            this.deps.repo.updateOpenLoop(loop.id, { status: "paused" });
-            continue;
-          }
-
-          await this.deps.actorLock.run(loop.canonicalUserId, async () => {
-            const latest = this.deps.repo.getOpenLoop(loop.id);
-            if (!latest || latest.status !== "pending" || latest.dueAt > nowMs) {
-              return;
-            }
-
-            const freshLastUserTs = this.deps.repo.getLastUserMessageTimestamp(
-              latest.canonicalUserId,
-            );
-            if (freshLastUserTs !== null && deferMs > 0 && Date.now() - freshLastUserTs < deferMs) {
-              return;
-            }
-
-            const outcome = await this.deps.deliverOpenLoop({
-              canonicalUserId: latest.canonicalUserId,
-              notifyChannel: latest.notifyChannel,
-              loopId: latest.id,
-              content: latest.content,
-            });
-
-            if (outcome === "no_outbound") {
-              return;
-            }
-
-            if (outcome === "no_reply" || outcome === "failed") {
-              this.deps.repo.updateOpenLoop(latest.id, {
-                dueAt: nowMs + snoozeDelayMs,
-              });
-              return;
-            }
-
-            const nextStreak = latest.unansweredStreak + 1;
-            if (nextStreak >= maxStreak) {
-              this.deps.repo.updateOpenLoop(latest.id, {
-                status: "paused",
-                unansweredStreak: nextStreak,
-              });
-            } else {
-              this.deps.repo.updateOpenLoop(latest.id, {
-                status: "pending",
-                unansweredStreak: nextStreak,
-                dueAt: nowMs + retryDelayMs,
-              });
-            }
-          });
-        } catch (err) {
-          logWarn("PROACTIVE", `open_loop ${loop.id} delivery failed: ${summarizeError(err)}`);
-          // Back off failed loop to prevent 60s retry storms while allowing other due loops to proceed.
-          this.deps.repo.updateOpenLoop(loop.id, {
-            dueAt: nowMs + snoozeDelayMs,
-          });
-        }
-      }
+      await run;
     } finally {
+      if (this.activeTickPromise === run) {
+        this.activeTickPromise = null;
+      }
       this.running = false;
+    }
+  }
+
+  private scheduleNonSentBackoff(loopId: string, nowMs: number, snoozeDelayMs: number): void {
+    const nextAttempts = (this.nonSentAttempts.get(loopId) ?? 0) + 1;
+    if (nextAttempts >= 3) {
+      this.nonSentAttempts.delete(loopId);
+      this.deps.repo.updateOpenLoop(loopId, { status: "paused" });
+      return;
+    }
+    this.nonSentAttempts.set(loopId, nextAttempts);
+    this.deps.repo.updateOpenLoop(loopId, {
+      dueAt: nowMs + snoozeDelayMs * 2 ** (nextAttempts - 1),
+    });
+  }
+
+  private async runTick(nowMs: number): Promise<void> {
+    const cfg = this.deps.getHatoConfig();
+    const dueLoops = this.deps.repo.listDueOpenLoops(nowMs, 10);
+    if (dueLoops.length === 0) return;
+
+    const deferMs = Math.max(0, cfg.memory.open_loops.defer_after_chat_minutes) * 60_000;
+    const maxStreak = Math.max(1, cfg.memory.open_loops.max_unanswered_streak);
+    const retryDelayMs = Math.max(60, cfg.memory.open_loops.defer_after_chat_minutes * 12) * 60_000;
+    const snoozeDelayMs = Math.max(30, cfg.memory.open_loops.defer_after_chat_minutes * 6) * 60_000;
+
+    for (const loop of dueLoops) {
+      if (this.disposed) break;
+      try {
+        const override = this.deps.repo.getActiveScheduleOverride(loop.canonicalUserId, nowMs);
+        const tz = override?.tempTimezone || cfg.owner.timezone;
+
+        if (isWithinQuietHours(nowMs, tz, cfg.owner.quiet_hours.start, cfg.owner.quiet_hours.end)) {
+          continue;
+        }
+
+        const lastUserTs = this.deps.repo.getLastUserMessageTimestamp(loop.canonicalUserId);
+        if (lastUserTs !== null && deferMs > 0 && nowMs - lastUserTs < deferMs) {
+          continue;
+        }
+
+        if (loop.unansweredStreak >= maxStreak) {
+          this.nonSentAttempts.delete(loop.id);
+          this.deps.repo.updateOpenLoop(loop.id, { status: "paused" });
+          continue;
+        }
+
+        await this.deps.actorLock.run(loop.canonicalUserId, async () => {
+          if (this.disposed) return;
+          const latest = this.deps.repo.getOpenLoop(loop.id);
+          if (!latest || latest.status !== "pending" || latest.dueAt > nowMs) {
+            return;
+          }
+
+          const freshLastUserTs = this.deps.repo.getLastUserMessageTimestamp(
+            latest.canonicalUserId,
+          );
+          if (freshLastUserTs !== null && deferMs > 0 && Date.now() - freshLastUserTs < deferMs) {
+            return;
+          }
+
+          const outcome = await this.deps.deliverOpenLoop({
+            canonicalUserId: latest.canonicalUserId,
+            notifyChannel: latest.notifyChannel,
+            loopId: latest.id,
+            content: latest.content,
+          });
+
+          if (outcome === "no_outbound") {
+            return;
+          }
+
+          if (outcome === "no_reply") {
+            if (latest.unansweredStreak > 0) {
+              this.nonSentAttempts.delete(latest.id);
+              this.deps.repo.updateOpenLoop(latest.id, { status: "paused" });
+            } else {
+              this.scheduleNonSentBackoff(latest.id, nowMs, snoozeDelayMs);
+            }
+            return;
+          }
+
+          if (outcome === "failed") {
+            this.scheduleNonSentBackoff(latest.id, nowMs, snoozeDelayMs);
+            return;
+          }
+
+          this.nonSentAttempts.delete(latest.id);
+          const nextStreak = latest.unansweredStreak + 1;
+          if (nextStreak >= maxStreak) {
+            this.deps.repo.updateOpenLoop(latest.id, {
+              status: "paused",
+              unansweredStreak: nextStreak,
+            });
+          } else {
+            this.deps.repo.updateOpenLoop(latest.id, {
+              status: "pending",
+              unansweredStreak: nextStreak,
+              dueAt: nowMs + retryDelayMs,
+            });
+          }
+        });
+      } catch (err) {
+        logWarn("PROACTIVE", `open_loop ${loop.id} delivery failed: ${summarizeError(err)}`);
+        // Back off failed loop to prevent 60s retry storms while allowing other due loops to proceed.
+        this.scheduleNonSentBackoff(loop.id, nowMs, snoozeDelayMs);
+      }
     }
   }
 }

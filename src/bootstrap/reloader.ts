@@ -151,15 +151,18 @@ export function createRuntimeReloader(deps: RuntimeReloaderDeps) {
     );
 
     let nextConfig: HatoConfig;
+    let nextMcpConfig: McpConfig;
     try {
       reloadSecretEnv(deps.envPath);
       nextConfig = loadHatoConfig(deps.hatoConfigPath);
       assertAgyPersonaCompliance(nextConfig);
+      nextMcpConfig = loadMcpConfig(deps.mcpConfigPath);
+      deps.modelRegistry.reload();
       setLogTimezone(nextConfig.owner.timezone);
-    deps.modelRegistry.reload();
-    clearReasoningFallbackCache();
-    deps.proxyRouter.reload(nextConfig.network?.proxies ?? []);
+      clearReasoningFallbackCache();
+      deps.proxyRouter.reload(nextConfig.network?.proxies ?? []);
       deps.setHatoConfig(nextConfig);
+      deps.setMcpConfig(nextMcpConfig);
     } finally {
       // A credentials reload can succeed even when parsing the next configuration fails.
       deps.getWebConsoleServer()?.refreshStreamAuthorization();
@@ -171,8 +174,6 @@ export function createRuntimeReloader(deps: RuntimeReloaderDeps) {
     deps.compactionManager.syncScheduleMode();
     deps.memoryStoreFactory.syncActiveStore();
 
-    const nextMcpConfig = loadMcpConfig(deps.mcpConfigPath);
-    deps.setMcpConfig(nextMcpConfig);
     await deps.mcpPool.syncConfig(nextMcpConfig, { eagerZones: ["personal"] });
 
     personaRuntime.onConfigReloaded();
@@ -226,11 +227,16 @@ export function createRuntimeReloader(deps: RuntimeReloaderDeps) {
     if (prevSnapshot.hatoConfig.paths.sqlite !== nextConfig.paths.sqlite) {
       changes.push("[需重启生效] paths.sqlite 已变更，请重启 hato 进程");
     }
-    if (
-      resolveWebConsoleConfig(prevSnapshot.hatoConfig).port !==
-      resolveWebConsoleConfig(nextConfig).port
-    ) {
+    const prevWebCfg = resolveWebConsoleConfig(prevSnapshot.hatoConfig);
+    const nextWebCfg = resolveWebConsoleConfig(nextConfig);
+    if (prevWebCfg.port !== nextWebCfg.port) {
       changes.push("[需重启生效] web.console.port 已变更，请重启 hato 进程");
+    }
+    if (prevWebCfg.host !== nextWebCfg.host) {
+      changes.push("[需重启生效] web.console.host 已变更，请重启 hato 进程");
+    }
+    if (prevWebCfg.enabled !== nextWebCfg.enabled) {
+      changes.push("[需重启生效] web.console.enabled 已变更，请重启 hato 进程");
     }
 
     return {

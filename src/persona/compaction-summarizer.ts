@@ -12,9 +12,7 @@ import {
   formatLlmTelemetryLog,
 } from "../stats/metrics.js";
 import {
-  rememberReasoningFallback,
-  resolveCachedReasoningFallback,
-  streamSimpleWithRetry,
+  streamSimpleWithReasoningFallback,
 } from "../utils/llm-retry.js";
 import { summarizeError } from "../utils/logger.js";
 import { convertHatoMessagesToLlm, rawRecordToAgentMessage } from "./context.js";
@@ -100,10 +98,6 @@ export async function summarizeCompactionWithCurator(
 
   const requestedCompactionThinking: ModelThinkingLevel =
     deps.modelRegistry.resolveSlotThinkingLevel("curator");
-  let effectiveCompactionThinking = resolveCachedReasoningFallback(
-    resolved.model,
-    requestedCompactionThinking,
-  );
 
   const callStartPerf = performance.now();
   let firstDeltaPerf: number | null = null;
@@ -121,8 +115,8 @@ export async function summarizeCompactionWithCurator(
   let result;
   try {
     result = await deps.proxyRouter.runWithScope(`llm-calling.${resolved.providerSlug}`, async () => {
-      const stream = streamSimpleWithRetry(
-        () =>
+      const stream = streamSimpleWithReasoningFallback(
+        (effectiveCompactionThinking) =>
           deps.modelRegistry.models.streamSimple(
             resolved.model,
             { systemPrompt, messages: llmMessages },
@@ -138,18 +132,8 @@ export async function summarizeCompactionWithCurator(
           policy: resolveLlmRetryConfig(deps.hatoConfig),
           model: resolved.model,
           slot: "COMPACTION",
-          onReasoningFallback: (fallbackLevel) => {
-            if (fallbackLevel === effectiveCompactionThinking) {
-              return false;
-            }
-            effectiveCompactionThinking = fallbackLevel;
-            rememberReasoningFallback(
-              resolved.model,
-              requestedCompactionThinking,
-              fallbackLevel,
-            );
-            return true;
-          },
+          requestedThinking: requestedCompactionThinking,
+          disableWhenOff: false,
         },
       );
       for await (const ev of stream) {

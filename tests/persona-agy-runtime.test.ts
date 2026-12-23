@@ -364,11 +364,11 @@ describe("AgyPersonaRuntime compliance & unit guards", () => {
         execute: async () => ({ content: [{ type: "text", text: "configured" }], details: {} }),
       },
       {
-        name: "notebook_save",
-        label: "notebook_save",
+        name: "bot_profile",
+        label: "bot_profile",
         description: "Non-core tool",
         parameters: { type: "object", properties: {} } as any,
-        execute: async () => ({ content: [{ type: "text", text: "saved" }], details: {} }),
+        execute: async () => ({ content: [{ type: "text", text: "profile" }], details: {} }),
       },
     ];
 
@@ -426,7 +426,7 @@ describe("AgyPersonaRuntime compliance & unit guards", () => {
       expect(names).toContain("no_reply");
       expect(names).toContain("recall_memory");
       expect(names).toContain("self_config");
-      expect(names).not.toContain("notebook_save");
+      expect(names).not.toContain("bot_profile");
 
       await client.callTool({ name: "reply", arguments: { text: "气泡1" } });
       await client.callTool({ name: "reply", arguments: { text: "气泡2" } });
@@ -669,12 +669,20 @@ rl.on("line", async (line) => {
       return;
     }
     if (text.includes("STEER_FIRST")) {
+      let resolveSteer!: () => void;
+      (globalThis as any).__hatoSteerFirstDone = new Promise<void>((r) => {
+        resolveSteer = r;
+      });
       await new Promise((r) => setTimeout(r, 120));
       send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      resolveSteer();
       return;
     }
 
     if (text.includes("STEER_SECOND")) {
+      if ((globalThis as any).__hatoSteerFirstDone) {
+        await (globalThis as any).__hatoSteerFirstDone;
+      }
       await mcpClient!.callTool({ name: "reply", arguments: { text: "收到插话" } });
       send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
       return;

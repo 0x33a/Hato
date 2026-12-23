@@ -9,25 +9,27 @@ import type { IPersonaRuntime } from "../src/persona/runtime-interface.js";
 function makeMsg(text: string, id = "m1", channel: "tg" | "qq" = "tg"): InboundMessage {
   return {
     canonicalUserId: "owner",
-    originChannel: channel,
-    originPlatformUserId: "u1",
+    channel,
+    platformUserId: "u1",
     platformMsgId: id,
     text,
     attachments: [],
-    receivedAt: Date.now(),
+    timestampMs: Date.now(),
   };
 }
 
 function makeBatch(text: string, id = "m1", channel: "tg" | "qq" = "tg"): InboundBatch {
+  const now = Date.now();
   return {
     canonicalUserId: "owner",
     originChannel: channel,
     originPlatformUserId: "u1",
     platformMsgIds: [id],
-    messages: [makeMsg(text, id, channel)],
+    latestPlatformMsgId: id,
     combinedText: text,
     attachments: [],
-    receivedAt: Date.now(),
+    firstTimestampMs: now,
+    lastTimestampMs: now,
   };
 }
 
@@ -76,11 +78,16 @@ function createHarness(opts?: {
   let msgSeq = 0;
 
   const adapter: ChannelAdapter = {
-    channel: "tg",
+    capabilities: {
+      channel: "tg",
+      supportsInlineConfirm: true,
+      supportsDirectFileUpload: true,
+    },
     start: async () => {},
     stop: async () => {},
     sendText: async (_targetId, text, replyTo) => {
       sentTexts.push({ text, replyTo });
+      return undefined;
     },
     sendBubbles: async (_targetId, bubbles) => {
       sentBubbles.push(bubbles);
@@ -114,7 +121,7 @@ function createHarness(opts?: {
     getAdapter: () => adapter,
     repo: {
       updateLatestAssistantPlatformMsgId: (_uid, _ch, ids) => {
-        updatedMsgIds.push(ids);
+        updatedMsgIds.push([...ids]);
       },
     },
     actorLock,
@@ -125,7 +132,7 @@ function createHarness(opts?: {
       },
       hasPending: (uid) => pendingDebouncer.has(uid),
       discardUser: (uid) => {
-        pendingDebouncer.delete(uid);
+        return pendingDebouncer.delete(uid);
       },
     },
     confirmationService: {
@@ -140,6 +147,7 @@ function createHarness(opts?: {
       },
       checkHighWatermark: async () => {
         checkedWatermarks++;
+        return false;
       },
     },
     ticketCoordinator: {

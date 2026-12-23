@@ -1,31 +1,28 @@
 import {
-  AlertCircle,
-  ArrowDown,
-  ArrowUp,
   Check,
-  Eye,
-  FileCode2,
-  GripVertical,
   Loader2,
-  Lock,
   Plus,
   RotateCcw,
   Save,
-  Trash2,
-  X,
 } from "lucide-react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { useReducedMotion } from "motion/react";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type HatoConfig,
   type PromptLayersSnapshot,
 } from "@/api";
-import { ConsoleInput } from "@/components/console/ConsolePrimitives";
 import { AnimatedBadge } from "@/components/motion/animated-badge";
 import { Button } from "@/components/motion/button";
-import { Switch } from "@/components/motion/switch";
-import { EASE_OUT, SPRING_LAYOUT } from "@/lib/ease";
+import { parsePromptBlockFilename } from "../../../../src/contracts/console-api.js";
+import { AddBlockModal } from "./prompt/AddBlockModal";
+import {
+  expandLayersToItems,
+  INJECTED_TOKEN,
+  type OrderedPromptItem,
+} from "./prompt/helpers";
+import { PromptEditorPane } from "./prompt/PromptEditorPane";
+import { PromptLayerList } from "./prompt/PromptLayerList";
 
 export interface PromptPanelProps {
   promptPath: string;
@@ -45,190 +42,6 @@ export interface PromptPanelProps {
     status?: "info" | "success" | "error";
   }) => void;
 }
-
-type PromptKind = "user" | "system" | "soul" | "injected";
-
-const INJECTED_TOKEN = "__system_injected__";
-
-interface OrderedPromptItem {
-  token: string;
-  kind: PromptKind;
-  name: string;
-  path: string;
-  enabled: boolean;
-}
-
-const SAFE_BLOCK_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/;
-
-function normalizeBlockNameInput(raw: string): { ok: true; filename: string } | { ok: false; error: string } {
-  const trimmed = raw.trim();
-  const base = trimmed.endsWith(".md") ? trimmed.slice(0, -3) : trimmed;
-  if (!base || trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes("..") || !SAFE_BLOCK_NAME_RE.test(base)) {
-    return {
-      ok: false,
-      error: "名称仅允许字母、数字、点、短横线或下划线（不能包含空格或路径分隔符）",
-    };
-  }
-  return { ok: true, filename: `${base}.md` };
-}
-
-function isTokenDisabled(token: string, disabledList: readonly string[]): boolean {
-  const set = new Set(disabledList.map((d) => d.trim()).filter(Boolean));
-  if (set.has(token)) return true;
-  if (token.startsWith("block:")) {
-    const filename = token.slice("block:".length);
-    const bare = filename.endsWith(".md") ? filename.slice(0, -3) : filename;
-    return set.has(`block:${bare}`) || set.has(filename) || set.has(bare);
-  }
-  return false;
-}
-
-function expandLayersToItems(
-  layers: PromptLayersSnapshot | undefined,
-  fallbackPath: string,
-): OrderedPromptItem[] {
-  if (!layers) {
-    return [
-      {
-        token: "soul",
-        kind: "soul",
-        name: fallbackPath.split("/").pop() || "soul.md",
-        path: fallbackPath,
-        enabled: true,
-      },
-    ];
-  }
-
-  const blockByRef = new Map<string, { name: string; path: string; content: string }>();
-  for (const b of layers.blocks) {
-    blockByRef.set(b.name, b);
-    if (b.name.endsWith(".md")) {
-      blockByRef.set(b.name.slice(0, -3), b);
-    }
-  }
-
-  const explicitBlockNames = new Set<string>();
-  for (const raw of layers.order) {
-    const token = raw.trim();
-    if (token.startsWith("block:")) {
-      const ref = token.slice("block:".length).trim();
-      const matched = blockByRef.get(ref) ?? blockByRef.get(`${ref}.md`);
-      if (matched) explicitBlockNames.add(matched.name);
-    }
-  }
-
-  const added = new Set<string>();
-  const items: OrderedPromptItem[] = [];
-  const soulFilename = layers.soulPath.split("/").pop() || "soul.md";
-  const systemFilename = layers.systemPath.split("/").pop() || "system.md";
-
-  const pushSystem = (enabled: boolean) => {
-    if (added.has("system")) return;
-    added.add("system");
-    items.push({
-      token: "system",
-      kind: "system",
-      name: systemFilename,
-      path: layers.systemPath,
-      enabled,
-    });
-  };
-
-  const pushSoul = (enabled: boolean) => {
-    if (added.has("soul")) return;
-    added.add("soul");
-    items.push({
-      token: "soul",
-      kind: "soul",
-      name: soulFilename,
-      path: layers.soulPath,
-      enabled,
-    });
-  };
-
-  const pushBlock = (b: { name: string; path: string }, forceDisabled = false) => {
-    const token = `block:${b.name}`;
-    if (added.has(token)) return;
-    added.add(token);
-    items.push({
-      token,
-      kind: "user",
-      name: b.name,
-      path: b.path,
-      enabled: !forceDisabled && !isTokenDisabled(token, layers.disabled),
-    });
-  };
-
-  const wildcardBlocksDisabled = layers.disabled.includes("blocks");
-
-  for (const raw of layers.order) {
-    const token = raw.trim();
-    if (!token) continue;
-
-    if (token === "blocks") {
-      for (const b of layers.blocks) {
-        if (b.defaultDisabled || explicitBlockNames.has(b.name)) continue;
-        pushBlock(b, wildcardBlocksDisabled);
-      }
-      continue;
-    }
-
-    if (token.startsWith("block:")) {
-      const ref = token.slice("block:".length).trim();
-      const matched = blockByRef.get(ref) ?? blockByRef.get(`${ref}.md`);
-      if (matched) pushBlock(matched);
-      continue;
-    }
-
-    if (token === "system") {
-      pushSystem(!isTokenDisabled("system", layers.disabled));
-      continue;
-    }
-
-    if (token === "soul") {
-      pushSoul(!isTokenDisabled("soul", layers.disabled));
-    }
-  }
-
-  // Ensure items missing from custom order (e.g., disabled-by-omission or newly dropped files) remain visible
-  for (const b of layers.blocks) {
-    const token = `block:${b.name}`;
-    if (!added.has(token)) {
-      pushBlock(b, true);
-    }
-  }
-  if (!added.has("system") && (layers.mode === "layered" || layers.systemText.trim().length > 0)) {
-    pushSystem(false);
-  }
-  if (!added.has("soul")) {
-    pushSoul(false);
-  }
-
-  return items;
-}
-
-const KIND_BADGE: Record<PromptKind, { label: string; className: string }> = {
-  user: {
-    label: "用户",
-    className:
-      "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300",
-  },
-  system: {
-    label: "系统",
-    className:
-      "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  },
-  soul: {
-    label: "人设",
-    className:
-      "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300",
-  },
-  injected: {
-    label: "系统注入",
-    className:
-      "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-  },
-};
 
 export function PromptPanel({
   promptPath,
@@ -265,8 +78,6 @@ export function PromptPanel({
   const [viewMode, setViewMode] = useState<"edit" | "preview">("edit");
   const [savePhase, setSavePhase] = useState<"idle" | "saving" | "saved">("idle");
   const saveTimerRef = useRef<number | null>(null);
-  const [draggingToken, setDraggingToken] = useState<string | null>(null);
-  const [dragOverToken, setDragOverToken] = useState<string | null>(null);
   const [confirmDeleteBlock, setConfirmDeleteBlock] = useState<string | null>(null);
   const [deletingBlock, setDeletingBlock] = useState(false);
 
@@ -587,7 +398,7 @@ export function PromptPanel({
 
   const handleCreateUserBlock = async (e: FormEvent) => {
     e.preventDefault();
-    const norm = normalizeBlockNameInput(newBlockName);
+    const norm = parsePromptBlockFilename(newBlockName);
     if (!norm.ok) {
       setNewBlockError(norm.error);
       return;
@@ -663,14 +474,6 @@ export function PromptPanel({
 
   const selectedContent = selectedItem ? getItemContent(selectedItem) : "";
   const selectedLineCount = selectedContent ? selectedContent.split("\n").length : 0;
-  const formatDisplayPath = (rawPath: string) => {
-    const normalized = rawPath.replace(/\\/g, "/");
-    const markerIdx = normalized.lastIndexOf("/data/prompts/");
-    if (markerIdx >= 0) return normalized.slice(markerIdx + 1);
-    const promptsIdx = normalized.lastIndexOf("/prompts/");
-    if (promptsIdx >= 0) return normalized.slice(promptsIdx + 1);
-    return normalized;
-  };
 
   return (
     <div className="flex min-h-full flex-col md:h-full md:min-h-0">
@@ -748,541 +551,59 @@ export function PromptPanel({
       {/* Main Content: Flat Hairline-Divided Split Pane */}
       <div className="mx-auto grid w-full max-w-[1280px] flex-1 grid-cols-1 divide-y divide-border md:min-h-0 md:grid-cols-[300px_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:divide-x md:divide-y-0 md:overflow-hidden lg:grid-cols-[330px_minmax(0,1fr)]">
         {/* Left Pane: Ordered Prompt Layers */}
-        <section
-          aria-label="提示词层级列表"
-          className={`${viewMode === "preview" ? "hidden md:flex" : "flex"} flex-col md:h-full md:min-h-0`}
-        >
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3">
-            <h2 className="text-xs font-semibold tracking-wide text-foreground">
-              提示词编排顺序
-            </h2>
-            <button
-              type="button"
-              onClick={handleResetDefaultOrder}
-              className="text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
-            >
-              恢复默认顺序
-            </button>
-          </div>
-
-          <div className="flex-1 divide-y divide-border/60 md:min-h-0 md:overflow-y-auto">
-            {items.length === 0 ? (
-              <div className="flex h-32 items-center justify-center px-4 text-xs text-muted-foreground">
-                暂无提示词层级
-              </div>
-            ) : (
-              items.map((item, idx) => {
-              const badge = KIND_BADGE[item.kind];
-              const isSelected = selectedItem?.token === item.token;
-              const charLen = getItemContent(item).trim().length;
-              const contentDirty = isItemContentDirty(item);
-              const isDragTarget = dragOverToken === item.token && draggingToken !== item.token;
-
-              return (
-                <div
-                  key={item.token}
-                  draggable
-                  onDragStart={() => setDraggingToken(item.token)}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    if (dragOverToken !== item.token) setDragOverToken(item.token);
-                  }}
-                  onDragLeave={() => {
-                    if (dragOverToken === item.token) setDragOverToken(null);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    if (draggingToken) {
-                      reorderByToken(draggingToken, item.token);
-                    }
-                    setDraggingToken(null);
-                    setDragOverToken(null);
-                  }}
-                  onDragEnd={() => {
-                    setDraggingToken(null);
-                    setDragOverToken(null);
-                  }}
-                  className={`flex items-center gap-2 border-l-2 px-3.5 py-2.5 transition-colors ${
-                    isSelected
-                      ? "border-l-primary bg-primary/6"
-                      : "border-l-transparent hover:bg-muted/40"
-                  } ${
-                    isDragTarget
-                      ? "bg-primary/10 ring-1 ring-inset ring-primary/50"
-                      : ""
-                  } ${!item.enabled ? "opacity-55" : ""}`}
-                >
-                  <span
-                    className="cursor-grab text-muted-foreground/60 transition-colors hover:text-foreground"
-                    title="拖拽调整顺序"
-                    aria-hidden="true"
-                  >
-                    <GripVertical className="size-3.5" />
-                  </span>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedToken(item.token);
-                      setViewMode("edit");
-                    }}
-                    className="flex min-w-0 flex-1 flex-col gap-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                  >
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
-                        #{idx + 1}
-                      </span>
-                      <span
-                        className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium leading-none ${badge.className}`}
-                      >
-                        {badge.label}
-                      </span>
-                      <span className="truncate font-mono text-xs font-medium text-foreground">
-                        {item.name}
-                      </span>
-                      {contentDirty ? (
-                        <span
-                          className="size-1.5 shrink-0 rounded-full bg-amber-500"
-                          title="内容有未保存修改"
-                        />
-                      ) : null}
-                    </div>
-                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
-                      <span>{charLen} 字</span>
-                    </div>
-                  </button>
-
-                  {/* Reorder arrows + Enable/Disable switch */}
-                  <div className="flex shrink-0 items-center gap-0.5">
-                    <button
-                      type="button"
-                      disabled={idx === 0}
-                      onClick={() => moveItem(idx, -1)}
-                      aria-label={`上移 ${item.name}`}
-                      className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
-                    >
-                      <ArrowUp className="size-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={idx === items.length - 1}
-                      onClick={() => moveItem(idx, 1)}
-                      aria-label={`下移 ${item.name}`}
-                      className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
-                    >
-                      <ArrowDown className="size-3.5" />
-                    </button>
-
-                    <Switch
-                      className="ml-1"
-                      checked={item.enabled}
-                      onCheckedChange={() => toggleItemEnabled(item.token)}
-                      ariaLabel={`${item.enabled ? "禁用" : "启用"} ${item.name}`}
-                    />
-                  </div>
-                </div>
-              );
-            }))}
-            {/* Fixed, immutable runtime-injected block at the tail */}
-            <div
-              className={`flex items-center gap-2 border-l-2 px-3.5 py-2.5 transition-colors ${
-                selectedItem?.token === INJECTED_TOKEN
-                  ? "border-l-primary bg-primary/6"
-                  : "border-l-transparent hover:bg-muted/40"
-              }`}
-            >
-              <span
-                className="text-muted-foreground/50"
-                title="系统固定注入（不可调序）"
-                aria-hidden="true"
-              >
-                <Lock className="size-3.5" />
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedToken(INJECTED_TOKEN);
-                  setViewMode("edit");
-                }}
-                className="flex min-w-0 flex-1 flex-col gap-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-              >
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
-                    #{items.length + 1}
-                  </span>
-                  <span
-                    className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium leading-none ${KIND_BADGE.injected.className}`}
-                  >
-                    {KIND_BADGE.injected.label}
-                  </span>
-                  <span className="truncate font-mono text-xs font-medium text-foreground">
-                    {injectedItem.name}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
-                  <span>{systemInjectedText.length} 字</span>
-                </div>
-              </button>
-              <span className="shrink-0 rounded border border-border bg-muted/50 px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                固定末尾
-              </span>
-            </div>
-          </div>
-        </section>
+        <PromptLayerList
+          items={items}
+          selectedItem={selectedItem}
+          injectedItem={injectedItem}
+          systemInjectedText={systemInjectedText}
+          viewMode={viewMode}
+          getItemContent={getItemContent}
+          isItemContentDirty={isItemContentDirty}
+          moveItem={moveItem}
+          reorderByToken={reorderByToken}
+          toggleItemEnabled={toggleItemEnabled}
+          handleResetDefaultOrder={handleResetDefaultOrder}
+          setSelectedToken={setSelectedToken}
+          setViewMode={setViewMode}
+        />
 
         {/* Right Pane: Flat Editor & Live Combined Preview */}
-        <section className="flex min-h-[480px] flex-col md:h-full md:min-h-0">
-          {/* Flat Underline Sub-Tabs Header */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-6">
-            <div className="-mb-px flex items-center gap-5" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === "edit"}
-                onClick={() => setViewMode("edit")}
-                className={`inline-flex items-center gap-1.5 border-b-2 py-3 text-xs font-medium transition-colors ${
-                  viewMode === "edit"
-                    ? "border-primary text-foreground"
-                    : "border-transparent text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <FileCode2 className="size-3.5" />
-                <span>{selectedItem?.kind === "system" || selectedItem?.kind === "injected" ? "查看只读层" : "编辑当前层"}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === "preview"}
-                onClick={() => setViewMode("preview")}
-                className={`inline-flex items-center gap-1.5 border-b-2 py-3 text-xs font-medium transition-colors ${
-                  viewMode === "preview"
-                    ? "border-primary text-foreground"
-                    : "border-transparent text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <Eye className="size-3.5" />
-                <span>组合预览</span>
-              </button>
-            </div>
-
-            {viewMode === "edit" && selectedItem ? (
-              <div className="flex items-center gap-2.5 py-2">
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                  {selectedContent.length} 字符 · {selectedLineCount} 行
-                </span>
-                {selectedItem.kind === "system" || selectedItem.kind === "injected" ? (
-                  <span className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                    <Lock className="size-3" />
-                    <span>
-                      {selectedItem.kind === "injected"
-                        ? "系统注入 · 不可编辑/调序/禁用/删除"
-                        : "系统只读"}
-                    </span>
-                  </span>
-                ) : null}
-                {selectedItem.kind === "user" ? (
-                  <button
-                    type="button"
-                    disabled={deletingBlock}
-                    onClick={() => void handleDeleteUserBlock(selectedItem.name)}
-                    className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors ${
-                      confirmDeleteBlock === selectedItem.name
-                        ? "bg-destructive/15 text-destructive"
-                        : "text-destructive hover:bg-destructive/10"
-                    }`}
-                  >
-                    <Trash2 className="size-3.5" />
-                    <span>
-                      {confirmDeleteBlock === selectedItem.name ? "确认删除?" : "删除"}
-                    </span>
-                  </button>
-                ) : null}
-              </div>
-            ) : viewMode === "preview" ? (
-              <span className="py-2 text-xs text-muted-foreground tabular-nums">
-                {enabledItems.length} 个启用层 · {liveCombinedPreview.length} 字符
-              </span>
-            ) : null}
-          </div>
-
-          {viewMode === "edit" ? (
-            selectedItem ? (
-              <div className="flex min-h-0 flex-1 flex-col gap-3 px-6 py-4">
-                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span
-                      className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium ${KIND_BADGE[selectedItem.kind].className}`}
-                    >
-                      {KIND_BADGE[selectedItem.kind].label}
-                    </span>
-                    <span
-                      className="truncate font-mono text-xs text-muted-foreground"
-                      title={selectedItem.path}
-                    >
-                      {formatDisplayPath(selectedItem.path)}
-                    </span>
-                  </div>
-                </div>
-
-                {selectedItem.kind === "system" || selectedItem.kind === "injected" ? (
-                  <textarea
-                    readOnly
-                    value={
-                      selectedItem.kind === "injected"
-                        ? selectedContent || "（当前暂无动态注入内容：关系约定与 Personal Skills 索引均为空）"
-                        : selectedContent
-                    }
-                    aria-label={
-                      selectedItem.kind === "injected"
-                        ? "系统注入提示词只读查看"
-                        : "系统提示词只读查看"
-                    }
-                    className="min-h-[360px] w-full flex-1 resize-none rounded-lg bg-muted/30 p-4 font-mono text-[13px] leading-relaxed text-muted-foreground focus:outline-none lg:min-h-0"
-                  />
-                ) : (
-                  <textarea
-                    value={selectedContent}
-                    onChange={(e) => {
-                      const nextVal = e.target.value;
-                      if (selectedItem.kind === "soul") {
-                        setSoulDraft(nextVal);
-                      } else {
-                        setBlockDrafts((prev) => ({
-                          ...prev,
-                          [selectedItem.name]: nextVal,
-                        }));
-                      }
-                    }}
-                    spellCheck={false}
-                    placeholder={
-                      selectedItem.kind === "user"
-                        ? "输入注入到模型系统上下文中的用户自定义提示词内容…"
-                        : "输入人设定义（soul.md）…"
-                    }
-                    aria-label={`编辑 ${selectedItem.name}`}
-                    className="min-h-[360px] w-full flex-1 resize-none rounded-lg bg-muted/25 p-4 font-mono text-[13px] leading-relaxed text-foreground transition-colors placeholder:text-muted-foreground/60 focus:bg-muted/35 focus:ring-1 focus:ring-ring/40 focus:outline-none lg:min-h-0"
-                  />
-                )}
-              </div>
-            ) : (
-              <div className="flex min-h-0 flex-1 items-center justify-center px-6 py-4 text-xs text-muted-foreground">
-                暂无可编辑的提示词层级
-              </div>
-            )
-          ) : (
-            <div className="flex min-h-0 flex-1 flex-col gap-3 px-6 py-4">
-              <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-xs">
-                <span className="text-muted-foreground">注入链路：</span>
-                {enabledItems.length === 0 ? (
-                  <span className="text-amber-600 dark:text-amber-400">
-                    全部提示词均已禁用（当前不注入任何静态系统提示词）
-                  </span>
-                ) : (
-                  enabledItems.map((it, idx) => (
-                    <span key={it.token} className="inline-flex items-center gap-1">
-                      {idx > 0 ? (
-                        <span className="text-muted-foreground/60">→</span>
-                      ) : null}
-                      <span
-                        className={`rounded border px-1.5 py-0.5 font-mono text-[11px] ${KIND_BADGE[it.kind].className}`}
-                      >
-                        {it.name}
-                      </span>
-                    </span>
-                  ))
-                )}
-              </div>
-
-              {enabledItems.filter((it) => getItemContent(it).trim().length > 0).length === 0 ? (
-                <div className="flex min-h-[360px] flex-1 items-center justify-center rounded-lg bg-muted/30 p-4 text-xs text-muted-foreground lg:min-h-0">
-                  （当前无可注入的提示词内容）
-                </div>
-              ) : (
-                <div
-                  aria-label="最终组合提示词预览"
-                  className="min-h-[360px] flex-1 space-y-4 overflow-y-auto rounded-lg bg-muted/30 p-4 lg:min-h-0"
-                >
-                  {enabledItems
-                    .map((it, orderIdx) => ({
-                      item: it,
-                      orderIdx,
-                      text: getItemContent(it).trim(),
-                    }))
-                    .filter((entry) => entry.text.length > 0)
-                    .map(({ item, orderIdx, text }) => (
-                      <div key={item.token} className="flex flex-col gap-2">
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedToken(item.token);
-                              setViewMode("edit");
-                            }}
-                            title="点击跳转到此块编辑"
-                            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border/80 bg-background/90 px-2 py-0.5 text-[11px] transition-colors hover:border-primary/50 hover:text-foreground"
-                          >
-                            <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
-                              #{orderIdx + 1}
-                            </span>
-                            <span
-                              className={`rounded border px-1 py-0.5 text-[10px] leading-none font-medium ${KIND_BADGE[item.kind].className}`}
-                            >
-                              {KIND_BADGE[item.kind].label}
-                            </span>
-                            <span className="font-mono text-[11px] font-medium text-foreground">
-                              {item.name}
-                            </span>
-                            <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
-                              · {text.length} 字
-                            </span>
-                          </button>
-                          <div className="h-px flex-1 border-t border-dashed border-border" />
-                        </div>
-                        <pre className="whitespace-pre-wrap break-words pl-1 font-mono text-[13px] leading-relaxed text-foreground">
-                          {text}
-                        </pre>
-                      </div>
-                    ))}
-                </div>
-              )}
-            </div>
-          )}
-        </section>
+        <PromptEditorPane
+          viewMode={viewMode}
+          selectedItem={selectedItem}
+          selectedContent={selectedContent}
+          selectedLineCount={selectedLineCount}
+          enabledItems={enabledItems}
+          liveCombinedPreview={liveCombinedPreview}
+          deletingBlock={deletingBlock}
+          confirmDeleteBlock={confirmDeleteBlock}
+          getItemContent={getItemContent}
+          handleDeleteUserBlock={handleDeleteUserBlock}
+          setViewMode={setViewMode}
+          setSelectedToken={setSelectedToken}
+          setSoulDraft={setSoulDraft}
+          setBlockDrafts={setBlockDrafts}
+        />
       </div>
 
       {/* Add User Prompt Block Modal */}
-      <AnimatePresence>
-        {addModalOpen ? (
-          <motion.div
-            initial={reduceMotion ? false : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={reduceMotion ? undefined : { opacity: 0, transition: { duration: 0.14, ease: EASE_OUT } }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="add-user-prompt-title"
-          >
-            <div
-              onClick={() => setAddModalOpen(false)}
-              className="fixed inset-0 bg-black/50 backdrop-blur-[2px]"
-            />
-
-            <motion.div
-              initial={reduceMotion ? false : { opacity: 0, y: 12, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={reduceMotion ? undefined : { opacity: 0, y: 8, scale: 0.97, transition: { duration: 0.12, ease: EASE_OUT } }}
-              transition={reduceMotion ? { duration: 0 } : SPRING_LAYOUT}
-              className="relative z-10 w-full max-w-lg rounded-xl border border-border bg-popover text-popover-foreground shadow-xl"
-            >
-            <div className="flex items-center justify-between border-b border-border px-5 py-4">
-              <div>
-                <h2
-                  id="add-user-prompt-title"
-                  className="text-sm font-semibold text-foreground"
-                >
-                  新增用户提示词
-                </h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  保存在 prompts/blocks/ 下，可随时调整注入顺序与启停状态
-                </p>
-              </div>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                onClick={() => setAddModalOpen(false)}
-                aria-label="关闭弹窗"
-              >
-                <X className="size-4" />
-              </Button>
-            </div>
-
-            <form
-              onSubmit={(e) => void handleCreateUserBlock(e)}
-              className="flex flex-col gap-4 p-5"
-            >
-              {newBlockError ? (
-                <div
-                  role="alert"
-                  className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-                >
-                  <AlertCircle className="size-4 shrink-0" />
-                  <span>{newBlockError}</span>
-                </div>
-              ) : null}
-
-              <ConsoleInput
-                id="new-prompt-block-name"
-                label="提示词块文件名 *"
-                autoFocus
-                value={newBlockName}
-                onChange={(val) => {
-                  setNewBlockError(null);
-                  setNewBlockName(val);
-                }}
-                placeholder="例如 01-user-rules 或 reply-style.md"
-              />
-
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="new-prompt-block-content"
-                  className="text-xs font-medium text-muted-foreground"
-                >
-                  提示词内容
-                </label>
-                <textarea
-                  id="new-prompt-block-content"
-                  rows={8}
-                  value={newBlockContent}
-                  onChange={(e) => setNewBlockContent(e.target.value)}
-                  placeholder="输入希望注入的规则、背景信息或风格要求…"
-                  className="w-full resize-y rounded-xl border border-border bg-background p-3 font-mono text-xs leading-relaxed text-foreground placeholder:text-muted-foreground/60 focus:border-ring focus:outline-none"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
-                <div className="text-xs font-medium text-foreground">
-                  创建后立即启用并加入编排
-                </div>
-                <Switch
-                  ariaLabel="创建后立即启用并加入编排"
-                  checked={newBlockEnabled}
-                  onCheckedChange={setNewBlockEnabled}
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setAddModalOpen(false)}
-                >
-                  取消
-                </Button>
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={creatingBlock}
-                >
-                  {creatingBlock ? (
-                    <>
-                      <Loader2 className="size-3.5 animate-spin" />
-                      <span>创建中…</span>
-                    </>
-                  ) : (
-                    <>
-                      <Plus className="size-3.5" />
-                      <span>{newBlockEnabled ? "创建并启用" : "仅创建"}</span>
-                    </>
-                  )}
-                </Button>
-              </div>
-            </form>
-          </motion.div>
-        </motion.div>
-      ) : null}
-      </AnimatePresence>
+      <AddBlockModal
+        open={addModalOpen}
+        reduceMotion={reduceMotion}
+        newBlockName={newBlockName}
+        newBlockContent={newBlockContent}
+        newBlockEnabled={newBlockEnabled}
+        newBlockError={newBlockError}
+        creatingBlock={creatingBlock}
+        onClose={() => setAddModalOpen(false)}
+        onSubmit={handleCreateUserBlock}
+        onNameChange={(val) => {
+          setNewBlockError(null);
+          setNewBlockName(val);
+        }}
+        onContentChange={setNewBlockContent}
+        onEnabledChange={setNewBlockEnabled}
+      />
     </div>
   );
 }

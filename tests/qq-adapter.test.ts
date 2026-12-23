@@ -126,7 +126,9 @@ describe("QQ Official Bot adapter", () => {
         clientSecret: "sec_xyz",
         proxyRouter: new ScopedProxyRouter([]),
         tokenUrl: `${baseUrl}/app/getAppAccessToken`,
-        onInboundMessage: (msg) => inbound.push({ text: msg.text, platformUserId: msg.platformUserId }),
+        onInboundMessage: (msg) => {
+          inbound.push({ text: msg.text, platformUserId: msg.platformUserId });
+        },
       });
 
       // Simulate inbound C2C event
@@ -189,11 +191,12 @@ describe("QQ Official Bot adapter", () => {
         appId: "102000001",
         clientSecret: "sec_xyz",
         proxyRouter: new ScopedProxyRouter([]),
-        onInboundMessage: (msg) =>
+        onInboundMessage: (msg) => {
           inbound.push({
             attachments: msg.attachments,
             imagesCount: msg.images?.length ?? 0,
-          }),
+          });
+        },
       });
 
       await (adapter as unknown as { handleC2CMessage: (evt: unknown) => Promise<void> }).handleC2CMessage({
