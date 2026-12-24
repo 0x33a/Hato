@@ -4,11 +4,16 @@ import type { ModelRegistry, ResolvedProviderMeta } from "../config/models.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
 import { getOptionalSecret } from "../config/secrets.js";
 
+export type OpenAiImageOutputFormat = "png" | "jpeg" | "webp" | "gif";
+
 export interface OpenAiImageGenParams {
   prompt: string;
   model?: string;
   size?: string;
   quality?: string;
+  outputFormat?: string;
+  frameCount?: number;
+  frameDurationMs?: number;
   n?: number;
   filename?: string;
   referenceImagePaths?: string[];
@@ -22,6 +27,168 @@ export interface OpenAiImageGenParams {
   maxRetries?: number;
   sleepFn?: (ms: number) => Promise<void>;
   signal?: AbortSignal;
+}
+
+export interface ValidatedOpenAiImageFormatOptions {
+  outputFormat?: OpenAiImageOutputFormat;
+  frameCount?: number;
+  frameDurationMs?: number;
+}
+
+const SUPPORTED_OUTPUT_FORMATS = new Set<OpenAiImageOutputFormat>(["png", "jpeg", "webp", "gif"]);
+
+export function validateOpenAiImageFormatOptions(input: {
+  outputFormat?: string;
+  frameCount?: number;
+  frameDurationMs?: number;
+}): { ok: true; value: ValidatedOpenAiImageFormatOptions } | { ok: false; error: string } {
+  let outputFormat: OpenAiImageOutputFormat | undefined;
+  if (input.outputFormat !== undefined) {
+    const trimmed = input.outputFormat.trim().toLowerCase();
+    if (trimmed) {
+      const normalized = trimmed === "jpg" ? "jpeg" : trimmed;
+      if (!SUPPORTED_OUTPUT_FORMATS.has(normalized as OpenAiImageOutputFormat)) {
+        return {
+          ok: false,
+          error: `Invalid output_format "${input.outputFormat.trim()}": expected one of png, jpeg, webp, gif`,
+        };
+      }
+      outputFormat = normalized as OpenAiImageOutputFormat;
+    }
+  }
+
+  let frameCount: number | undefined;
+  if (input.frameCount !== undefined) {
+    if (
+      typeof input.frameCount !== "number" ||
+      !Number.isInteger(input.frameCount) ||
+      input.frameCount < 2 ||
+      input.frameCount > 16
+    ) {
+      return {
+        ok: false,
+        error: `Invalid frame_count (${String(input.frameCount)}): expected an integer between 2 and 16`,
+      };
+    }
+    frameCount = input.frameCount;
+  }
+
+  let frameDurationMs: number | undefined;
+  if (input.frameDurationMs !== undefined) {
+    if (
+      typeof input.frameDurationMs !== "number" ||
+      !Number.isInteger(input.frameDurationMs) ||
+      input.frameDurationMs < 20
+    ) {
+      return {
+        ok: false,
+        error: `Invalid frame_duration_ms (${String(input.frameDurationMs)}): expected an integer >= 20`,
+      };
+    }
+    frameDurationMs = input.frameDurationMs;
+  }
+
+  if ((frameCount !== undefined || frameDurationMs !== undefined) && outputFormat !== "gif") {
+    return {
+      ok: false,
+      error: 'frame_count and frame_duration_ms require output_format="gif"',
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      ...(outputFormat ? { outputFormat } : {}),
+      ...(frameCount !== undefined ? { frameCount } : {}),
+      ...(frameDurationMs !== undefined ? { frameDurationMs } : {}),
+    },
+  };
+}
+
+export function detectImageFormatFromBuffer(buf: Buffer): OpenAiImageOutputFormat | null {
+  if (buf.length >= 6) {
+    const sig6 = buf.subarray(0, 6).toString("ascii");
+    if (sig6 === "GIF89a" || sig6 === "GIF87a") return "gif";
+  }
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47
+  ) {
+    return "png";
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return "jpeg";
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "webp";
+  }
+  return null;
+}
+
+function outputFormatToExtension(format: OpenAiImageOutputFormat): string {
+  switch (format) {
+    case "gif":
+      return ".gif";
+    case "jpeg":
+      return ".jpg";
+    case "webp":
+      return ".webp";
+    case "png":
+    default:
+      return ".png";
+  }
+}
+
+function extensionToImageFormat(ext: string): OpenAiImageOutputFormat | null {
+  switch (ext.toLowerCase()) {
+    case ".gif":
+      return "gif";
+    case ".png":
+      return "png";
+    case ".jpg":
+    case ".jpeg":
+      return "jpeg";
+    case ".webp":
+      return "webp";
+    default:
+      return null;
+  }
+}
+
+export function resolveImageOutputFilename(params: {
+  rawFilename?: string;
+  requestedFormat?: OpenAiImageOutputFormat;
+  detectedFormat: OpenAiImageOutputFormat | null;
+  index: number;
+  total: number;
+  timestamp: number;
+}): string {
+  const effectiveFormat: OpenAiImageOutputFormat =
+    params.detectedFormat ?? params.requestedFormat ?? "png";
+  const effectiveExt = outputFormatToExtension(effectiveFormat);
+  const suffix = params.total > 1 ? `_${params.index + 1}` : "";
+  const trimmed = params.rawFilename?.trim();
+
+  if (!trimmed) {
+    return `generated_${params.timestamp}${suffix}${effectiveExt}`;
+  }
+
+  const ext = extname(trimmed);
+  const extFormat = extensionToImageFormat(ext);
+  if (extFormat !== null) {
+    const stem = trimmed.slice(0, -ext.length);
+    const finalExt = extFormat === effectiveFormat ? ext : effectiveExt;
+    return `${stem}${suffix}${finalExt}`;
+  }
+
+  return `${trimmed}${suffix}${effectiveExt}`;
 }
 
 export interface GeneratedImageFile {
@@ -164,6 +331,22 @@ export async function generateOpenAiImage(
     };
   }
 
+  const formatValidation = validateOpenAiImageFormatOptions({
+    outputFormat: params.outputFormat,
+    frameCount: params.frameCount,
+    frameDurationMs: params.frameDurationMs,
+  });
+  if (!formatValidation.ok) {
+    return {
+      ok: false,
+      providerSlug: params.providerSlug,
+      model,
+      files: [],
+      error: formatValidation.error,
+    };
+  }
+  const { outputFormat, frameCount, frameDurationMs } = formatValidation.value;
+
   const refPaths = (params.referenceImagePaths ?? []).map((p) => p.trim()).filter(Boolean);
   const isEdit = refPaths.length > 0;
   const endpoint = buildImagesGenerationsUrl(params.baseUrl, isEdit);
@@ -184,6 +367,9 @@ export async function generateOpenAiImage(
       form.append("n", String(count));
       form.append("size", params.size?.trim() || "1024x1024");
       if (params.quality?.trim()) form.append("quality", params.quality.trim());
+      if (outputFormat) form.append("output_format", outputFormat);
+      if (frameCount !== undefined) form.append("frame_count", String(frameCount));
+      if (frameDurationMs !== undefined) form.append("frame_duration_ms", String(frameDurationMs));
       if (includeResponseFormat) form.append("response_format", "b64_json");
 
       const imageField = refPaths.length > 1 ? "image[]" : "image";
@@ -208,6 +394,9 @@ export async function generateOpenAiImage(
         n: count,
         size: params.size?.trim() || "1024x1024",
         ...(params.quality?.trim() ? { quality: params.quality.trim() } : {}),
+        ...(outputFormat ? { output_format: outputFormat } : {}),
+        ...(frameCount !== undefined ? { frame_count: frameCount } : {}),
+        ...(frameDurationMs !== undefined ? { frame_duration_ms: frameDurationMs } : {}),
         ...(includeResponseFormat ? { response_format: "b64_json" } : {}),
       });
     }
@@ -293,7 +482,7 @@ export async function generateOpenAiImage(
     }
 
     mkdirSync(params.workspaceDir, { recursive: true });
-    const baseRel = params.filename?.trim() || `generated_${Date.now()}.png`;
+    const defaultTimestamp = Date.now();
     const files: GeneratedImageFile[] = [];
 
     for (let i = 0; i < items.length; i++) {
@@ -317,10 +506,14 @@ export async function generateOpenAiImage(
         throw new Error(`Image item #${i + 1} missing both b64_json and url`);
       }
 
-      const relName =
-        items.length === 1
-          ? baseRel
-          : baseRel.replace(/(\.[a-zA-Z0-9]+)?$/, (_m, ext) => `_${i + 1}${ext || ".png"}`);
+      const relName = resolveImageOutputFilename({
+        rawFilename: params.filename,
+        requestedFormat: outputFormat,
+        detectedFormat: detectImageFormatFromBuffer(buf),
+        index: i,
+        total: items.length,
+        timestamp: defaultTimestamp,
+      });
       const candidate = resolveWorkspaceImagePath(params.workspaceDir, relName);
       const absPath = params.resolveOutputPath ? params.resolveOutputPath(candidate) : candidate;
       mkdirSync(dirname(absPath), { recursive: true });

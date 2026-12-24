@@ -1,6 +1,29 @@
 import { Type, type Static } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
+import { WORKER_THINKING_LEVELS, type WorkerThinkingLevel } from "../contracts/worker.js";
 import type { TraceStepRecord } from "../stats/metrics.js";
+
+export { WORKER_THINKING_LEVELS, type WorkerThinkingLevel };
+
+export const WorkerThinkingLevelSchema = Type.Union([
+  Type.Literal("off"),
+  Type.Literal("minimal"),
+  Type.Literal("low"),
+  Type.Literal("medium"),
+  Type.Literal("high"),
+  Type.Literal("xhigh"),
+  Type.Literal("max"),
+]);
+
+export function normalizeWorkerThinkingLevel(raw: unknown): WorkerThinkingLevel | undefined {
+  if (typeof raw !== "string") return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized || normalized === "auto" || normalized === "default") return undefined;
+  if ((WORKER_THINKING_LEVELS as readonly string[]).includes(normalized)) {
+    return normalized as WorkerThinkingLevel;
+  }
+  return undefined;
+}
 
 export const WORKER_BACKENDS = [
   "codex-cli",
@@ -47,6 +70,8 @@ export const MandateSchema = Type.Object({
   execution_mode: Type.Optional(
     Type.Union([Type.Literal("isolated"), Type.Literal("vm_unrestricted")]),
   ),
+  model: Type.Optional(Type.String({ minLength: 1 })),
+  thinking_level: Type.Optional(WorkerThinkingLevelSchema),
 });
 export type WorkerMandate = Static<typeof MandateSchema>;
 
@@ -126,6 +151,8 @@ export const RouterTicketDecisionSchema = Type.Object({
   skills: Type.Optional(Type.Array(Type.String())),
   allowed_mcp_servers: Type.Optional(Type.Array(Type.String())),
   confirm_before: Type.Optional(Type.Array(Type.String())),
+  model: Type.Optional(Type.String({ minLength: 1 })),
+  thinking_level: Type.Optional(WorkerThinkingLevelSchema),
 });
 
 export const RouterNeedsInputDecisionSchema = Type.Object({

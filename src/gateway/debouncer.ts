@@ -1,4 +1,5 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
+import { normalizePlatformMsgIds } from "./reply-context.js";
 import type { InboundAttachment, InboundBatch, InboundMessage } from "./types.js";
 
 const MAX_BATCH_IMAGES = 4;
@@ -131,11 +132,15 @@ function mergeMessages(messages: InboundMessage[]): InboundBatch {
   const attachments: InboundAttachment[] = [];
   const images: ImageContent[] = [];
   const platformMsgIds: string[] = [];
+  const rawPlatformMsgAliases: string[] = [];
   let replyToPlatformMsgId: string | undefined;
   let replyToText: string | undefined;
 
   for (const msg of messages) {
     platformMsgIds.push(msg.platformMsgId);
+    if (msg.platformMsgAliases?.length) {
+      rawPlatformMsgAliases.push(...msg.platformMsgAliases);
+    }
     if (msg.replyToPlatformMsgId) {
       replyToPlatformMsgId = msg.replyToPlatformMsgId;
       replyToText = msg.replyToText;
@@ -153,6 +158,7 @@ function mergeMessages(messages: InboundMessage[]): InboundBatch {
       }
     }
   }
+  const platformMsgAliases = normalizePlatformMsgIds(rawPlatformMsgAliases);
 
   return {
     canonicalUserId: first.canonicalUserId,
@@ -160,6 +166,7 @@ function mergeMessages(messages: InboundMessage[]): InboundBatch {
     originPlatformUserId: last.platformUserId,
     platformMsgIds,
     latestPlatformMsgId: last.platformMsgId,
+    ...(platformMsgAliases.length > 0 ? { platformMsgAliases } : {}),
     replyToPlatformMsgId,
     ...(replyToText ? { replyToText } : {}),
     combinedText: texts.join("\n"),
@@ -186,11 +193,15 @@ export function mergeInboundBatches(batches: readonly InboundBatch[]): InboundBa
   const attachments: InboundAttachment[] = [];
   const images: ImageContent[] = [];
   const platformMsgIds: string[] = [];
+  const rawPlatformMsgAliases: string[] = [];
   let replyToPlatformMsgId: string | undefined;
   let replyToText: string | undefined;
 
   for (const batch of batches) {
     platformMsgIds.push(...batch.platformMsgIds);
+    if (batch.platformMsgAliases?.length) {
+      rawPlatformMsgAliases.push(...batch.platformMsgAliases);
+    }
     if (batch.replyToPlatformMsgId) {
       replyToPlatformMsgId = batch.replyToPlatformMsgId;
       replyToText = batch.replyToText;
@@ -208,6 +219,7 @@ export function mergeInboundBatches(batches: readonly InboundBatch[]): InboundBa
       }
     }
   }
+  const platformMsgAliases = normalizePlatformMsgIds(rawPlatformMsgAliases);
 
   return {
     canonicalUserId: first.canonicalUserId,
@@ -215,6 +227,7 @@ export function mergeInboundBatches(batches: readonly InboundBatch[]): InboundBa
     originPlatformUserId: last.originPlatformUserId,
     platformMsgIds,
     latestPlatformMsgId: last.latestPlatformMsgId,
+    ...(platformMsgAliases.length > 0 ? { platformMsgAliases } : {}),
     replyToPlatformMsgId,
     ...(replyToText ? { replyToText } : {}),
     combinedText: texts.join("\n"),

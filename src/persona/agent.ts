@@ -15,6 +15,10 @@ import { GoogleExplicitCacheManager } from "../config/google-explicit-cache.js";
 import { supportsCustomFetchOption, type ModelRegistry } from "../config/models.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
 import type { HatoRepository, RawMessageRecord } from "../db/repo.js";
+import {
+  formatInboundMessagePlatformMsgId,
+  prepareInboundReplyPersistence,
+} from "../gateway/reply-context.js";
 import type { InboundBatch, InboundMessage } from "../gateway/types.js";
 import type { McpClientPool } from "../mcp/pool.js";
 import type { MemoryRecallItem, MemoryStore } from "../memory/store.js";
@@ -340,6 +344,12 @@ export class PersonaRuntime implements IPersonaRuntime {
     this.agent.state.tools = this.allTools;
   }
 
+  syncToolsIfIdle(): void {
+    if (!this.activeTurn && !this.lastCompletedEphemeralTail) {
+      this.syncTools();
+    }
+  }
+
   getPersonalSkills(): readonly SkillEntry[] {
     return this.personalSkills;
   }
@@ -494,13 +504,21 @@ export class PersonaRuntime implements IPersonaRuntime {
     const createdAt = Math.max(msg.timestampMs, Date.now(), turn.lastUserCreatedAt + 1);
     turn.lastUserCreatedAt = createdAt;
 
+    const replyPlan = prepareInboundReplyPersistence(this.repo, {
+      canonicalUserId: msg.canonicalUserId,
+      channel: msg.channel,
+      content: msg.text,
+      replyToPlatformMsgId: msg.replyToPlatformMsgId,
+      replyToText: msg.replyToText,
+    });
+
     const savedSteerMsg = this.repo.appendRawMessage({
       canonicalUserId: msg.canonicalUserId,
       channel: msg.channel,
-      platformMsgId: msg.platformMsgId,
-      replyToId: msg.replyToPlatformMsgId ?? null,
+      platformMsgId: formatInboundMessagePlatformMsgId(msg),
+      replyToId: replyPlan.replyToId,
       role: "user",
-      content: msg.text,
+      content: replyPlan.content,
       attachments: msg.attachments,
       createdAt,
     });

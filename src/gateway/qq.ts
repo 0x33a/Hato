@@ -27,6 +27,9 @@ import {
   buildQqHeartbeatPayload,
   containsQqMarkdownSyntax,
   extractQqAuthorOpenId,
+  extractQqInboundMsgElements,
+  extractQqInboundReplyIds,
+  extractQqSentPlatformIds,
   formatQqArkSummary,
   parseQqForwardPayload,
   parseQqGatewayPayload,
@@ -38,6 +41,7 @@ import {
   type QqC2CMessageEvent,
   type QqGatewayPayload,
 } from "./qq-format.js";
+import { normalizePlatformMsgIds } from "./reply-context.js";
 import type {
   ChannelAdapter,
   ChannelCapabilities,
@@ -48,7 +52,13 @@ import type {
 export {
   cleanQqFaceTags,
   containsQqMarkdownSyntax,
+  extractQqInboundMsgElements,
+  extractQqInboundReplyIds,
+  extractQqSentPlatformIds,
+  formatQqArkDataSummary,
+  formatQqMsgElement,
   parseQqForwardPayload,
+  parseQqMessageSceneExt,
   splitQqText,
 } from "./qq-format.js";
 
@@ -221,13 +231,13 @@ export class QqAdapter implements ChannelAdapter {
     return seq !== undefined ? { msg_id: state.msgId, msg_seq: seq } : undefined;
   }
 
-  async sendText(
+  private async sendTextChunks(
     platformUserId: string,
     text: string,
     replyToPlatformMsgId?: string,
-  ): Promise<string | undefined> {
+  ): Promise<string[]> {
     const chunks = splitQqText(text, QQ_MAX_MESSAGE_LENGTH);
-    let lastMsgId: string | undefined;
+    const sentIds: string[] = [];
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]!;
       const passiveId = i === 0 ? replyToPlatformMsgId : undefined;
@@ -267,7 +277,7 @@ export class QqAdapter implements ChannelAdapter {
         };
         sent = await this.runWithRetry(() => this.client.sendC2CMessage(platformUserId, req));
       }
-      lastMsgId = sent.id;
+      sentIds.push(...extractQqSentPlatformIds(sent));
     }
     console.log(
       formatGatewayMessageLog({
@@ -278,7 +288,16 @@ export class QqAdapter implements ChannelAdapter {
         text,
       }),
     );
-    return lastMsgId;
+    return normalizePlatformMsgIds(sentIds);
+  }
+
+  async sendText(
+    platformUserId: string,
+    text: string,
+    replyToPlatformMsgId?: string,
+  ): Promise<string | undefined> {
+    const sentIds = await this.sendTextChunks(platformUserId, text, replyToPlatformMsgId);
+    return sentIds.length > 0 ? sentIds.join(",") : undefined;
   }
 
   async sendBubbles(
@@ -298,14 +317,14 @@ export class QqAdapter implements ChannelAdapter {
           await new Promise((r) => setTimeout(r, delayMs));
         }
       }
-      const msgId = await this.sendText(
+      const chunkIds = await this.sendTextChunks(
         platformUserId,
         filtered[i]!,
         i === 0 ? replyToPlatformMsgId : undefined,
       );
-      if (msgId) sentIds.push(msgId);
+      sentIds.push(...chunkIds);
     }
-    return sentIds;
+    return normalizePlatformMsgIds(sentIds);
   }
 
   async sendPhoto(platformUserId: string, photo: Buffer | string, caption?: string): Promise<void> {
@@ -732,12 +751,19 @@ export class QqAdapter implements ChannelAdapter {
     if (arkSummary) {
       forwardNotes.push(arkSummary);
     }
+    const { replyToText, supplementalNotes } = extractQqInboundMsgElements(evt);
+    if (supplementalNotes.length > 0) {
+      forwardNotes.push(...supplementalNotes);
+    }
 
     const { attachments, images, forwardNotes: attachmentForwardNotes } =
       await processQqInboundAttachments({
         rawAttachments: evt.attachments ?? [],
         dataDir: dirname(this.config.paths.sqlite),
         runWithProxy: (fn) => this.proxyRouter.runWithScope("gateway.qq", fn),
+        allowPrivateNetworkUrls: ["localhost", "127.0.0.1", "::1", "[::1]"].includes(
+          new URL(this.config.gateway.qq.base_url).hostname,
+        ),
       });
     forwardNotes.push(...attachmentForwardNotes);
 
@@ -757,12 +783,16 @@ export class QqAdapter implements ChannelAdapter {
     );
 
     const tsMs = evt.timestamp ? Date.parse(evt.timestamp) || Date.now() : Date.now();
+    const { msgIdx, replyToPlatformMsgId } = extractQqInboundReplyIds(evt);
+    const platformMsgAliases = msgIdx && msgIdx !== evt.id ? [msgIdx] : undefined;
     await this.deps.onInboundMessage({
       channel: "qq",
       platformUserId: userOpenId,
       platformMsgId: evt.id,
+      ...(platformMsgAliases ? { platformMsgAliases } : {}),
       canonicalUserId: this.config.owner.canonical_user_id,
-      replyToPlatformMsgId: evt.message_reference?.message_id || undefined,
+      replyToPlatformMsgId,
+      ...(replyToText ? { replyToText } : {}),
       text: effectiveText,
       attachments,
       images: images.length > 0 ? images : undefined,

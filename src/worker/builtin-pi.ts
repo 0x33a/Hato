@@ -15,6 +15,7 @@ import type { McpClientPool } from "../mcp/pool.js";
 import { selectWorkerSkills } from "../skills/loader.js";
 import type { LiveTraceTracker } from "../stats/live-trace.js";
 import { aggregateAssistantTraceMetrics, formatLlmTelemetryLog } from "../stats/metrics.js";
+import { logWarn, summarizeError } from "../utils/logger.js";
 import {
   resolveCachedReasoningFallback,
   streamSimpleWithReasoningFallback,
@@ -118,12 +119,36 @@ export class BuiltinPiRunner implements ExecutionRunner {
     mkdirSync(mandate.workspace_dir, { recursive: true });
 
     const hatoConfig = this.deps.getHatoConfig();
-    const resolved = this.deps.modelRegistry.resolveSlot("worker");
+    let resolved = this.deps.modelRegistry.resolveSlot("worker");
+    if (mandate.model?.trim()) {
+      try {
+        resolved = {
+          slot: "worker",
+          ...this.deps.modelRegistry.resolveTarget(mandate.model.trim()),
+        };
+      } catch (err) {
+        logWarn(
+          "WORKER",
+          `ticket=${ticket.ticketId} builtin-pi model override "${mandate.model}" unavailable (${summarizeError(err)}); falling back to worker slot "${resolved.target}"`,
+        );
+      }
+    }
     const modelMeta = {
       provider: resolved.providerSlug,
       modelId: resolved.model.id,
       api: String(resolved.model.api),
     };
+
+    const requestedThinking: ModelThinkingLevel =
+      this.deps.modelRegistry.resolveThinkingLevelForModel(
+        resolved.model,
+        mandate.thinking_level,
+        "worker",
+      );
+    const initialThinking: ModelThinkingLevel = resolveCachedReasoningFallback(
+      resolved.model,
+      requestedThinking,
+    );
 
     // Lock the model snapshot onto the ticket row so mid-flight slot switches never break protocol.
     this.deps.repo.updateTicket(ticket.ticketId, {
@@ -131,6 +156,7 @@ export class BuiltinPiRunner implements ExecutionRunner {
         slot: "worker",
         target: resolved.target,
         api: modelMeta.api,
+        thinkingLevel: requestedThinking,
       }),
     });
 
@@ -150,13 +176,6 @@ export class BuiltinPiRunner implements ExecutionRunner {
       mandate.execution_mode === "vm_unrestricted"
         ? WORKER_SYSTEM_PROMPT + VM_UNRESTRICTED_PROMPT_SUFFIX
         : WORKER_SYSTEM_PROMPT;
-
-    const requestedThinking: ModelThinkingLevel =
-      this.deps.modelRegistry.resolveSlotThinkingLevel("worker");
-    const initialThinking: ModelThinkingLevel = resolveCachedReasoningFallback(
-      resolved.model,
-      requestedThinking,
-    );
 
     const agent = new Agent({
       initialState: {

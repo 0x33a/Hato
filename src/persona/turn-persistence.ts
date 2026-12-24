@@ -1,6 +1,10 @@
 import { basename, resolve } from "node:path";
 import { resolveMemoryRecallConfig, type HatoConfig } from "../config/app.js";
 import type { HatoRepository, RawMessageRecord } from "../db/repo.js";
+import {
+  formatInboundBatchPlatformMsgId,
+  prepareInboundReplyPersistence,
+} from "../gateway/reply-context.js";
 import type { InboundBatch } from "../gateway/types.js";
 import { shouldAutoRecall, type MemoryRecallItem, type MemoryStore } from "../memory/store.js";
 import { logWarn } from "../utils/logger.js";
@@ -25,26 +29,21 @@ export function persistUserInboundBatch(
     wmState.compactedUntilTs + 1,
   );
 
-  let persistedContent = batch.combinedText;
-  if (batch.replyToText?.trim()) {
-    const hasDbMatch = batch.replyToPlatformMsgId
-      ? Boolean(repo.findMessageByPlatformId(batch.originChannel, batch.replyToPlatformMsgId))
-      : false;
-    if (!hasDbMatch) {
-      const quotedPreview = batch.replyToText.replace(/\s+/g, " ").trim().slice(0, 140);
-      if (quotedPreview) {
-        persistedContent = `[Reply to quoted message: "${quotedPreview}"]\n${persistedContent}`;
-      }
-    }
-  }
+  const replyPlan = prepareInboundReplyPersistence(repo, {
+    canonicalUserId: batch.canonicalUserId,
+    channel: batch.originChannel,
+    content: batch.combinedText,
+    replyToPlatformMsgId: batch.replyToPlatformMsgId,
+    replyToText: batch.replyToText,
+  });
 
   const savedUserMsg = repo.appendRawMessage({
     canonicalUserId: batch.canonicalUserId,
     channel: batch.originChannel,
-    platformMsgId: batch.latestPlatformMsgId,
-    replyToId: batch.replyToPlatformMsgId ?? null,
+    platformMsgId: formatInboundBatchPlatformMsgId(batch),
+    replyToId: replyPlan.replyToId,
     role: "user",
-    content: persistedContent,
+    content: replyPlan.content,
     attachments: batch.attachments,
     createdAt: userCreatedAt,
   });

@@ -22,17 +22,25 @@ import { buildFailedTraceSteps, computeTurnMetrics, extractTraceSteps, formatLlm
 import { formatLocalDateTime } from "../time/clock.js";
 import { logWarn, summarizeError } from "../utils/logger.js";
 import {
+  buildWorkerModelCatalogs,
+  formatRouterWorkerModelCatalog,
+  validateWorkerModelForBackend,
+} from "../worker/model-catalog.js";
+import {
   InputClassifierDecisionSchema,
   RouterDecisionSchema,
   WORKER_BACKENDS,
+  normalizeWorkerThinkingLevel,
   type InputClassifierDecision,
   type RouterDecision,
   type WorkerBackend,
+  type WorkerThinkingLevel,
 } from "./schema.js";
 
 const DEFAULT_ROUTER_PROMPT = `You are Hato's Neutral Router. Choose one strict JSON object using top-level key "decision" ("ticket" | "schedule_op" | "needs_input").
-For "ticket": {"decision":"ticket","backend":"<from enabled_backends>","brief_title":"<=30 chars","context_range":{"from_msg_id":"msg_...","to_msg_id":"msg_..."},"workspace_mode":"isolated","skills":[],"allowed_mcp_servers":[]}
+For "ticket": {"decision":"ticket","backend":"<from enabled_backends>","brief_title":"<=30 chars","context_range":{"from_msg_id":"msg_...","to_msg_id":"msg_..."},"workspace_mode":"isolated","skills":[],"allowed_mcp_servers":[],"model":"<optional from worker_model_catalog>","thinking_level":"<optional: off|minimal|low|medium|high|xhigh|max>"}
 Backend selection: when routing_mode is "smart", pick "builtin-pi" for workspace file edits; shell execution and script registration require builtin_host_execution=true, and pick default_backend for host_repo, multi-file, or complex build/debug tasks; when "always_default", pick default_backend.
+Model & thinking_level selection: choose optional "model" (from [worker_model_catalog] for the selected backend) and "thinking_level" according to task complexity (e.g. lighter model + "low" for trivial checks/simple edits; "medium" for standard work; stronger model + "high"/"xhigh" for multi-file engineering or deep debugging). Omit to keep backend defaults; honor [requested_worker_model] / [requested_worker_thinking_level] when compatible.
 For "schedule_op": {"decision":"schedule_op","action":"reschedule|pause|resume|delete","target_type":"script|open_loop","target_id":"id","summary":"..."}
 For "needs_input": {"decision":"needs_input","brief_title":"...","question":"..."}
 Output JSON only.`;
@@ -75,6 +83,8 @@ export class NeutralRouter {
     hint: string;
     urgency?: "normal" | "high";
     mcpServers?: string[];
+    model?: string;
+    thinkingLevel?: WorkerThinkingLevel;
   }): Promise<RouterDecision> {
     const cfg = this.deps.getHatoConfig();
     const recentMsgs = this.deps.repo.listRecentMessages(params.canonicalUserId, 15);
@@ -93,6 +103,8 @@ export class NeutralRouter {
           .filter((m) => m.length > 0 && validMcpSet.has(m)),
       ),
     ];
+    const requestedModel = params.model?.trim() || undefined;
+    const requestedThinking = normalizeWorkerThinkingLevel(params.thinkingLevel);
     const scripts = this.deps.repo.listScripts(20);
     const openLoops = this.deps.repo.listOpenLoops(params.canonicalUserId, 10);
 
@@ -115,6 +127,50 @@ export class NeutralRouter {
       );
     }
     const routingMode = cfg.worker.routing_mode ?? "smart";
+    const workerCatalogs = buildWorkerModelCatalogs({
+      config: cfg,
+      modelRegistry: this.deps.modelRegistry,
+      repo: this.deps.repo,
+      backends: enabledBackends,
+    });
+
+    const resolveTicketModelAndThinking = (
+      backend: WorkerBackend,
+      routerModel?: string,
+      routerThinking?: WorkerThinkingLevel,
+    ): { model?: string; thinkingLevel?: WorkerThinkingLevel } => {
+      const catalog = workerCatalogs.get(backend);
+      const validatedRequestedModel = validateWorkerModelForBackend(
+        requestedModel,
+        backend,
+        catalog,
+        this.deps.modelRegistry,
+      );
+      if (requestedModel && !validatedRequestedModel) {
+        logWarn(
+          "ROUTER",
+          `Requested worker model "${requestedModel}" is not valid for backend "${backend}"; falling back`,
+        );
+      }
+      const validatedRouterModel = validateWorkerModelForBackend(
+        routerModel,
+        backend,
+        catalog,
+        this.deps.modelRegistry,
+      );
+      if (routerModel && !validatedRouterModel) {
+        logWarn(
+          "ROUTER",
+          `Router-selected worker model "${routerModel}" is not valid for backend "${backend}"; ignoring`,
+        );
+      }
+      const finalModel = validatedRequestedModel ?? validatedRouterModel;
+      const finalThinking = requestedThinking ?? normalizeWorkerThinkingLevel(routerThinking);
+      return {
+        ...(finalModel ? { model: finalModel } : {}),
+        ...(finalThinking ? { thinkingLevel: finalThinking } : {}),
+      };
+    };
 
     const scheduleOpHintRe =
       /定时|cron|schedule|提醒.*(?:停|删|改|取消|关)|脚本.*(?:停|删|改|取消|关|启)/i;
@@ -124,9 +180,12 @@ export class NeutralRouter {
         cfg.worker.external_cli.allowed_repos.length === 0) &&
       ((scripts.length === 0 && openLoops.length === 0) || !scheduleOpHintRe.test(params.hint))
     ) {
+      const overrides = resolveTicketModelAndThinking(effectiveDefaultBackend);
       return buildFallbackTicketDecision(cfg, recentMsgs, params.hint, effectiveDefaultBackend, {
         skills: workerSkills.map((s) => s.name),
         allowedMcpServers: validatedRequestedMcps,
+        ...(overrides.model ? { model: overrides.model } : {}),
+        ...(overrides.thinkingLevel ? { thinkingLevel: overrides.thinkingLevel } : {}),
       });
     }
 
@@ -155,11 +214,15 @@ export class NeutralRouter {
         .map((m) => m.content),
     ].join("\n");
     const formattedMsgs = formatNumberedMessages(recentMsgs, cfg.owner.timezone);
+    const workerCatalogText = formatRouterWorkerModelCatalog(workerCatalogs, enabledBackends);
     const userPayload = [
       `[builtin_host_execution]: ${resolveWorkerExecutionMode(cfg) === "vm_unrestricted"}`,
       `[routing_mode]: ${routingMode}`,
       `[default_backend]: ${effectiveDefaultBackend}`,
       `[enabled_backends]: ${enabledBackends.join(", ")}`,
+      `[worker_model_catalog]:\n${workerCatalogText}`,
+      ...(requestedModel ? [`[requested_worker_model]: ${requestedModel}`] : []),
+      ...(requestedThinking ? [`[requested_worker_thinking_level]: ${requestedThinking}`] : []),
       `[allowed_repos]: ${cfg.worker.external_cli.allowed_repos.length > 0 ? cfg.worker.external_cli.allowed_repos.join(", ") : "(none)"}`,
       `[worker_skills]: ${workerSkills.length > 0 ? workerSkills.map((s) => `${s.name} (${s.description})`).join("; ") : "(none)"}`,
       `[worker_mcp_servers]: ${workerMcpServers.length > 0 ? workerMcpServers.map((s) => `${s.name} (${s.description || s.transport})`).join("; ") : "(none)"}`,
@@ -180,7 +243,7 @@ export class NeutralRouter {
         userPayload,
         "router",
       );
-      const parsed = extractJsonObject(rawText);
+      const parsed = sanitizeParsedRouterDecision(extractJsonObject(rawText));
       if (parsed && Value.Check(RouterDecisionSchema, parsed)) {
         if (parsed.decision === "ticket") {
           const validFrom = recentIds.has(parsed.context_range.from_msg_id)
@@ -189,6 +252,22 @@ export class NeutralRouter {
           const validTo = recentIds.has(parsed.context_range.to_msg_id)
             ? parsed.context_range.to_msg_id
             : (lastUserMsg?.id ?? recentMsgs[recentMsgs.length - 1]?.id ?? validFrom);
+
+          const requestedModelTargetsParsedBackend = Boolean(
+            requestedModel &&
+              validateWorkerModelForBackend(
+                requestedModel,
+                parsed.backend,
+                workerCatalogs.get(parsed.backend),
+                this.deps.modelRegistry,
+              ) &&
+              !validateWorkerModelForBackend(
+                requestedModel,
+                effectiveDefaultBackend,
+                workerCatalogs.get(effectiveDefaultBackend),
+                this.deps.modelRegistry,
+              ),
+          );
 
           let backend: WorkerBackend;
           if (routingMode === "always_default") {
@@ -199,7 +278,8 @@ export class NeutralRouter {
             parsed.backend === "builtin-pi" ||
             parsed.backend === effectiveDefaultBackend ||
             effectiveDefaultBackend === "builtin-pi" ||
-            isBackendExplicitlyRequested(parsed.backend, requestSearchText)
+            isBackendExplicitlyRequested(parsed.backend, requestSearchText) ||
+            requestedModelTargetsParsedBackend
           ) {
             backend = parsed.backend;
           } else {
@@ -213,9 +293,15 @@ export class NeutralRouter {
               ...validatedRequestedMcps,
             ]),
           ];
+          const overrides = resolveTicketModelAndThinking(
+            backend,
+            parsed.model,
+            parsed.thinking_level,
+          );
+          const { model: _rawModel, thinking_level: _rawThinking, ...restParsed } = parsed;
 
           return {
-            ...parsed,
+            ...restParsed,
             backend,
             context_range: {
               from_msg_id: validFrom,
@@ -223,6 +309,8 @@ export class NeutralRouter {
             },
             skills: (parsed.skills ?? []).filter((s) => validSkillSet.has(s)),
             allowed_mcp_servers: mergedAllowedMcps,
+            ...(overrides.model ? { model: overrides.model } : {}),
+            ...(overrides.thinkingLevel ? { thinking_level: overrides.thinkingLevel } : {}),
           };
         }
         return parsed;
@@ -231,7 +319,12 @@ export class NeutralRouter {
       logWarn("ROUTER", `Router LLM failed, falling back deterministically: ${summarizeError(err)}`);
     }
 
-    return buildFallbackTicketDecision(cfg, recentMsgs, params.hint, effectiveDefaultBackend);
+    const fallbackOverrides = resolveTicketModelAndThinking(effectiveDefaultBackend);
+    return buildFallbackTicketDecision(cfg, recentMsgs, params.hint, effectiveDefaultBackend, {
+      allowedMcpServers: validatedRequestedMcps,
+      ...(fallbackOverrides.model ? { model: fallbackOverrides.model } : {}),
+      ...(fallbackOverrides.thinkingLevel ? { thinkingLevel: fallbackOverrides.thinkingLevel } : {}),
+    });
   }
 
   async classifyNeedsInputReply(params: {
@@ -505,6 +598,8 @@ function buildFallbackTicketDecision(
   extras?: {
     skills?: string[];
     allowedMcpServers?: string[];
+    model?: string;
+    thinkingLevel?: WorkerThinkingLevel;
   },
 ): RouterDecision {
   const firstId = recentMsgs[0]?.id ?? "msg_0";
@@ -522,7 +617,39 @@ function buildFallbackTicketDecision(
     skills: extras?.skills ?? [],
     allowed_mcp_servers: extras?.allowedMcpServers ?? [],
     confirm_before: [],
+    ...(extras?.model ? { model: extras.model } : {}),
+    ...(extras?.thinkingLevel ? { thinking_level: extras.thinkingLevel } : {}),
   };
+}
+
+type ParsedRouterDecision = Record<string, unknown>;
+
+function sanitizeParsedRouterDecision(raw: ParsedRouterDecision | null): ParsedRouterDecision | null {
+  if (!raw) return null;
+  const rec = { ...raw };
+  if (rec.decision === "ticket") {
+    if (typeof rec.model === "string") {
+      const trimmed = rec.model.trim();
+      const lower = trimmed.toLowerCase();
+      if (!trimmed || lower === "auto" || lower === "default") {
+        delete rec.model;
+      } else {
+        rec.model = trimmed;
+      }
+    } else if ("model" in rec) {
+      delete rec.model;
+    }
+
+    if ("thinking_level" in rec) {
+      const normalized = normalizeWorkerThinkingLevel(rec.thinking_level);
+      if (normalized) {
+        rec.thinking_level = normalized;
+      } else {
+        delete rec.thinking_level;
+      }
+    }
+  }
+  return rec;
 }
 
 const MAX_ROUTER_MSG_CHARS = 800;
@@ -583,7 +710,7 @@ function formatNumberedMessages(
     .join("\n");
 }
 
-function extractJsonObject(raw: string): unknown {
+function extractJsonObject(raw: string): ParsedRouterDecision | null {
   const trimmed = raw.trim();
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
   const candidate = fenced ? fenced[1]!.trim() : trimmed;
@@ -591,7 +718,10 @@ function extractJsonObject(raw: string): unknown {
   const lastBrace = candidate.lastIndexOf("}");
   if (firstBrace < 0 || lastBrace <= firstBrace) return null;
   try {
-    return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+    const parsed: unknown = JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as ParsedRouterDecision)
+      : null;
   } catch {
     return null;
   }

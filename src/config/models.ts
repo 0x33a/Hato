@@ -674,16 +674,24 @@ export class ModelRegistry {
     return requireSecret(provider.apiKeyEnv, `provider "${provider.slug}"`);
   }
 
-  resolveSlotThinkingLevel(slot: ModelSlot, overrideLevel?: ModelThinkingLevel): ModelThinkingLevel {
-    const resolved = this.resolveSlot(slot);
-    if (!resolved.model.reasoning) {
+  resolveThinkingLevelForModel(
+    model: Model<Api>,
+    overrideLevel?: ModelThinkingLevel,
+    fallbackSlot: ModelSlot = "worker",
+  ): ModelThinkingLevel {
+    if (!model.reasoning) {
       return "off";
     }
     const requested =
       overrideLevel ??
-      this.fileConfig.slot_thinking?.[slot] ??
-      DEFAULT_SLOT_THINKING_LEVEL[slot];
-    return clampThinkingLevel(resolved.model, requested);
+      this.fileConfig.slot_thinking?.[fallbackSlot] ??
+      DEFAULT_SLOT_THINKING_LEVEL[fallbackSlot];
+    return clampThinkingLevel(model, requested);
+  }
+
+  resolveSlotThinkingLevel(slot: ModelSlot, overrideLevel?: ModelThinkingLevel): ModelThinkingLevel {
+    const resolved = this.resolveSlot(slot);
+    return this.resolveThinkingLevelForModel(resolved.model, overrideLevel, slot);
   }
 
   getEffectiveSlotThinkingMap(): Partial<Record<ModelSlot, ModelThinkingLevel>> {

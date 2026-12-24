@@ -19,6 +19,7 @@ import type { SkillEntry } from "../skills/loader.js";
 import { resolveAcpCommand, resolveAcpLaunchSpec } from "./acp/profiles.js";
 import type { WorkerExecutionMode } from "./acp/types.js";
 import type { ExternalCliBackend } from "./cli-probe.js";
+import { hasThinkingLevelSuffix } from "./model-catalog.js";
 
 export type ContextMcpSpec =
   | {
@@ -49,6 +50,8 @@ export interface PrepareExternalCliOverlayParams {
   proxyRouter?: ScopedProxyRouter;
   runtimeRootDir?: string;
   baseEnv?: Readonly<Record<string, string | undefined>>;
+  modelOverride?: string;
+  thinkingLevelOverride?: string;
 }
 
 export interface PreparedExternalCliOverlay {
@@ -284,6 +287,13 @@ export function prepareExternalCliOverlay(
     proxyRouter: params.proxyRouter,
   });
 
+  const explicitModel = params.modelOverride?.trim() || undefined;
+  const explicitThinking = params.thinkingLevelOverride?.trim() || undefined;
+  const desiredModel = explicitModel ?? launch.desiredModel;
+  const desiredEffort =
+    explicitThinking ??
+    (explicitModel && hasThinkingLevelSuffix(explicitModel) ? undefined : launch.desiredEffort);
+
   return {
     backend: params.backend,
     command: launch.command,
@@ -296,8 +306,8 @@ export function prepareExternalCliOverlay(
     }),
     mcpServers,
     stagedSkillsDir,
-    desiredModel: launch.desiredModel,
-    desiredEffort: launch.desiredEffort,
+    desiredModel,
+    desiredEffort,
     desiredMode: launch.desiredMode,
   };
 }

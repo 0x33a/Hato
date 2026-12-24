@@ -30,6 +30,15 @@ export interface ContextSliceMessage {
     msgId: string;
     speaker: "USER" | "CHAT_RELAY" | "EVENT";
     content: string;
+    hotzoneKind?: string;
+    sessionTitle?: string;
+    nearby?: Array<{
+      msgId: string;
+      position: "earlier" | "later";
+      speaker: "USER" | "CHAT_RELAY" | "EVENT";
+      timestamp: string;
+      content: string;
+    }>;
   };
 }
 
@@ -197,13 +206,48 @@ function toContextSliceMessage(
   let replyTo: ContextSliceMessage["replyTo"];
   if (row.replyToId) {
     const referenced =
-      repo.getMessageById(row.replyToId) ??
+      repo.getRawMessageById(row.canonicalUserId, row.replyToId) ??
       repo.findMessageByPlatformId(row.channel, row.replyToId);
-    if (referenced && !inSliceIds.has(referenced.id)) {
+    if (referenced && referenced.id !== row.id && !inSliceIds.has(referenced.id)) {
+      const nearbyRes =
+        typeof repo.getSameHotzoneNearbyMessages === "function"
+          ? repo.getSameHotzoneNearbyMessages(referenced, {
+              beforeRow: row,
+              before: 2,
+              after: 2,
+              maxTotal: 4,
+            })
+          : null;
+      const nearbyItems: NonNullable<ContextSliceMessage["replyTo"]>["nearby"] = [];
+      if (nearbyRes) {
+        for (const item of nearbyRes.before) {
+          if (inSliceIds.has(item.id)) continue;
+          nearbyItems.push({
+            msgId: item.id,
+            position: "earlier",
+            speaker: mapNeutralSpeaker(item.role),
+            timestamp: formatLocalDateTime(item.createdAt, timezone).compactStamp,
+            content: item.content,
+          });
+        }
+        for (const item of nearbyRes.after) {
+          if (inSliceIds.has(item.id)) continue;
+          nearbyItems.push({
+            msgId: item.id,
+            position: "later",
+            speaker: mapNeutralSpeaker(item.role),
+            timestamp: formatLocalDateTime(item.createdAt, timezone).compactStamp,
+            content: item.content,
+          });
+        }
+      }
       replyTo = {
         msgId: referenced.id,
         speaker: mapNeutralSpeaker(referenced.role),
         content: referenced.content,
+        ...(nearbyRes ? { hotzoneKind: nearbyRes.hotzoneKind } : {}),
+        ...(nearbyRes?.sessionTitle ? { sessionTitle: nearbyRes.sessionTitle } : {}),
+        ...(nearbyItems.length > 0 ? { nearby: nearbyItems } : {}),
       };
     }
   }
@@ -253,6 +297,17 @@ function formatContextSliceText(
     lines.push(`\n[${m.msgId} | ${m.timestamp} | ${m.speaker} | ${m.channel}]`);
     if (m.replyTo) {
       lines.push(`  ↳ [引用原消息 ${m.replyTo.msgId} | ${m.replyTo.speaker}]: ${m.replyTo.content}`);
+      if (m.replyTo.nearby && m.replyTo.nearby.length > 0) {
+        const scopeLabel = m.replyTo.sessionTitle
+          ? `同一热区附近消息 · ${m.replyTo.sessionTitle}`
+          : "同一热区附近消息";
+        lines.push(`    [${scopeLabel}]`);
+        for (const n of m.replyTo.nearby) {
+          const posLabel = n.position === "earlier" ? "前文" : "后文";
+          const clipped = n.content.replace(/\s+/g, " ").trim().slice(0, 240);
+          lines.push(`    - [${posLabel} | ${n.timestamp} | ${n.speaker}]: ${clipped}`);
+        }
+      }
     }
     if (m.content) {
       lines.push(m.content);

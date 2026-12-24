@@ -2,6 +2,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { BrowserRuntime } from "../../browser/runtime.js";
 import type { HatoConfig } from "../../config/app.js";
 import type { ScopedProxyRouter } from "../../config/proxy.js";
+import type { WorkerThinkingLevel } from "../../contracts/worker.js";
 import type { HatoRepository } from "../../db/repo.js";
 import type { MemoryStore } from "../../memory/store.js";
 import type { SelfConfigDeps, SelfConfigDiffEntry, SelfConfigInput, SelfConfigTier } from "../self-config.js";
@@ -26,16 +27,22 @@ export interface PersonaReadOnlyToolsParams {
     urgency?: "normal" | "high";
     deliverFiles?: boolean;
     mcpServers?: string[];
+    model?: string;
+    thinkingLevel?: WorkerThinkingLevel;
   }) => {
     ticketId: string;
     status: string;
   };
   workerMcpServers?: Array<{ name: string; description: string; transport: string }>;
+  workerModelSummary?: string;
   onImageGen?: (input: {
     prompt: string;
     model?: string;
     size?: string;
     quality?: string;
+    outputFormat?: string;
+    frameCount?: number;
+    frameDurationMs?: number;
     n?: number;
     filename?: string;
     referenceImagePaths?: string[];

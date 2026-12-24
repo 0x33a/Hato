@@ -2,6 +2,7 @@ import type { ImageContent, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { SendPhotoToUserFn } from "../browser/runtime.js";
 import type { HatoConfig } from "../config/app.js";
 import type { ModelSlot } from "../config/models.js";
+import type { WorkerThinkingLevel } from "../contracts/worker.js";
 import type { RawMessageRecord } from "../db/repo.js";
 import type { InboundBatch, InboundMessage } from "../gateway/types.js";
 import type { MemoryStore } from "../memory/store.js";
@@ -17,6 +18,8 @@ export type DelegateHandlerFn = (input: {
   urgency?: "normal" | "high";
   deliverFiles?: boolean;
   mcpServers?: string[];
+  model?: string;
+  thinkingLevel?: WorkerThinkingLevel;
 }) => { ticketId: string; status: string };
 
 export type ImageGenHandlerFn = (input: {
@@ -26,6 +29,9 @@ export type ImageGenHandlerFn = (input: {
   model?: string;
   size?: string;
   quality?: string;
+  outputFormat?: string;
+  frameCount?: number;
+  frameDurationMs?: number;
   n?: number;
   filename?: string;
   referenceImagePaths?: string[];
@@ -233,6 +239,7 @@ export interface PersonaCompactionBlockParams {
  */
 export interface IPersonaRuntime {
   onConfigReloaded(): void;
+  syncToolsIfIdle?(): void;
   setLiveTraceTracker(tracker: LiveTraceTracker | null): void;
   getBasePersonaPrompt(): string;
   getActiveTurnOriginChannel(): InboundBatch["originChannel"];

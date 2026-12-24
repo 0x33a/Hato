@@ -178,7 +178,9 @@ async function main(): Promise<void> {
       });
     },
   });
-  void warmExternalCliCapabilities(hatoConfig);
+  void warmExternalCliCapabilities(hatoConfig).then(() => {
+    personaRuntime?.syncToolsIfIdle?.();
+  });
   const builtinRunner = new BuiltinPiRunner({
     getHatoConfig: () => hatoConfig,
     modelRegistry,

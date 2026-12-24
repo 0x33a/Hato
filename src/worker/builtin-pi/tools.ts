@@ -66,7 +66,30 @@ const ImageGenParams = obj({
   model: opt(str({ description: "Optional image model ID (e.g. gpt-image-2.5, gpt-image-2, gpt-image-1)" })),
   size: opt(str({ description: "Optional size like '1024x1024', '1536x1024', or '1024x1536'" })),
   quality: opt(str({ description: "Optional quality like 'standard', 'hd', 'medium', or 'high'" })),
-  filename: opt(str({ description: "Optional relative output filename inside workspace (defaults to generated_<ts>.png)" })),
+  output_format: opt(
+    oneOf(["png", "jpeg", "webp", "gif"], {
+      description:
+        "Optional output image format ('png', 'jpeg', 'webp', or 'gif'). Omit for provider default (usually png). Must explicitly pass 'gif' to generate an animated GIF on supported models.",
+    }),
+  ),
+  frame_count: opt(
+    num({
+      description:
+        "Optional animated GIF frame count (integer 2-16, used with output_format: 'gif'; omit to let upstream decide)",
+    }),
+  ),
+  frame_duration_ms: opt(
+    num({
+      description:
+        "Optional animated GIF frame duration in milliseconds (integer >= 20, used with output_format: 'gif'; omit to let upstream decide)",
+    }),
+  ),
+  filename: opt(
+    str({
+      description:
+        "Optional relative output filename inside workspace (defaults to generated_<ts>.png, or .gif/.webp/.jpg matching output format)",
+    }),
+  ),
   reference_image_paths: opt(arr(str({ description: "Optional local reference image path(s) from context for image editing/reference generation" }))),
   n: opt(num({ description: "Optional number of images (1-4), defaults to 1" })),
 });
@@ -422,7 +445,7 @@ export async function buildWorkerTools(params: BuildWorkerToolsParams): Promise<
       name: "image_gen",
       label: "生成图片",
       description:
-        "Generate image(s) via OpenAI-compatible Images API into the workspace. Pass the generated relative path(s) to finish_task(artifact_paths) to deliver them.",
+        "Generate image(s) via OpenAI-compatible Images API into the workspace. Supports optional output_format ('png'|'jpeg'|'webp'|'gif') and GIF animation options (frame_count 2-16, frame_duration_ms >= 20; pass output_format: 'gif' explicitly for animated GIFs). Pass the generated relative path(s) to finish_task(artifact_paths) to deliver them.",
       parameters: ImageGenParams,
       execute: async (_id, input) => {
         const provider = resolveImageGenProvider(deps.modelRegistry);
@@ -438,6 +461,9 @@ export async function buildWorkerTools(params: BuildWorkerToolsParams): Promise<
           model: input.model,
           size: input.size,
           quality: input.quality,
+          outputFormat: input.output_format,
+          frameCount: input.frame_count,
+          frameDurationMs: input.frame_duration_ms,
           n: input.n,
           filename: input.filename,
           referenceImagePaths: input.reference_image_paths?.map(resolveSafeWorkspacePath),

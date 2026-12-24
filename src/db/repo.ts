@@ -11,6 +11,8 @@ import type {
   ActiveTicketsCursor,
   ChatSessionRecord,
   ConfigAuditLogRecord,
+  HotzoneKind,
+  HotzoneNearbyMessagesResult,
   MemoryRemoteRef,
   MemorySyncBank,
   MemorySyncRecordView,
@@ -26,6 +28,8 @@ export {
   type ActiveTicketsCursor,
   type ChatSessionRecord,
   type ConfigAuditLogRecord,
+  type HotzoneKind,
+  type HotzoneNearbyMessagesResult,
   type MemoryRemoteRef,
   type MemorySyncBank,
   type MemorySyncRecordView,
@@ -100,6 +104,30 @@ export class HatoRepository {
 
   findMessageByPlatformId(channel: ChannelName, platformMsgId: string): RawMessageRecord | null {
     return this.messages.findMessageByPlatformId(channel, platformMsgId);
+  }
+
+  findMessageByQuotedText(
+    canonicalUserId: string,
+    channel: ChannelName,
+    quotedText: string,
+    opts?: {
+      beforeRow?: Pick<RawMessageRecord, "id" | "createdAt">;
+      scanLimit?: number;
+    },
+  ): RawMessageRecord | null {
+    return this.messages.findMessageByQuotedText(canonicalUserId, channel, quotedText, opts);
+  }
+
+  getSameHotzoneNearbyMessages(
+    anchor: Pick<RawMessageRecord, "id" | "canonicalUserId" | "createdAt">,
+    opts?: {
+      beforeRow?: Pick<RawMessageRecord, "id" | "createdAt">;
+      before?: number;
+      after?: number;
+      maxTotal?: number;
+    },
+  ): HotzoneNearbyMessagesResult {
+    return this.messages.getSameHotzoneNearbyMessages(anchor, opts);
   }
 
   updateLatestAssistantPlatformMsgId(

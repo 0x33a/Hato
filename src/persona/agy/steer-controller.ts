@@ -1,9 +1,14 @@
 import { resolvePersonaLoopConfig, type HatoConfig } from "../../config/app.js";
 import type { HatoRepository } from "../../db/repo.js";
+import {
+  formatInboundMessagePlatformMsgId,
+  prepareInboundReplyPersistence,
+} from "../../gateway/reply-context.js";
 import type { InboundBatch, InboundMessage } from "../../gateway/types.js";
 import { logWarn } from "../../utils/logger.js";
 import type { ActiveTurnInterruptOutcome } from "../agent.js";
 import { joinPersistedBubbles } from "../bubbles.js";
+import { rawRecordToAgentMessage } from "../context.js";
 import { isNoReplyOutput } from "../transcript-sync.js";
 import type { AcpPromptBlock, AcpPromptOutcome, PersonaAcpSession } from "./acp-session.js";
 import type { AgyExternalContextSyncer } from "./external-context-syncer.js";
@@ -199,19 +204,31 @@ export class AgySteerController {
     this.flushUnpersistedBubbles(turn);
     turn.unpersistedOriginChannel = msg.channel;
     turn.lastUserCreatedAt = Math.max(msg.timestampMs, Date.now(), turn.lastUserCreatedAt + 1);
+    const replyPlan = prepareInboundReplyPersistence(this.deps.repo, {
+      canonicalUserId: msg.canonicalUserId,
+      channel: msg.channel,
+      content: msg.text,
+      replyToPlatformMsgId: msg.replyToPlatformMsgId,
+      replyToText: msg.replyToText,
+    });
     const savedSteer = this.deps.repo.appendRawMessage({
       canonicalUserId: msg.canonicalUserId,
       channel: msg.channel,
-      platformMsgId: msg.platformMsgId,
-      replyToId: msg.replyToPlatformMsgId ?? null,
+      platformMsgId: formatInboundMessagePlatformMsgId(msg),
+      replyToId: replyPlan.replyToId,
       role: "user",
-      content: msg.text,
+      content: replyPlan.content,
       attachments: msg.attachments,
       createdAt: turn.lastUserCreatedAt,
     });
     this.deps.externalContextSyncer.trackOwnMessageId(savedSteer.id);
     turn.receivedPlatformMessages.add(messageKey);
-    turn.pendingSteerMessages.push(msg);
+    const formattedSteer = rawRecordToAgentMessage(savedSteer, this.deps.repo);
+    const steerText =
+      formattedSteer.role === "hato_user_batch" ? formattedSteer.text : msg.text;
+    turn.pendingSteerMessages.push(
+      steerText === msg.text ? msg : { ...msg, text: steerText },
+    );
     turn.unconsumedSteer = true;
     if (turn.steerDebounceTimer) clearTimeout(turn.steerDebounceTimer);
     const debounceMs = resolvePersonaLoopConfig(this.deps.getHatoConfig()).agy.steerDebounceMs;

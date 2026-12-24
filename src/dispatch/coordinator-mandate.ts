@@ -13,9 +13,20 @@ import type { ChannelName } from "../gateway/types.js";
 import { computeTurnMetrics } from "../stats/metrics.js";
 import { parseLocalDateTimeToEpochMs } from "../time/clock.js";
 import { isValidCronExpression, nextCronTime } from "./script-scheduler.js";
-import type { RouterDecision, WorkerMandate, WorkerResult } from "./schema.js";
+import {
+  normalizeWorkerThinkingLevel,
+  type RouterDecision,
+  type WorkerMandate,
+  type WorkerResult,
+  type WorkerThinkingLevel,
+} from "./schema.js";
 
-export function resolveExternalCliModelId(cfg: HatoConfig, backend: string): string {
+export function resolveExternalCliModelId(
+  cfg: HatoConfig,
+  backend: string,
+  mandate?: Pick<WorkerMandate, "model">,
+): string {
+  if (mandate?.model?.trim()) return mandate.model.trim();
   const ext = cfg.worker.external_cli;
   if (backend === "codex-cli") return ext.codex_cli?.model?.trim() || backend;
   if (backend === "claude-code") return ext.claude_code?.model?.trim() || backend;
@@ -26,12 +37,33 @@ export function resolveExternalCliModelId(cfg: HatoConfig, backend: string): str
 }
 
 export function parseDeliverFilesFromResultJson(resultJson: string | null | undefined): boolean {
-  if (!resultJson) return false;
+  return parseDelegationPrefsFromResultJson(resultJson).deliverFiles;
+}
+
+export function parseDelegationPrefsFromResultJson(resultJson: string | null | undefined): {
+  deliverFiles: boolean;
+  model?: string;
+  thinkingLevel?: WorkerThinkingLevel;
+} {
+  if (!resultJson) return { deliverFiles: false };
   try {
-    const parsed = JSON.parse(resultJson) as { deliver_files?: unknown };
-    return parsed.deliver_files === true;
+    const parsed = JSON.parse(resultJson) as {
+      deliver_files?: unknown;
+      requested_model?: unknown;
+      requested_thinking_level?: unknown;
+    };
+    const model =
+      typeof parsed.requested_model === "string" && parsed.requested_model.trim()
+        ? parsed.requested_model.trim()
+        : undefined;
+    const thinkingLevel = normalizeWorkerThinkingLevel(parsed.requested_thinking_level);
+    return {
+      deliverFiles: parsed.deliver_files === true,
+      ...(model ? { model } : {}),
+      ...(thinkingLevel ? { thinkingLevel } : {}),
+    };
   } catch {
-    return false;
+    return { deliverFiles: false };
   }
 }
 
@@ -71,6 +103,8 @@ export function buildMandateFromRouterDecision(
       allowed_mcp_servers: decision.allowed_mcp_servers ?? [],
       confirm_before: decision.confirm_before ?? [],
       execution_mode: "vm_unrestricted",
+      ...(decision.model ? { model: decision.model } : {}),
+      ...(decision.thinking_level ? { thinking_level: decision.thinking_level } : {}),
     };
   }
 
@@ -113,6 +147,8 @@ export function buildMandateFromRouterDecision(
     skills: decision.skills ?? [],
     allowed_mcp_servers: decision.allowed_mcp_servers ?? [],
     confirm_before: decision.confirm_before ?? [],
+    ...(decision.model ? { model: decision.model } : {}),
+    ...(decision.thinking_level ? { thinking_level: decision.thinking_level } : {}),
   };
 }
 
@@ -197,7 +233,7 @@ export function recordWorkerTrace(
     canonicalUserId: params.canonicalUserId,
     slot: "worker",
     provider: workerTrace?.provider ?? params.backend,
-    modelId: workerTrace?.modelId ?? resolveExternalCliModelId(cfg, params.backend),
+    modelId: workerTrace?.modelId ?? resolveExternalCliModelId(cfg, params.backend, params.mandate),
     api: workerTrace?.api ?? "worker-cli",
     inputTokens: workerTrace?.inputTokens ?? 0,
     outputTokens: workerTrace?.outputTokens ?? 0,
@@ -214,6 +250,8 @@ export function recordWorkerTrace(
       `status: ${params.result.status}`,
       `workspace_mode: ${params.mandate.workspace_mode}`,
       `workspace_dir: ${params.mandate.workspace_dir}`,
+      params.mandate.model ? `model_override: ${params.mandate.model}` : "",
+      params.mandate.thinking_level ? `thinking_level: ${params.mandate.thinking_level}` : "",
       params.contextRange
         ? `context_range: ${params.contextRange.from_msg_id} .. ${params.contextRange.to_msg_id}`
         : "",
@@ -317,8 +355,18 @@ export async function applyNeedsInputDecision(
   canonicalUserId: string,
   originChannel: ChannelName,
   decision: Extract<RouterDecision, { decision: "needs_input" }>,
-  deliverFiles?: boolean,
+  deliverFilesOrPrefs?:
+    | boolean
+    | {
+        deliverFiles?: boolean;
+        model?: string;
+        thinkingLevel?: WorkerThinkingLevel;
+      },
 ): Promise<void> {
+  const prefs =
+    typeof deliverFilesOrPrefs === "boolean"
+      ? { deliverFiles: deliverFilesOrPrefs }
+      : (deliverFilesOrPrefs ?? {});
   const recentMsgs = deps.repo.listRecentMessages(canonicalUserId, 20);
   const fromMsgId = recentMsgs[0]?.id ?? null;
   const toMsgId = recentMsgs[recentMsgs.length - 1]?.id ?? null;
@@ -340,7 +388,9 @@ export async function applyNeedsInputDecision(
         required_secrets: [],
         caveats: [],
         question: decision.question,
-        ...(deliverFiles ? { deliver_files: true } : {}),
+        ...(prefs.deliverFiles ? { deliver_files: true } : {}),
+        ...(prefs.model?.trim() ? { requested_model: prefs.model.trim() } : {}),
+        ...(prefs.thinkingLevel ? { requested_thinking_level: prefs.thinkingLevel } : {}),
       }),
     },
   });

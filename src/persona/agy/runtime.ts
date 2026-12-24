@@ -405,6 +405,16 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
     }
   }
 
+  syncToolsIfIdle(): void {
+    if (
+      !this.steerController.activeTurn &&
+      this.activeNarrationToolCalls === null &&
+      !this.acpSession.sessionId
+    ) {
+      this.allTools = this.buildTools();
+    }
+  }
+
   setLiveTraceTracker(tracker: LiveTraceTracker | null): void {
     this.liveTraceTracker = tracker;
   }

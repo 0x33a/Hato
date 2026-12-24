@@ -438,8 +438,10 @@ export async function extractMemoriesWithCuratorLlm(
 
       let replyPrefix = "";
       if (msg.replyToId) {
-        const ref = deps.repo.findMessageByPlatformId(msg.channel, msg.replyToId);
-        if (ref) {
+        const ref =
+          deps.repo.findMessageByPlatformId(msg.channel, msg.replyToId) ??
+          deps.repo.getRawMessageById(msg.canonicalUserId, msg.replyToId);
+        if (ref && ref.id !== msg.id) {
           const preview = stripErrorInterruptionNotices(ref.content)
             .replace(/\s+/g, " ")
             .trim()

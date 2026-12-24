@@ -15,12 +15,14 @@ import {
   type NewSessionResponse,
   type ProtocolVersion,
   type SessionConfigOption,
+  type SessionConfigSelectOptions,
   type SessionModeState,
 } from "@agentclientprotocol/sdk";
 import { augmentPathWithUserBins, resolveSystemHomeDir } from "../../config/paths.js";
 import { isPidAlive, isProcessGroupAlive, signalProcessTree } from "../../utils/process-tree.js";
 import { logInfo, logWarn, summarizeError } from "../../utils/logger.js";
 import { HATO_VERSION } from "../../version.js";
+import { matchClosestEffortOption, splitSuffixedModelId } from "../model-catalog.js";
 import { AcpEventMapper } from "./event-mapper.js";
 import type { AcpClientCallbacks, AcpHandshakeProbeResult } from "./types.js";
 
@@ -99,6 +101,114 @@ const PROGRESS_THROTTLE_MS = 1200;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Flatten ACP `SessionConfigSelectOptions` (flat options or option groups) into option value IDs.
+ */
+export function flattenSelectOptionValues(
+  options: SessionConfigSelectOptions | undefined | null,
+): string[] {
+  if (!Array.isArray(options)) return [];
+  const out: string[] = [];
+  for (const item of options) {
+    if (!item || typeof item !== "object") continue;
+    if ("value" in item && typeof item.value === "string" && item.value.trim()) {
+      out.push(item.value.trim());
+    } else if ("options" in item && Array.isArray(item.options)) {
+      for (const child of item.options) {
+        if (child && typeof child === "object" && typeof child.value === "string" && child.value.trim()) {
+          out.push(child.value.trim());
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Match a suffixed model variant (e.g. `gemini-4-neon-low`) for a base model family and desired thinking level.
+ */
+export function matchSuffixedModelVariant(
+  baseModel: string,
+  desiredEffort: string,
+  modelValues: readonly string[],
+): string | undefined {
+  const lowerBase = baseModel.trim().toLowerCase();
+  const variants: Array<{ value: string; level: string }> = [];
+  for (const val of modelValues) {
+    const split = splitSuffixedModelId(val);
+    if (split && split.baseModel.toLowerCase() === lowerBase) {
+      variants.push({ value: val, level: split.suffixLevel });
+    }
+  }
+  if (variants.length === 0) return undefined;
+  const matchedLevel = matchClosestEffortOption(
+    desiredEffort,
+    variants.map((v) => v.level),
+  );
+  return variants.find((v) => v.level.toLowerCase() === matchedLevel.toLowerCase())?.value;
+}
+
+/**
+ * Resolve which `model` value to send via ACP `session/set_config_option` and whether
+ * a suffix-encoded thinking level should be applied as a follow-up `thought_level` option.
+ */
+export function resolveAcpModelSelection(
+  desiredModel: string,
+  desiredEffort: string | undefined,
+  modelValues: readonly string[],
+  hasEffortOption: boolean,
+): { modelValue: string; inferredEffort?: string } {
+  const cleanModel = desiredModel.trim();
+  if (!cleanModel || modelValues.length === 0) {
+    return { modelValue: cleanModel };
+  }
+  const lowerModel = cleanModel.toLowerCase();
+  const exact = modelValues.find((v) => v.toLowerCase() === lowerModel);
+  if (exact) {
+    if (desiredEffort && !hasEffortOption) {
+      const split = splitSuffixedModelId(exact);
+      if (split) {
+        const rewritten = matchSuffixedModelVariant(split.baseModel, desiredEffort, modelValues);
+        if (rewritten) {
+          return { modelValue: rewritten };
+        }
+      }
+    }
+    return { modelValue: exact };
+  }
+
+  const split = splitSuffixedModelId(cleanModel);
+  if (split) {
+    const baseLower = split.baseModel.toLowerCase();
+    const matchedBase = modelValues.find((v) => v.toLowerCase() === baseLower);
+    if (matchedBase) {
+      return {
+        modelValue: matchedBase,
+        inferredEffort: split.suffixLevel,
+      };
+    }
+    const variant = matchSuffixedModelVariant(
+      split.baseModel,
+      desiredEffort ?? split.suffixLevel,
+      modelValues,
+    );
+    if (variant) {
+      return { modelValue: variant };
+    }
+    return { modelValue: cleanModel };
+  }
+
+  const suffixedVariant = matchSuffixedModelVariant(
+    cleanModel,
+    desiredEffort ?? "medium",
+    modelValues,
+  );
+  if (suffixedVariant) {
+    return { modelValue: suffixedVariant };
+  }
+  return { modelValue: cleanModel };
 }
 
 /**
@@ -227,6 +337,8 @@ export class AcpSessionConnection {
   private readonly postKillWaitMs: number;
 
   private activeSessionId: string | undefined;
+  private activeAppliedModel: string | undefined;
+  private activeAppliedEffort: string | undefined;
   private activeTextDeltas: string[] = [];
   private activeTextChars = 0;
   private hadTextSinceLastTool = false;
@@ -401,6 +513,14 @@ export class AcpSessionConnection {
     return this.activeSessionId;
   }
 
+  get appliedModel(): string | undefined {
+    return this.activeAppliedModel;
+  }
+
+  get appliedEffort(): string | undefined {
+    return this.activeAppliedEffort;
+  }
+
   getExitInfo(): { exitCode: number | null; signal: NodeJS.Signals | null; spawnError?: string } {
     return { exitCode: this.exitCode, signal: this.signal, spawnError: this.spawnError };
   }
@@ -516,42 +636,105 @@ export class AcpSessionConnection {
       }
     }
 
-    const configOpts = params.configOptions ?? [];
-    if (params.desiredModel) {
-      const modelOpt = configOpts.find(
-        (opt) => opt.category === "model" || opt.id.toLowerCase().includes("model"),
+    let configOpts: SessionConfigOption[] = params.configOptions ?? [];
+    const findModelOpt = (opts: readonly SessionConfigOption[]) =>
+      opts.find(
+        (opt): opt is Extract<SessionConfigOption, { type: "select" }> =>
+          opt.type === "select" &&
+          (opt.category === "model" || opt.id.toLowerCase().includes("model")),
       );
-      if (modelOpt && modelOpt.type === "select") {
+    const findEffortOpt = (opts: readonly SessionConfigOption[]) =>
+      opts.find(
+        (opt): opt is Extract<SessionConfigOption, { type: "select" }> =>
+          opt.type === "select" &&
+          (opt.category === "thought_level" ||
+            opt.id.toLowerCase().includes("effort") ||
+            opt.id.toLowerCase().includes("thought")),
+      );
+
+    let inferredEffortFromModel: string | undefined;
+    const initialModelOpt = findModelOpt(configOpts);
+    if (params.desiredModel && initialModelOpt) {
+      const modelValues = flattenSelectOptionValues(initialModelOpt.options);
+      const resolvedModelPlan = resolveAcpModelSelection(
+        params.desiredModel,
+        params.desiredEffort,
+        modelValues,
+        Boolean(findEffortOpt(configOpts)),
+      );
+      inferredEffortFromModel = resolvedModelPlan.inferredEffort;
+      try {
+        const res = await this.connection.agent.request(AGENT_METHODS.session_set_config_option, {
+          sessionId: params.sessionId,
+          configId: initialModelOpt.id,
+          value: resolvedModelPlan.modelValue,
+        });
+        if (Array.isArray(res?.configOptions) && res.configOptions.length > 0) {
+          configOpts = res.configOptions;
+        }
+        this.activeAppliedModel = resolvedModelPlan.modelValue;
+      } catch (err) {
+        logWarn("WORKER", `ACP set model config option failed: ${summarizeError(err)}`);
+      }
+    }
+
+    const effectiveEffort = params.desiredEffort ?? inferredEffortFromModel;
+    if (effectiveEffort) {
+      const effortOpt = findEffortOpt(configOpts);
+      if (effortOpt) {
+        const effortValues = flattenSelectOptionValues(effortOpt.options);
+        const effortValue = matchClosestEffortOption(effectiveEffort, effortValues);
         try {
-          await this.connection.agent.request(AGENT_METHODS.session_set_config_option, {
+          const res = await this.connection.agent.request(AGENT_METHODS.session_set_config_option, {
             sessionId: params.sessionId,
-            configId: modelOpt.id,
-            value: params.desiredModel,
+            configId: effortOpt.id,
+            value: effortValue,
           });
+          if (Array.isArray(res?.configOptions) && res.configOptions.length > 0) {
+            configOpts = res.configOptions;
+          }
+          this.activeAppliedEffort = effortValue;
         } catch (err) {
-          logWarn("WORKER", `ACP set model config option failed: ${summarizeError(err)}`);
+          logWarn("WORKER", `ACP set effort config option failed: ${summarizeError(err)}`);
+        }
+      } else if (!params.desiredModel) {
+        // Fallback for suffixed-only ACP agents without a dedicated thought_level selector:
+        // rewrite the current suffixed model ID to the requested thinking level if available.
+        const currentModelOpt = findModelOpt(configOpts);
+        const currentModelId = currentModelOpt?.currentValue?.trim();
+        const split = currentModelId ? splitSuffixedModelId(currentModelId) : null;
+        if (currentModelOpt && split) {
+          const modelValues = flattenSelectOptionValues(currentModelOpt.options);
+          const candidate = matchSuffixedModelVariant(split.baseModel, effectiveEffort, modelValues);
+          if (candidate && candidate !== currentModelId) {
+            try {
+              const res = await this.connection.agent.request(
+                AGENT_METHODS.session_set_config_option,
+                {
+                  sessionId: params.sessionId,
+                  configId: currentModelOpt.id,
+                  value: candidate,
+                },
+              );
+              if (Array.isArray(res?.configOptions) && res.configOptions.length > 0) {
+                configOpts = res.configOptions;
+              }
+              this.activeAppliedModel = candidate;
+            } catch (err) {
+              logWarn("WORKER", `ACP set suffixed model effort failed: ${summarizeError(err)}`);
+            }
+          }
         }
       }
     }
 
-    if (params.desiredEffort) {
-      const effortOpt = configOpts.find(
-        (opt) =>
-          opt.category === "thought_level" ||
-          opt.id.toLowerCase().includes("effort") ||
-          opt.id.toLowerCase().includes("thought"),
-      );
-      if (effortOpt && effortOpt.type === "select") {
-        try {
-          await this.connection.agent.request(AGENT_METHODS.session_set_config_option, {
-            sessionId: params.sessionId,
-            configId: effortOpt.id,
-            value: params.desiredEffort,
-          });
-        } catch (err) {
-          logWarn("WORKER", `ACP set effort config option failed: ${summarizeError(err)}`);
-        }
-      }
+    const finalModelOpt = findModelOpt(configOpts);
+    if (finalModelOpt?.currentValue?.trim()) {
+      this.activeAppliedModel = finalModelOpt.currentValue.trim();
+    }
+    const finalEffortOpt = findEffortOpt(configOpts);
+    if (finalEffortOpt?.currentValue?.trim()) {
+      this.activeAppliedEffort = finalEffortOpt.currentValue.trim();
     }
   }
 

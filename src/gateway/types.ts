@@ -26,6 +26,8 @@ export interface InboundMessage {
   channel: ChannelName;
   platformUserId: string;
   platformMsgId: string;
+  /** Additional platform message IDs / reference indices (e.g. QQ C2C `message_scene.ext` `msg_idx`). */
+  platformMsgAliases?: string[];
   canonicalUserId: string;
   replyToPlatformMsgId?: string;
   replyToText?: string;
@@ -41,6 +43,8 @@ export interface InboundBatch {
   originPlatformUserId: string;
   platformMsgIds: string[];
   latestPlatformMsgId: string;
+  /** Additional platform message IDs / reference indices collected across messages in this batch. */
+  platformMsgAliases?: string[];
   replyToPlatformMsgId?: string;
   replyToText?: string;
   combinedText: string;

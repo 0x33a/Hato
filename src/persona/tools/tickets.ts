@@ -1,5 +1,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { arr, bool, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { normalizeWorkerThinkingLevel } from "../../dispatch/schema.js";
+import { validateOpenAiImageFormatOptions } from "../../media/image-gen.js";
 import { runInspectTickets } from "../microtools-core.js";
 import type { PersonaReadOnlyToolsParams } from "./types.js";
 
@@ -39,6 +41,18 @@ const DelegateParams = obj({
       }),
     ),
   ),
+  model: opt(
+    str({
+      description:
+        "Optional per-task worker model override matched to task complexity (pick from the selectable models listed in this tool's description, e.g. a faster/lighter model for quick checks or a stronger model for complex engineering). Omit to use the default/router choice.",
+    }),
+  ),
+  thinking_level: opt(
+    oneOf(["off", "minimal", "low", "medium", "high", "xhigh", "max"], {
+      description:
+        "Optional per-task worker thinking/reasoning intensity matched to task complexity ('low'/'minimal' for quick commands or simple edits, 'medium' for normal work, 'high'/'xhigh' for multi-file engineering or deep debugging). Omit to use the default/router choice.",
+    }),
+  ),
 });
 
 const ImageGenParams = obj({
@@ -46,8 +60,31 @@ const ImageGenParams = obj({
   model: opt(str({ description: "Optional image model ID (e.g. gpt-image-2.5, gpt-image-2, gpt-image-1)" })),
   size: opt(str({ description: "Optional image size, e.g. 1024x1024, 1536x1024, 1024x1536" })),
   quality: opt(str({ description: "Optional image quality, e.g. low, medium, high, auto" })),
+  output_format: opt(
+    oneOf(["png", "jpeg", "webp", "gif"], {
+      description:
+        "Optional output image format ('png', 'jpeg', 'webp', or 'gif'). Omit for provider default (usually png). Must explicitly pass 'gif' to generate an animated GIF on supported models.",
+    }),
+  ),
+  frame_count: opt(
+    num({
+      description:
+        "Optional animated GIF frame count (integer 2-16, used with output_format: 'gif'; omit to let upstream decide)",
+    }),
+  ),
+  frame_duration_ms: opt(
+    num({
+      description:
+        "Optional animated GIF frame duration in milliseconds (integer >= 20, used with output_format: 'gif'; omit to let upstream decide)",
+    }),
+  ),
   n: opt(num({ description: "Optional number of images (1-4), defaults to 1" })),
-  filename: opt(str({ description: "Optional output filename, e.g. drawing.png" })),
+  filename: opt(
+    str({
+      description:
+        "Optional output filename, e.g. drawing.png or anim.gif (extension automatically matches gif/webp/jpeg when needed)",
+    }),
+  ),
   reference_image_paths: opt(
     arr(
       str({
@@ -108,13 +145,18 @@ export function buildTicketTools(params: PersonaReadOnlyToolsParams): AgentTool<
             .map((s) => (s.description ? `${s.name} (${s.description})` : s.name))
             .join(", ")} — pass mcp_servers only when the task explicitly needs one.`
         : "";
+    const workerModelSummary = params.workerModelSummary?.trim()
+      ? ` ${params.workerModelSummary.trim()}`
+      : "";
     tools.push({
       name: "delegate",
       label: "Delegate Background Task",
       description:
-        `Asynchronous background delegation: queues local execution, system/env checks, scripts, coding, or investigative tasks to a background worker (shell/files/worker skills/MCP) and returns immediately. The system automatically pushes the result back to you when finished—do NOT call inspect_tickets to poll/wait, and do NOT dispatch duplicate tickets. Never use for math (calc), online lookups (web_search/web_fetch), or standalone image_gen.${workerMcpSummary}`,
+        `Asynchronous background delegation: queues local execution, system/env checks, scripts, coding, or investigative tasks to a background worker (shell/files/worker skills/MCP) and returns immediately. The system automatically pushes the result back to you when finished—do NOT call inspect_tickets to poll/wait, and do NOT dispatch duplicate tickets. Never use for math (calc), online lookups (web_search/web_fetch), or standalone image_gen.${workerMcpSummary}${workerModelSummary}`,
       parameters: DelegateParams,
       async execute(_toolCallId, input) {
+        const normalizedModel = input.model?.trim() || undefined;
+        const normalizedThinking = normalizeWorkerThinkingLevel(input.thinking_level);
         const accepted = delegateFn({
           hint: input.hint,
           urgency: input.urgency,
@@ -122,6 +164,8 @@ export function buildTicketTools(params: PersonaReadOnlyToolsParams): AgentTool<
           ...(input.mcp_servers && input.mcp_servers.length > 0
             ? { mcpServers: input.mcp_servers }
             : {}),
+          ...(normalizedModel ? { model: normalizedModel } : {}),
+          ...(normalizedThinking ? { thinkingLevel: normalizedThinking } : {}),
         });
         return {
           content: [
@@ -142,14 +186,26 @@ export function buildTicketTools(params: PersonaReadOnlyToolsParams): AgentTool<
       name: "image_gen",
       label: "Generate Image (Async)",
       description:
-        "Generate or edit image(s) asynchronously in the background via OpenAI-compatible Images API. When generating images involving recurring subjects, established visual styles, or archived references, check notebook_search / notebook_read first to reuse stored appearance details and reference_image_paths. Returns immediately without blocking chat; once finished, you will receive the generated image(s) for internal inspection and must call send_file if you decide to send them to the user.",
+        "Generate or edit image(s) asynchronously in the background via OpenAI-compatible Images API. Supports optional output_format ('png'|'jpeg'|'webp'|'gif') and GIF animation options (frame_count 2-16, frame_duration_ms >= 20; pass output_format: 'gif' explicitly for animated GIFs). When generating images involving recurring subjects, established visual styles, or archived references, check notebook_search / notebook_read first to reuse stored appearance details and reference_image_paths. Returns immediately without blocking chat; once finished, you will receive the generated image(s) for internal inspection and must call send_file if you decide to send them to the user.",
       parameters: ImageGenParams,
       async execute(_toolCallId, input) {
+        const formatValidation = validateOpenAiImageFormatOptions({
+          outputFormat: input.output_format,
+          frameCount: input.frame_count,
+          frameDurationMs: input.frame_duration_ms,
+        });
+        if (!formatValidation.ok) {
+          return {
+            content: [{ type: "text", text: `Invalid image_gen parameters: ${formatValidation.error}` }],
+            details: { ok: false, error: formatValidation.error },
+          };
+        }
         const accepted = imageGenFn({
           prompt: input.prompt,
           model: input.model,
           size: input.size,
           quality: input.quality,
+          ...formatValidation.value,
           n: input.n,
           filename: input.filename,
           referenceImagePaths: input.reference_image_paths,

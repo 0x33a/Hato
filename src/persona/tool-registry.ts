@@ -6,11 +6,13 @@ import { AGY_PERSONA_SLOT_ERROR, isAgyPersonaActive } from "../config/effective-
 import type { ModelRegistry } from "../config/models.js";
 import { updateModelSlotThinkingInFile } from "../config/store.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
+import type { WorkerThinkingLevel } from "../contracts/worker.js";
 import type { HatoRepository } from "../db/repo.js";
 import type { InboundBatch } from "../gateway/types.js";
 import type { McpClientPool } from "../mcp/pool.js";
 import type { MemoryStore } from "../memory/store.js";
 import type { SkillEntry } from "../skills/loader.js";
+import { formatPersonaWorkerModelSummary } from "../worker/model-catalog.js";
 import type { PersonaToolHost } from "./runtime-interface.js";
 import type { SelfConfigDiffEntry, SelfConfigInput, SelfConfigTier } from "./self-config.js";
 import { sortToolsCanonically } from "./tool-disclosure.js";
@@ -88,6 +90,11 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
     enableReadSkillTool: deps.getPersonalSkills().length > 0,
     extraTools: [...(deps.mcpPool?.getToolsForZone("personal") ?? [])],
     workerMcpServers: deps.mcpPool?.listEnabledServers("worker") ?? [],
+    workerModelSummary: formatPersonaWorkerModelSummary({
+      config: hatoConfig,
+      modelRegistry: deps.modelRegistry,
+      repo: deps.repo,
+    }),
     onBeforeWebTool: (toolName) => {
       const limits = resolveWebToolLimitsConfig(deps.getHatoConfig());
       const failures = deps.turnGuards.getConsecutiveWebFailures();
@@ -133,6 +140,8 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
             urgency?: "normal" | "high";
             deliverFiles?: boolean;
             mcpServers?: string[];
+            model?: string;
+            thinkingLevel?: WorkerThinkingLevel;
           }) => {
             const targetChannel = deps.getActiveTurnOriginChannel();
             const res = host.delegate!({
@@ -142,6 +151,8 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
               urgency: input.urgency,
               deliverFiles: input.deliverFiles,
               mcpServers: input.mcpServers,
+              ...(input.model ? { model: input.model } : {}),
+              ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
             });
             if (res.ticketId) {
               deps.turnGuards.getDispatchedTicketIds().add(res.ticketId);
@@ -165,6 +176,9 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
             model?: string;
             size?: string;
             quality?: string;
+            outputFormat?: string;
+            frameCount?: number;
+            frameDurationMs?: number;
             n?: number;
             filename?: string;
             referenceImagePaths?: string[];
@@ -178,6 +192,11 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
               model: input.model,
               size: input.size,
               quality: input.quality,
+              ...(input.outputFormat ? { outputFormat: input.outputFormat } : {}),
+              ...(input.frameCount !== undefined ? { frameCount: input.frameCount } : {}),
+              ...(input.frameDurationMs !== undefined
+                ? { frameDurationMs: input.frameDurationMs }
+                : {}),
               n: input.n,
               filename: input.filename,
               referenceImagePaths: input.referenceImagePaths,

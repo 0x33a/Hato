@@ -8,6 +8,18 @@ export type WorkerBackend =
   | "claude-code"
   | "builtin-pi";
 
+export const WORKER_THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+
+export type WorkerThinkingLevel = (typeof WORKER_THINKING_LEVELS)[number];
+
 export type TicketStatus =
   | "routing"
   | "pending"
@@ -30,6 +42,8 @@ export interface WorkerMandate {
   confirm_before: string[];
   deliver_files?: boolean;
   execution_mode?: "isolated" | "vm_unrestricted";
+  model?: string;
+  thinking_level?: WorkerThinkingLevel;
 }
 
 export interface VerbatimBlock {

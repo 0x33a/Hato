@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ScopedProxyRouter } from "../config/proxy.js";
+import { validateFetchUrl } from "../persona/web-fetch.js";
 import { logWarn } from "../utils/logger.js";
 
 export const QQ_TOKEN_URL = "https://api.bot.qq.com/app/getAppAccessToken";
@@ -25,6 +26,23 @@ export const QQ_MEDIA_TYPE_FILE = 4;
 const PERMANENT_TOKEN_CODES = new Set(["100007", "100016", "10004"]);
 const RETRYABLE_PLATFORM_CODES = new Set([11242, 11252, 11263, 11281]);
 const MD5_10M_SAMPLE_SIZE = 10_002_432;
+
+function isLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const hostname = new URL(rawUrl).hostname.replace(/^\[|\]$/g, "");
+    return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+  } catch {
+    return false;
+  }
+}
+
+function isSameOriginLoopbackUrl(rawUrl: string, baseUrl: string): boolean {
+  try {
+    return isLoopbackUrl(baseUrl) && new URL(rawUrl).origin === new URL(baseUrl).origin;
+  } catch {
+    return false;
+  }
+}
 
 export class QqApiError extends Error {
   constructor(
@@ -109,6 +127,9 @@ export interface QqSendMessageRequest {
 export interface QqSendMessageResponse {
   id?: string;
   timestamp?: string;
+  ext_info?: {
+    ref_idx?: string;
+  };
 }
 
 export interface QqUploadFileResponse {
@@ -223,7 +244,10 @@ export class QqTokenSource {
     return this.proxyRouter.runWithScope("gateway.qq", async () => {
       const timeoutSignal = AbortSignal.timeout(20_000);
       const combinedSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
-      const resp = await fetch(this.tokenUrl, {
+      const tokenUrl = validateFetchUrl(this.tokenUrl, {
+        allowPrivateNetworks: this.tokenUrl !== QQ_TOKEN_URL && isLoopbackUrl(this.tokenUrl),
+      });
+      const resp = await fetch(tokenUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -468,7 +492,10 @@ export class QqOpenApiClient {
       await this.proxyRouter.runWithScope("gateway.qq", async () => {
         const timeoutSignal = AbortSignal.timeout(120_000);
         const combinedSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
-        const putResp = await fetch(part.presigned_url, {
+        const presignedUrl = validateFetchUrl(part.presigned_url, {
+          allowPrivateNetworks: isSameOriginLoopbackUrl(part.presigned_url, this.baseUrl),
+        });
+        const putResp = await fetch(presignedUrl, {
           method: "PUT",
           body: new Uint8Array(chunk),
           signal: combinedSignal,

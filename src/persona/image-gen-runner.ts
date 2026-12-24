@@ -35,6 +35,9 @@ export interface ImageGenJobInput {
   model?: string;
   size?: string;
   quality?: string;
+  outputFormat?: string;
+  frameCount?: number;
+  frameDurationMs?: number;
   n?: number;
   filename?: string;
   referenceImagePaths?: string[];
@@ -210,6 +213,9 @@ export class ImageGenJobRunner {
             model: params.model,
             size: params.size,
             quality: params.quality,
+            outputFormat: params.outputFormat,
+            frameCount: params.frameCount,
+            frameDurationMs: params.frameDurationMs,
             n: params.n,
             filename: params.filename,
             referenceImagePaths: params.referenceImagePaths,
@@ -220,6 +226,16 @@ export class ImageGenJobRunner {
             proxyRouter,
             signal: controller.signal,
           });
+          const traceArgs = {
+            prompt: params.prompt,
+            model: gen.model,
+            ...(params.outputFormat ? { outputFormat: params.outputFormat } : {}),
+            ...(params.frameCount !== undefined ? { frameCount: params.frameCount } : {}),
+            ...(params.frameDurationMs !== undefined
+              ? { frameDurationMs: params.frameDurationMs }
+              : {}),
+            referenceImagePaths: params.referenceImagePaths,
+          };
           if (!gen.ok) {
             result = {
               ticket_id: ticketId,
@@ -243,11 +259,7 @@ export class ImageGenJobRunner {
                     kind: "tool",
                     step: 1,
                     name: "image_gen",
-                    args: {
-                      prompt: params.prompt,
-                      model: gen.model,
-                      referenceImagePaths: params.referenceImagePaths,
-                    },
+                    args: traceArgs,
                     output: `图片生成失败 (${gen.model}): ${gen.error ?? "unknown error"}`,
                     isError: true,
                   },
@@ -281,11 +293,7 @@ export class ImageGenJobRunner {
                     kind: "tool",
                     step: 1,
                     name: "image_gen",
-                    args: {
-                      prompt: params.prompt,
-                      model: gen.model,
-                      referenceImagePaths: params.referenceImagePaths,
-                    },
+                    args: traceArgs,
                     output: `已完成图片生成 (${gen.providerSlug}/${gen.model})，产物: ${gen.files.map((f) => f.path).join(", ")}`,
                   },
                 ],

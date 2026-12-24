@@ -12,6 +12,10 @@ import {
   type ConfirmActionOptions,
   type GenericConfirmAbortResult,
 } from "../gateway/confirmation.js";
+import {
+  formatInboundBatchPlatformMsgId,
+  prepareInboundReplyPersistence,
+} from "../gateway/reply-context.js";
 import type { ChannelName, InboundBatch } from "../gateway/types.js";
 import type { LiveTraceTracker } from "../stats/live-trace.js";
 import { logError, logInfo, summarizeError } from "../utils/logger.js";
@@ -31,7 +35,7 @@ import {
   buildDefaultMandate,
   buildMandateFromRouterDecision,
   handleWorkerOutcome as runHandleWorkerOutcome,
-  parseDeliverFilesFromResultJson,
+  parseDelegationPrefsFromResultJson,
   recordWorkerTrace as writeWorkerTrace,
   resolveExternalCliModelId,
   type RecordWorkerTraceParams,
@@ -42,6 +46,7 @@ import {
   type RouterDecision,
   type WorkerMandate,
   type WorkerResult,
+  type WorkerThinkingLevel,
 } from "./schema.js";
 
 export {
@@ -139,6 +144,8 @@ export class TicketCoordinator {
     urgency?: "normal" | "high";
     deliverFiles?: boolean;
     mcpServers?: string[];
+    model?: string;
+    thinkingLevel?: WorkerThinkingLevel;
   }): { ticketId: string; status: "routing" } {
     if (this.pendingRuns.size >= this.maxConcurrentTickets) {
       throw new Error(
@@ -258,6 +265,14 @@ export class TicketCoordinator {
       return { handledByTicket: false };
     }
 
+    const replyPlan = prepareInboundReplyPersistence(this.deps.repo, {
+      canonicalUserId: batch.canonicalUserId,
+      channel: batch.originChannel,
+      content: batch.combinedText,
+      replyToPlatformMsgId: batch.replyToPlatformMsgId,
+      replyToText: batch.replyToText,
+    });
+
     const claimed = this.deps.repo.claimNeedsInputTicket({
       ticketId: decision.ticket_id,
       canonicalUserId: batch.canonicalUserId,
@@ -266,9 +281,9 @@ export class TicketCoordinator {
       expectedContextToMsgId: snapshot.contextToMsgId,
       replyMessage: {
         channel: batch.originChannel,
-        platformMsgId: batch.latestPlatformMsgId,
-        replyToId: batch.replyToPlatformMsgId ?? null,
-        content: batch.combinedText,
+        platformMsgId: formatInboundBatchPlatformMsgId(batch),
+        replyToId: replyPlan.replyToId,
+        content: replyPlan.content,
         attachments: batch.attachments,
         createdAt: batch.lastTimestampMs,
       },
@@ -282,14 +297,16 @@ export class TicketCoordinator {
     const replyText = decision.objective_reply?.trim() || batch.combinedText;
 
     if (!target.mandateJson) {
-      const deliverFiles = parseDeliverFilesFromResultJson(claimed.previousResultJson);
+      const prevPrefs = parseDelegationPrefsFromResultJson(claimed.previousResultJson);
       const detach = this.deps.runDetached ?? (<T>(fn: () => T) => fn());
       const job = detach(() =>
         this.processDelegation(target.id, {
           canonicalUserId: target.canonicalUserId,
           originChannel: target.originChannel as ChannelName,
           hint: `${target.briefTitle}\n用户补充：${replyText}`,
-          deliverFiles,
+          deliverFiles: prevPrefs.deliverFiles,
+          ...(prevPrefs.model ? { model: prevPrefs.model } : {}),
+          ...(prevPrefs.thinkingLevel ? { thinkingLevel: prevPrefs.thinkingLevel } : {}),
         }).catch((err) => {
           logError("DISPATCH", `re-route ${target.id} failed`, err);
         }),
@@ -376,6 +393,8 @@ export class TicketCoordinator {
       urgency?: "normal" | "high";
       deliverFiles?: boolean;
       mcpServers?: string[];
+      model?: string;
+      thinkingLevel?: WorkerThinkingLevel;
     },
   ): Promise<void> {
     const decision = await this.deps.router.routeDelegation({
@@ -383,6 +402,8 @@ export class TicketCoordinator {
       hint: params.hint,
       urgency: params.urgency,
       mcpServers: params.mcpServers,
+      model: params.model,
+      thinkingLevel: params.thinkingLevel,
     });
 
     const latest = this.deps.repo.getTicket(ticketId);
@@ -395,7 +416,11 @@ export class TicketCoordinator {
       params.canonicalUserId,
       params.originChannel,
       decision,
-      params.deliverFiles,
+      {
+        deliverFiles: params.deliverFiles,
+        model: params.model,
+        thinkingLevel: params.thinkingLevel,
+      },
     );
   }
 
@@ -404,7 +429,11 @@ export class TicketCoordinator {
     canonicalUserId: string,
     originChannel: ChannelName,
     decision: RouterDecision,
-    deliverFiles?: boolean,
+    delegationPrefs?: {
+      deliverFiles?: boolean;
+      model?: string;
+      thinkingLevel?: WorkerThinkingLevel;
+    },
   ): Promise<void> {
     const preCheck = this.deps.repo.getTicket(ticketId);
     if (!preCheck || preCheck.status === "cancelled") {
@@ -436,7 +465,7 @@ export class TicketCoordinator {
         canonicalUserId,
         originChannel,
         decision,
-        deliverFiles,
+        delegationPrefs,
       );
       return;
     }
@@ -444,7 +473,7 @@ export class TicketCoordinator {
     const cfg = this.deps.getHatoConfig();
     const contextId = `ctx_${ticketId}`;
     const mandate = buildMandateFromRouterDecision(cfg, ticketId, decision);
-    if (deliverFiles) {
+    if (delegationPrefs?.deliverFiles) {
       mandate.deliver_files = true;
     }
 
@@ -467,7 +496,10 @@ export class TicketCoordinator {
     }
     this.emitTicketLiveMeta(ticketId);
 
-    logInfo("DISPATCH", `ticket=${ticketId} backend=${decision.backend} ctx=${contextId}`);
+    logInfo(
+      "DISPATCH",
+      `ticket=${ticketId} backend=${decision.backend}${mandate.model ? ` model=${mandate.model}` : ""}${mandate.thinking_level ? ` thinking=${mandate.thinking_level}` : ""} ctx=${contextId}`,
+    );
 
     const outcome = await this.runTicketExecutionUnderWorkspaceLock({
       ticketId,
@@ -598,7 +630,7 @@ export class TicketCoordinator {
             canonicalUserId: params.canonicalUserId,
             slot: "worker",
             provider: params.backend,
-            modelId: resolveExternalCliModelId(cfg, params.backend),
+            modelId: resolveExternalCliModelId(cfg, params.backend, params.mandate),
             api: "worker-cli",
             userPreview: `[工单 ${params.ticketId}] ${params.briefTitle}`,
             startedAt: Date.now(),

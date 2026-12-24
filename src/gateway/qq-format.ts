@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import { validateFetchUrl } from "../persona/web-fetch.js";
 import { logWarn, summarizeError } from "../utils/logger.js";
 import {
   convertBufferToModelImage,
@@ -7,14 +8,38 @@ import {
   saveInboundMediaBuffer,
   saveInboundMediaStream,
 } from "./media.js";
+import { splitQqMarkdownText } from "./qq-markdown-split.js";
 import {
   QQ_INTENT_GROUP_AND_C2C,
   QQ_OP_HEARTBEAT,
   QQ_OP_IDENTIFY,
   QQ_OP_RESUME,
   type QqSendMessageRequest,
+  type QqSendMessageResponse,
 } from "./qq-client.js";
 import type { InboundAttachment, OutboundConfirmAction } from "./types.js";
+import {
+  extractQqInboundMsgElements as extractQqInboundMsgElementsImpl,
+  formatQqMsgElement as formatQqMsgElementImpl,
+  type ExtractedQqMsgElements,
+  type QqC2CArkData,
+  type QqC2CAttachment,
+  type QqC2CMsgElement,
+} from "./qq-elements.js";
+
+export {
+  QQ_MSG_TYPE_ARK,
+  QQ_MSG_TYPE_CHAT_HISTORY,
+  QQ_MSG_TYPE_PARALLEL,
+  QQ_MSG_TYPE_QUOTE,
+  QQ_MSG_TYPE_TEXT,
+  formatQqArkDataSummary,
+  formatQqElementAttachmentNote,
+  type ExtractedQqMsgElements,
+  type QqC2CArkData,
+  type QqC2CAttachment,
+  type QqC2CMsgElement,
+} from "./qq-elements.js";
 
 export const QQ_MAX_MESSAGE_LENGTH = 2000;
 export const MAX_INBOUND_FILE_BYTES = 100 * 1024 * 1024;
@@ -28,20 +53,21 @@ export interface QqGatewayPayload {
   id?: string;
 }
 
-export interface QqC2CAttachment {
-  content_type?: string;
-  filename?: string;
-  url?: string;
-  size?: number;
+export interface QqC2CMessageScene {
+  source?: string;
+  callback_data?: string;
+  ext?: string[];
 }
 
 export interface QqC2CMessageEvent {
   id: string;
   content?: string;
   timestamp?: string;
+  message_type?: number;
   message_reference?: {
     message_id?: string;
   };
+  message_scene?: QqC2CMessageScene;
   ark?: {
     template_id?: number;
     kv?: Array<{
@@ -52,6 +78,8 @@ export interface QqC2CMessageEvent {
       }>;
     }>;
   };
+  ark_data?: QqC2CArkData;
+  msg_elements?: QqC2CMsgElement[];
   author?: {
     id?: string;
     user_openid?: string;
@@ -332,6 +360,95 @@ export function extractQqAuthorOpenId(evt: QqC2CMessageEvent): string {
   return evt.author?.user_openid || evt.author?.union_openid || evt.author?.id || "";
 }
 
+/**
+ * Parses QQ OpenAPI v2 C2C `message_scene.ext` (`key=value` entries) to extract
+ * `msg_idx` (current message reference index) and `ref_msg_idx` (replied-to index).
+ * Splits on the first `=` only so Base64 padding (`=` / `==`) in `REFIDX_...` is preserved.
+ */
+export function parseQqMessageSceneExt(
+  ext?: readonly string[],
+): { msgIdx?: string; refMsgIdx?: string } {
+  if (!Array.isArray(ext) || ext.length === 0) return {};
+  let msgIdx: string | undefined;
+  let refMsgIdx: string | undefined;
+  for (const entry of ext) {
+    if (typeof entry !== "string") continue;
+    const eqIdx = entry.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = entry.slice(0, eqIdx).trim();
+    const value = entry.slice(eqIdx + 1).trim();
+    if (!value) continue;
+    if (key === "msg_idx") {
+      msgIdx = value;
+    } else if (key === "ref_msg_idx") {
+      refMsgIdx = value;
+    }
+  }
+  return {
+    ...(msgIdx ? { msgIdx } : {}),
+    ...(refMsgIdx ? { refMsgIdx } : {}),
+  };
+}
+
+/**
+ * Formats a single QQ OpenAPI v2 `MsgElement` into readable context text.
+ */
+export function formatQqMsgElement(el: QqC2CMsgElement | null | undefined): string | null {
+  return formatQqMsgElementImpl(el, {
+    cleanFaceTags: cleanQqFaceTags,
+    parseForwardPayload: parseQqForwardPayload,
+  });
+}
+
+/**
+ * Extracts decoded quoted-message text (`replyToText`), fallback quoted `msg_idx`, and
+ * supplemental notes from QQ OpenAPI v2 `msg_elements` and `ark_data`.
+ */
+export function extractQqInboundMsgElements(evt: QqC2CMessageEvent): ExtractedQqMsgElements {
+  const ids = parseQqMessageSceneExt(evt.message_scene?.ext);
+  return extractQqInboundMsgElementsImpl(evt, ids, {
+    cleanFaceTags: cleanQqFaceTags,
+    parseForwardPayload: parseQqForwardPayload,
+  });
+}
+
+/**
+ * Extracts inbound C2C reference indices from `message_scene.ext` with fallback
+ * to quoted `msg_elements[].msg_idx` and legacy `message_reference.message_id`.
+ */
+export function extractQqInboundReplyIds(
+  evt: QqC2CMessageEvent,
+): { msgIdx?: string; replyToPlatformMsgId?: string } {
+  const { msgIdx, refMsgIdx } = parseQqMessageSceneExt(evt.message_scene?.ext);
+  const { replyToElementMsgIdx } = extractQqInboundMsgElements(evt);
+  const legacyRef = evt.message_reference?.message_id?.trim() || undefined;
+  const replyToPlatformMsgId = refMsgIdx || replyToElementMsgIdx || legacyRef;
+  return {
+    ...(msgIdx ? { msgIdx } : {}),
+    ...(replyToPlatformMsgId ? { replyToPlatformMsgId } : {}),
+  };
+}
+
+/**
+ * Extracts all lookupable platform message IDs from a QQ C2C send response,
+ * including both the primary `id` (`ROBOT1.0_...`) and OpenAPI v2 `ext_info.ref_idx` (`REFIDX_...`).
+ */
+export function extractQqSentPlatformIds(
+  resp: QqSendMessageResponse | null | undefined,
+): string[] {
+  if (!resp) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const candidate of [resp.id, resp.ext_info?.ref_idx]) {
+    const trimmed = candidate?.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
 export function parseQqSethomeCommand(text: string): { isSethome: boolean; code: string | null } {
   const claimMatch = /^\/sethome(?:@\S+)?(?:\s+([A-Za-z0-9_-]+))?\s*$/i.exec(text);
   if (!claimMatch) return { isSethome: false, code: null };
@@ -428,6 +545,7 @@ export async function processQqInboundAttachments(params: {
   rawAttachments: QqC2CAttachment[];
   dataDir: string;
   runWithProxy: <T>(fn: () => Promise<T>) => Promise<T>;
+  allowPrivateNetworkUrls?: boolean;
 }): Promise<{
   attachments: InboundAttachment[];
   images: ImageContent[];
@@ -457,15 +575,12 @@ export async function processQqInboundAttachments(params: {
     }
 
     try {
-      const parsedAttUrl = new URL(att.url);
-      if (parsedAttUrl.protocol !== "https:" && parsedAttUrl.protocol !== "http:") {
-        item.summary = `附件下载链接协议不受支持 (${parsedAttUrl.protocol})，未能保存本地副本`;
-        logWarn("QQ", `skipped attachment with unsupported URL scheme: ${parsedAttUrl.protocol}`);
-        continue;
-      }
+      const parsedAttUrl = validateFetchUrl(att.url, {
+        allowPrivateNetworks: params.allowPrivateNetworkUrls,
+      });
       const filenameHint = inferExtensionFromContentType(att.content_type, att.filename);
       const saved = await runWithProxy(async () => {
-        const resp = await fetch(parsedAttUrl.toString(), { signal: AbortSignal.timeout(60_000) });
+        const resp = await fetch(parsedAttUrl, { signal: AbortSignal.timeout(60_000) });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const contentLen = Number(resp.headers.get("content-length") ?? "");
         if (Number.isFinite(contentLen) && contentLen > MAX_INBOUND_FILE_BYTES) {
@@ -529,19 +644,7 @@ export async function processQqInboundAttachments(params: {
 }
 
 export function splitQqText(text: string, maxLen = QQ_MAX_MESSAGE_LENGTH): string[] {
-  if (text.length <= maxLen) return [text];
-  const chunks: string[] = [];
-  let remaining = text;
-  while (remaining.length > maxLen) {
-    let splitAt = remaining.lastIndexOf("\n", maxLen);
-    if (splitAt < maxLen * 0.4) {
-      splitAt = maxLen;
-    }
-    chunks.push(remaining.slice(0, splitAt).trimEnd());
-    remaining = remaining.slice(splitAt).trimStart();
-  }
-  if (remaining) chunks.push(remaining);
-  return chunks;
+  return splitQqMarkdownText(text, maxLen);
 }
 
 export function cleanQqFaceTags(text: string): string {

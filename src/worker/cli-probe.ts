@@ -13,7 +13,7 @@ import {
 } from "../config/app.js";
 import { augmentPathWithUserBins, resolveSystemHomeDir } from "../config/paths.js";
 import { probeAcpHandshake } from "./acp/client.js";
-import { ACP_BACKEND_PROFILES, resolveAcpLaunchSpec } from "./acp/profiles.js";
+import { ACP_BACKEND_PROFILES, resolveAcpCommand, resolveAcpLaunchSpec } from "./acp/profiles.js";
 import type { AcpHandshakeProbeResult } from "./acp/types.js";
 
 const execFileAsync = promisify(execFile);
@@ -471,35 +471,39 @@ export async function probeExternalCliModels(
   const ext = config.worker.external_cli;
   const hostDefaults = readHostCliDefaults(backend, homeDir);
 
+  let models: ExternalCliModelOption[];
   if (backend === "codex-cli") {
-    return mergeModelOptions(readCodexCachedModels(homeDir), hostDefaults.summary.model);
-  }
-  if (backend === "antigravity-cli") {
+    models = mergeModelOptions(readCodexCachedModels(homeDir), hostDefaults.summary.model);
+  } else if (backend === "antigravity-cli") {
     const cmd = ext.antigravity_cli?.command?.trim() || "agy";
     const res = await exec(cmd, ["models"], MODEL_PROBE_TIMEOUT_MS);
     const parsed = res.ok ? parseAgyModelsOutput(res.stdout || res.stderr) : [];
-    return mergeModelOptions(parsed, hostDefaults.summary.model);
-  }
-  if (backend === "opencode-v2") {
+    models = mergeModelOptions(parsed, hostDefaults.summary.model);
+  } else if (backend === "opencode-v2") {
     const cmd = ext.opencode_v2?.command?.trim() || "opencode";
     const res = await exec(cmd, ["models"], MODEL_PROBE_TIMEOUT_MS);
     const parsed = res.ok ? parseOpenCodeModelsOutput(res.stdout || res.stderr) : [];
-    return mergeModelOptions(parsed, hostDefaults.summary.model);
-  }
-  if (backend === "external-pi") {
+    models = mergeModelOptions(parsed, hostDefaults.summary.model);
+  } else if (backend === "external-pi") {
     const parsed = await exec("pi", ["--list-models"], MODEL_PROBE_TIMEOUT_MS).then((res) =>
       res.ok ? parsePiListModelsOutput(res.stdout || res.stderr) : [],
     );
-    return mergeModelOptions(parsed, hostDefaults.summary.model);
+    models = mergeModelOptions(parsed, hostDefaults.summary.model);
+  } else {
+    models = mergeModelOptions(
+      [
+        { id: "sonnet", label: "Claude Sonnet (latest)" },
+        { id: "opus", label: "Claude Opus (latest)" },
+        { id: "haiku", label: "Claude Haiku (latest)" },
+      ],
+      hostDefaults.summary.model,
+    );
   }
-  return mergeModelOptions(
-    [
-      { id: "sonnet", label: "Claude Sonnet (latest)" },
-      { id: "opus", label: "Claude Opus (latest)" },
-      { id: "haiku", label: "Claude Haiku (latest)" },
-    ],
-    hostDefaults.summary.model,
-  );
+
+  if (!options?.exec && !options?.homeDir && models.length > 0) {
+    recordExternalCliModelsCache(backend, resolveAcpCommand(backend, config), models);
+  }
+  return models;
 }
 
 export interface PersonaAgyModelsProbeResult {
@@ -550,6 +554,12 @@ export async function probePersonaAgyModels(
   const models = res.ok ? parseAgyModelsOutput(res.stdout || res.stderr) : [];
   const installed = Boolean(resolvedPath || res.ok || !/command not found|ENOENT/i.test(res.error ?? ""));
 
+  if (!options?.exec && !options?.homeDir && models.length > 0) {
+    if (!getCachedExternalCliModels("antigravity-cli", command)) {
+      recordExternalCliModelsCache("antigravity-cli", command, models);
+    }
+  }
+
   return {
     command,
     ...(resolvedPath ? { resolvedPath } : {}),
@@ -566,9 +576,35 @@ interface CachedCliCapability {
 }
 
 const cliCapabilityCache = new Map<string, CachedCliCapability>();
+const cliModelsCache = new Map<string, ExternalCliModelOption[]>();
+
+export function recordExternalCliModelsCache(
+  backend: ExternalCliBackend,
+  command: string,
+  models: readonly ExternalCliModelOption[],
+): void {
+  if (models.length === 0) return;
+  cliModelsCache.set(
+    `${backend}::${command.trim()}`,
+    models.map((m) => ({ id: m.id, ...(m.label ? { label: m.label } : {}) })),
+  );
+}
+
+export function getCachedExternalCliModels(
+  backend: ExternalCliBackend,
+  command: string,
+): ExternalCliModelOption[] | undefined {
+  const cached = cliModelsCache.get(`${backend}::${command.trim()}`);
+  return cached ? cached.map((m) => ({ ...m })) : undefined;
+}
+
+export function clearExternalCliModelsCache(): void {
+  cliModelsCache.clear();
+}
 
 export function clearExternalCliCapabilityCache(): void {
   cliCapabilityCache.clear();
+  cliModelsCache.clear();
 }
 
 function recordCapabilityCache(
@@ -671,9 +707,14 @@ export async function warmExternalCliCapabilities(config: HatoConfig): Promise<v
         ]
       : enabledBackends;
   await Promise.all(
-    orderedBackends.map((backend) =>
-      verifyExternalCliBackend(backend, config, { force: true }).catch(() => undefined),
-    ),
+    orderedBackends.map(async (backend) => {
+      const verified = await verifyExternalCliBackend(backend, config, { force: true }).catch(
+        () => undefined,
+      );
+      if (verified?.ok) {
+        await probeExternalCliModels(backend, config).catch(() => undefined);
+      }
+    }),
   );
 }
 

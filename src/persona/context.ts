@@ -1,7 +1,8 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ImageContent, Message, TextContent, UserMessage } from "@earendil-works/pi-ai";
-import type { HatoRepository, RawMessageRecord } from "../db/repo.js";
-import type { ChannelName } from "../gateway/types.js";
+import type { HatoRepository, HotzoneNearbyMessagesResult, RawMessageRecord } from "../db/repo.js";
+import { REPLY_PREVIEW_MAX_CHARS } from "../gateway/reply-context.js";
+import type { ChannelName, InboundAttachment } from "../gateway/types.js";
 import { formatRecalledMemoriesBlock, type MemoryRecallItem } from "../memory/store.js";
 import { formatLocalDateTime } from "../time/clock.js";
 import { formatGapMarker, renderTimeCard } from "../time/timecard.js";
@@ -144,6 +145,67 @@ export function hydrateTranscriptFromDb(repo: HatoRepository, canonicalUserId: s
   return messages;
 }
 
+const NEARBY_HOTZONE_MSG_MAX_CHARS = 240;
+
+function formatAttachmentNotesList(attachments: readonly InboundAttachment[]): string[] {
+  return attachments.map((att) => {
+    const pathSuffix = att.localPath ? ` (path: ${att.localPath})` : "";
+    if (att.summary) {
+      return `[Attachment ${att.kind}: ${att.summary}${pathSuffix}]`;
+    }
+    return `[Attachment ${att.kind}${att.filename ? `: ${att.filename}` : ""}${pathSuffix}]`;
+  });
+}
+
+function formatNearbyHotzoneSnippet(rec: RawMessageRecord): string {
+  const collapsed = rec.content
+    .replace(/\s*\[SPLIT\]\s*/g, " / ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const clipped =
+    collapsed.length > NEARBY_HOTZONE_MSG_MAX_CHARS
+      ? `${collapsed.slice(0, NEARBY_HOTZONE_MSG_MAX_CHARS)}…`
+      : collapsed;
+  const attNotes = formatAttachmentNotesList(rec.attachments).join(" ");
+  return [clipped, attNotes].filter(Boolean).join(" ").trim();
+}
+
+function formatSameHotzoneNearbyBlock(nearby: HotzoneNearbyMessagesResult): string | null {
+  if (nearby.before.length === 0 && nearby.after.length === 0) return null;
+
+  const mapRole = (role: RawMessageRecord["role"]): string => {
+    if (role === "assistant") return "assistant";
+    if (role === "executed_event") return "event";
+    return "user";
+  };
+
+  const lines: string[] = [];
+  for (const rec of nearby.before) {
+    const snippet = formatNearbyHotzoneSnippet(rec);
+    if (snippet) {
+      lines.push(`- [earlier | ${mapRole(rec.role)}]: ${snippet}`);
+    }
+  }
+  lines.push("- [quoted message above]");
+  for (const rec of nearby.after) {
+    const snippet = formatNearbyHotzoneSnippet(rec);
+    if (snippet) {
+      lines.push(`- [later | ${mapRole(rec.role)}]: ${snippet}`);
+    }
+  }
+
+  // Only emit the block if at least one non-empty nearby line was produced.
+  if (lines.length <= 1) return null;
+
+  const cleanTitle = nearby.sessionTitle
+    ?.replace(/[\r\n"]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60);
+  const sessionAttr = cleanTitle ? ` session="${cleanTitle}"` : "";
+  return `<reply_hotzone_context scope="${nearby.hotzoneKind}"${sessionAttr}>\n${lines.join("\n")}\n</reply_hotzone_context>`;
+}
+
 export function rawRecordToAgentMessage(row: RawMessageRecord, repo?: HatoRepository): AgentMessage {
   if (row.role === "assistant") {
     return {
@@ -165,38 +227,48 @@ export function rawRecordToAgentMessage(row: RawMessageRecord, repo?: HatoReposi
 
   let replyToSummary: string | undefined;
   if (row.replyToId && repo) {
-    const referenced = repo.findMessageByPlatformId(row.channel, row.replyToId);
-    if (referenced) {
-      const who = referenced.role === "assistant" ? "your message" : "user";
-      const preview = referenced.content.replace(/\s+/g, " ").trim().slice(0, 140);
-      const refAtts = referenced.attachments
-        .map((att) => {
-          const pathSuffix = att.localPath ? ` (path: ${att.localPath})` : "";
-          if (att.summary) {
-            return `[Attachment ${att.kind}: ${att.summary}${pathSuffix}]`;
-          }
-          return `[Attachment ${att.kind}${att.filename ? `: ${att.filename}` : ""}${pathSuffix}]`;
-        })
-        .join(" ");
+    const referenced =
+      repo.findMessageByPlatformId(row.channel, row.replyToId) ??
+      (typeof repo.getRawMessageById === "function"
+        ? repo.getRawMessageById(row.canonicalUserId, row.replyToId)
+        : null);
+    if (referenced && referenced.id !== row.id) {
+      const who =
+        referenced.role === "assistant"
+          ? "your message"
+          : referenced.role === "executed_event"
+            ? "system event"
+            : "user";
+      const preview = referenced.content
+        .replace(/\s*\[SPLIT\]\s*/g, " / ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, REPLY_PREVIEW_MAX_CHARS);
+      const refAtts = formatAttachmentNotesList(referenced.attachments).join(" ");
+      let headerLine: string;
       if (preview && refAtts) {
-        replyToSummary = `[Reply to ${who}: "${preview}" ${refAtts}]`;
+        headerLine = `[Reply to ${who}: "${preview}" ${refAtts}]`;
       } else if (refAtts) {
-        replyToSummary = `[Reply to ${who}: ${refAtts}]`;
+        headerLine = `[Reply to ${who}: ${refAtts}]`;
       } else {
-        replyToSummary = `[Reply to ${who}: "${preview}"]`;
+        headerLine = `[Reply to ${who}: "${preview}"]`;
       }
+
+      const nearby =
+        typeof repo.getSameHotzoneNearbyMessages === "function"
+          ? repo.getSameHotzoneNearbyMessages(referenced, {
+              beforeRow: row,
+              before: 2,
+              after: 2,
+              maxTotal: 4,
+            })
+          : null;
+      const nearbyBlock = nearby ? formatSameHotzoneNearbyBlock(nearby) : null;
+      replyToSummary = nearbyBlock ? `${headerLine}\n${nearbyBlock}` : headerLine;
     }
   }
 
-  const attachmentNotes = row.attachments
-    .map((att) => {
-      const pathSuffix = att.localPath ? ` (path: ${att.localPath})` : "";
-      if (att.summary) {
-        return `[Attachment ${att.kind}: ${att.summary}${pathSuffix}]`;
-      }
-      return `[Attachment ${att.kind}${att.filename ? `: ${att.filename}` : ""}${pathSuffix}]`;
-    })
-    .join("\n");
+  const attachmentNotes = formatAttachmentNotesList(row.attachments).join("\n");
 
   const combinedText = [replyToSummary, row.content, attachmentNotes].filter(Boolean).join("\n");
   return {

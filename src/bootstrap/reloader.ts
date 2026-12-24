@@ -169,7 +169,9 @@ export function createRuntimeReloader(deps: RuntimeReloaderDeps) {
     }
 
     clearExternalCliCapabilityCache();
-    void warmExternalCliCapabilities(nextConfig);
+    void warmExternalCliCapabilities(nextConfig).then(() => {
+      deps.getPersonaRuntime()?.syncToolsIfIdle?.();
+    });
     deps.debouncer.updateDelay(nextConfig.gateway.debounce_ms);
     deps.compactionManager.syncScheduleMode();
     deps.memoryStoreFactory.syncActiveStore();

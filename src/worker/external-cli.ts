@@ -526,6 +526,8 @@ export class ExternalCliRunner implements ExecutionRunner {
       contextMcp,
       workerProxyEnv,
       proxyRouter: mandate.network === "none" ? undefined : this.deps.proxyRouter,
+      modelOverride: mandate.model,
+      thinkingLevelOverride: mandate.thinking_level,
     });
 
     const extCfg = resolveWorkerExternalCliConfig(hatoConfig);
@@ -553,7 +555,7 @@ export class ExternalCliRunner implements ExecutionRunner {
 
     logInfo(
       "WORKER",
-      `starting ACP ${backend} ticket=${ticket.ticketId} cwd=${mandate.workspace_dir} cmd=${overlay.command} args=${formatSafeStartupArgsForLog(overlay.args, backend)}`,
+      `starting ACP ${backend} ticket=${ticket.ticketId} cwd=${mandate.workspace_dir}${overlay.desiredModel ? ` model=${overlay.desiredModel}` : ""}${overlay.desiredEffort ? ` effort=${overlay.desiredEffort}` : ""} cmd=${overlay.command} args=${formatSafeStartupArgsForLog(overlay.args, backend)}`,
     );
 
     logStream = createWriteStream(acpLogPath, { flags: "a", encoding: "utf8" });
@@ -778,7 +780,7 @@ export class ExternalCliRunner implements ExecutionRunner {
     if (promptResult.usage || collectedToolCalls.length > 0) {
       normalized.trace = {
         provider: backend,
-        modelId: overlay.desiredModel || backend,
+        modelId: conn.appliedModel || overlay.desiredModel || backend,
         api: "worker-cli",
         inputTokens: promptResult.usage?.inputTokens ?? 0,
         outputTokens: promptResult.usage?.outputTokens ?? 0,

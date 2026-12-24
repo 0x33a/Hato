@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, gte, inArray, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import { normalizePlatformMsgIds } from "../../gateway/reply-context.js";
 import type { ChannelName, HomeChannelPlatform, InboundAttachment } from "../../gateway/types.js";
 import type { HatoDb } from "../client.js";
 import { chatSessions, rawMessages, turnTraces, workingMemoryBlocks } from "../schema.js";
@@ -9,9 +10,46 @@ import {
   limitedArchiveMatches,
   toRawMessageRecord,
   type ChatSessionRecord,
+  type HotzoneKind,
+  type HotzoneNearbyMessagesResult,
   type RawMessageRecord,
   type WorkingMemoryState,
 } from "./types.js";
+
+const QUOTED_TEXT_FALLBACK_MIN_CHARS = 6;
+const QUOTED_TEXT_SUBSTRING_MIN_CHARS = 10;
+const QUOTED_TEXT_SUPERSTRING_MIN_CHARS = 16;
+const QUOTED_TEXT_DEFAULT_SCAN_LIMIT = 500;
+
+function normalizeQuotedComparableText(text: string): string {
+  return text
+    .replace(/\r\n/g, "\n")
+    .replace(/\n*\[SPLIT\]\n*/g, "\n")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function stripPersistedReplyPrefixes(content: string): string {
+  return content
+    .replace(/^(?:\[(?:Reply to quoted message|Quoted message element):[^\n]*\]\n)+/, "")
+    .trim();
+}
+
+const PURE_SYNTHETIC_MEDIA_PLACEHOLDER_RE =
+  /^(?:\[(?:图片|文件|视频|语音)(?::[^\]]*)?\]\s*)+$/;
+
+function extractPrimaryQuotedNeedle(quotedText: string): string {
+  const withoutNestedQuotes = quotedText
+    .split(/\r?\n/)
+    .filter((line) => !line.trim().startsWith("[内嵌引用:"))
+    .join("\n");
+  const primary = normalizeQuotedComparableText(withoutNestedQuotes);
+  const candidate = primary || normalizeQuotedComparableText(quotedText);
+  if (PURE_SYNTHETIC_MEDIA_PLACEHOLDER_RE.test(candidate)) {
+    return "";
+  }
+  return candidate;
+}
 
 /**
  * Persists raw chat transcripts, working-memory watermarks, compaction states,
@@ -81,10 +119,14 @@ export class MessageRepo {
   }
 
   findMessageByPlatformId(channel: ChannelName, platformMsgId: string): RawMessageRecord | null {
+    const trimmed = platformMsgId.trim();
+    if (!trimmed) return null;
+
     const exact = this.db
       .select()
       .from(rawMessages)
-      .where(and(eq(rawMessages.channel, channel), eq(rawMessages.platformMsgId, platformMsgId)))
+      .where(and(eq(rawMessages.channel, channel), eq(rawMessages.platformMsgId, trimmed)))
+      .orderBy(desc(rawMessages.createdAt), desc(rawMessages.id))
       .limit(1)
       .get();
 
@@ -96,13 +138,322 @@ export class MessageRepo {
       .where(
         and(
           eq(rawMessages.channel, channel),
-          sql`instr(',' || ${rawMessages.platformMsgId} || ',', ',' || ${platformMsgId} || ',') > 0`,
+          sql`instr(',' || ${rawMessages.platformMsgId} || ',', ',' || ${trimmed} || ',') > 0`,
         ),
       )
+      .orderBy(desc(rawMessages.createdAt), desc(rawMessages.id))
       .limit(1)
       .get();
 
     return multi ? toRawMessageRecord(multi) : null;
+  }
+
+  /**
+   * Fallback lookup for quoted messages whose platform ID (e.g. QQ `REFIDX_...`) is absent from
+   * historical rows. Matches normalized full text or `[SPLIT]` bubbles for the same user/channel,
+   * requiring a minimum length to avoid false matches on short generic phrases.
+   */
+  findMessageByQuotedText(
+    canonicalUserId: string,
+    channel: ChannelName,
+    quotedText: string,
+    opts?: {
+      beforeRow?: Pick<RawMessageRecord, "id" | "createdAt">;
+      scanLimit?: number;
+    },
+  ): RawMessageRecord | null {
+    const needle = extractPrimaryQuotedNeedle(quotedText);
+    if (needle.length < QUOTED_TEXT_FALLBACK_MIN_CHARS) return null;
+
+    const scanLimit = Math.max(20, Math.min(2000, opts?.scanLimit ?? QUOTED_TEXT_DEFAULT_SCAN_LIMIT));
+    const conditions: SQL[] = [
+      eq(rawMessages.canonicalUserId, canonicalUserId),
+      eq(rawMessages.channel, channel),
+      inArray(rawMessages.role, ["user", "assistant"]),
+    ];
+    if (opts?.beforeRow) {
+      conditions.push(
+        or(
+          lt(rawMessages.createdAt, opts.beforeRow.createdAt),
+          and(
+            eq(rawMessages.createdAt, opts.beforeRow.createdAt),
+            lt(rawMessages.id, opts.beforeRow.id),
+          ),
+        )!,
+      );
+    }
+
+    const rows = this.db
+      .select()
+      .from(rawMessages)
+      .where(and(...conditions))
+      .orderBy(desc(rawMessages.createdAt), desc(rawMessages.id))
+      .limit(scanLimit)
+      .all();
+
+    let fuzzyMatch: RawMessageRecord | null = null;
+    for (const row of rows) {
+      const cleaned = stripPersistedReplyPrefixes(row.content);
+      if (!cleaned) continue;
+
+      const fullNorm = normalizeQuotedComparableText(cleaned);
+      if (!fullNorm) continue;
+
+      if (fullNorm === needle) {
+        return toRawMessageRecord(row);
+      }
+
+      const bubbles = cleaned.split(/\s*\[SPLIT\]\s*/);
+      if (bubbles.length > 1) {
+        for (const bubble of bubbles) {
+          if (normalizeQuotedComparableText(bubble) === needle) {
+            return toRawMessageRecord(row);
+          }
+        }
+      }
+
+      if (!fuzzyMatch && needle.length >= QUOTED_TEXT_SUBSTRING_MIN_CHARS) {
+        if (fullNorm.includes(needle)) {
+          fuzzyMatch = toRawMessageRecord(row);
+        } else if (
+          needle.length >= QUOTED_TEXT_SUPERSTRING_MIN_CHARS &&
+          fullNorm.length >= QUOTED_TEXT_SUPERSTRING_MIN_CHARS &&
+          needle.includes(fullNorm)
+        ) {
+          fuzzyMatch = toRawMessageRecord(row);
+        }
+      }
+    }
+
+    return fuzzyMatch;
+  }
+
+  /**
+   * Fetches nearby messages around `anchor` strictly inside the same hotzone / archived session.
+   * When `beforeRow` is supplied, enforces a strict causal ceiling (`< beforeRow`) so future
+   * messages never leak into historical reply rendering and KV-cache prefixes stay deterministic.
+   */
+  getSameHotzoneNearbyMessages(
+    anchor: Pick<RawMessageRecord, "id" | "canonicalUserId" | "createdAt">,
+    opts?: {
+      beforeRow?: Pick<RawMessageRecord, "id" | "createdAt">;
+      before?: number;
+      after?: number;
+      maxTotal?: number;
+    },
+  ): HotzoneNearbyMessagesResult {
+    const uid = anchor.canonicalUserId;
+    const baseBefore = Math.max(0, Math.min(10, Math.trunc(opts?.before ?? 2)));
+    const baseAfter = Math.max(0, Math.min(10, Math.trunc(opts?.after ?? 2)));
+    const maxTotal = Math.max(0, Math.min(12, Math.trunc(opts?.maxTotal ?? baseBefore + baseAfter)));
+
+    const archivedSession = this.db
+      .select()
+      .from(chatSessions)
+      .where(
+        and(
+          eq(chatSessions.canonicalUserId, uid),
+          lte(chatSessions.startedAt, anchor.createdAt),
+          gte(chatSessions.endedAt, anchor.createdAt),
+        ),
+      )
+      .orderBy(asc(chatSessions.endedAt), asc(chatSessions.startedAt))
+      .limit(1)
+      .get();
+
+    const rangeConditions: SQL[] = [eq(rawMessages.canonicalUserId, uid)];
+    let hotzoneKind: HotzoneKind;
+    let sessionId: string | undefined;
+    let sessionTitle: string | undefined;
+
+    if (archivedSession) {
+      hotzoneKind = "archived_session";
+      sessionId = archivedSession.id;
+      sessionTitle = archivedSession.title;
+      rangeConditions.push(
+        gte(rawMessages.createdAt, archivedSession.startedAt),
+        lte(rawMessages.createdAt, archivedSession.endedAt),
+      );
+    } else {
+      const resetAt = this.getSessionResetAt(uid);
+      const prevArchived = this.db
+        .select({ endedAt: chatSessions.endedAt })
+        .from(chatSessions)
+        .where(
+          and(
+            eq(chatSessions.canonicalUserId, uid),
+            lt(chatSessions.endedAt, anchor.createdAt),
+          ),
+        )
+        .orderBy(desc(chatSessions.endedAt))
+        .limit(1)
+        .get();
+
+      if (resetAt === null || anchor.createdAt > resetAt) {
+        const sessionFloorTs = Math.max(
+          resetAt ?? -Infinity,
+          prevArchived?.endedAt ?? -Infinity,
+        );
+        if (Number.isFinite(sessionFloorTs)) {
+          rangeConditions.push(gt(rawMessages.createdAt, sessionFloorTs));
+        }
+
+        // Read working_memory_blocks strictly read-only (do not insert a default row).
+        const wmRow = this.db
+          .select({
+            compactedUntilTs: workingMemoryBlocks.compactedUntilTs,
+            compactedUntilMsgId: workingMemoryBlocks.compactedUntilMsgId,
+          })
+          .from(workingMemoryBlocks)
+          .where(eq(workingMemoryBlocks.canonicalUserId, uid))
+          .get();
+
+        const hasIntraSessionCompaction =
+          Boolean(wmRow?.compactedUntilMsgId) &&
+          (wmRow?.compactedUntilTs ?? 0) > (resetAt ?? 0);
+
+        if (hasIntraSessionCompaction && wmRow?.compactedUntilMsgId) {
+          const compactTs = wmRow.compactedUntilTs;
+          const compactId = wmRow.compactedUntilMsgId;
+          const isAfterCompaction =
+            anchor.createdAt > compactTs ||
+            (anchor.createdAt === compactTs && anchor.id > compactId);
+
+          if (isAfterCompaction) {
+            hotzoneKind = "current_hotzone";
+            rangeConditions.push(
+              or(
+                gt(rawMessages.createdAt, compactTs),
+                and(eq(rawMessages.createdAt, compactTs), gt(rawMessages.id, compactId)),
+              )!,
+            );
+          } else {
+            hotzoneKind = "compacted_hotzone";
+            rangeConditions.push(
+              or(
+                lt(rawMessages.createdAt, compactTs),
+                and(eq(rawMessages.createdAt, compactTs), lte(rawMessages.id, compactId)),
+              )!,
+            );
+          }
+        } else {
+          hotzoneKind = "current_hotzone";
+        }
+      } else {
+        hotzoneKind = "historical_hotzone";
+        if (prevArchived) {
+          rangeConditions.push(gt(rawMessages.createdAt, prevArchived.endedAt));
+        }
+        rangeConditions.push(lte(rawMessages.createdAt, resetAt));
+
+        const nextArchived = this.db
+          .select({ startedAt: chatSessions.startedAt })
+          .from(chatSessions)
+          .where(
+            and(
+              eq(chatSessions.canonicalUserId, uid),
+              gt(chatSessions.startedAt, anchor.createdAt),
+            ),
+          )
+          .orderBy(asc(chatSessions.startedAt))
+          .limit(1)
+          .get();
+        if (nextArchived) {
+          rangeConditions.push(lt(rawMessages.createdAt, nextArchived.startedAt));
+        }
+      }
+    }
+
+    if (opts?.beforeRow) {
+      rangeConditions.push(
+        or(
+          lt(rawMessages.createdAt, opts.beforeRow.createdAt),
+          and(
+            eq(rawMessages.createdAt, opts.beforeRow.createdAt),
+            lt(rawMessages.id, opts.beforeRow.id),
+          ),
+        )!,
+      );
+    }
+
+    if (maxTotal === 0 || (baseBefore === 0 && baseAfter === 0)) {
+      return {
+        hotzoneKind,
+        ...(sessionId ? { sessionId } : {}),
+        ...(sessionTitle ? { sessionTitle } : {}),
+        before: [],
+        after: [],
+      };
+    }
+
+    const fetchBeforeLimit =
+      baseBefore > 0 ? Math.min(maxTotal, baseBefore + Math.min(1, baseAfter)) : 0;
+    const fetchAfterLimit =
+      baseAfter > 0 ? Math.min(maxTotal, baseAfter + Math.min(1, baseBefore)) : 0;
+
+    const beforeRaw =
+      fetchBeforeLimit > 0
+        ? this.db
+            .select()
+            .from(rawMessages)
+            .where(
+              and(
+                ...rangeConditions,
+                or(
+                  lt(rawMessages.createdAt, anchor.createdAt),
+                  and(eq(rawMessages.createdAt, anchor.createdAt), lt(rawMessages.id, anchor.id)),
+                )!,
+              ),
+            )
+            .orderBy(desc(rawMessages.createdAt), desc(rawMessages.id))
+            .limit(fetchBeforeLimit)
+            .all()
+            .reverse()
+            .map(toRawMessageRecord)
+        : [];
+
+    const afterRaw =
+      fetchAfterLimit > 0
+        ? this.db
+            .select()
+            .from(rawMessages)
+            .where(
+              and(
+                ...rangeConditions,
+                or(
+                  gt(rawMessages.createdAt, anchor.createdAt),
+                  and(eq(rawMessages.createdAt, anchor.createdAt), gt(rawMessages.id, anchor.id)),
+                )!,
+              ),
+            )
+            .orderBy(asc(rawMessages.createdAt), asc(rawMessages.id))
+            .limit(fetchAfterLimit)
+            .all()
+            .map(toRawMessageRecord)
+        : [];
+
+    let takeBefore = Math.min(beforeRaw.length, baseBefore);
+    let takeAfter = Math.min(afterRaw.length, baseAfter);
+    let remaining = Math.max(0, maxTotal - (takeBefore + takeAfter));
+
+    if (remaining > 0 && baseBefore > 0 && beforeRaw.length > takeBefore) {
+      const extra = Math.min(remaining, beforeRaw.length - takeBefore);
+      takeBefore += extra;
+      remaining -= extra;
+    }
+    if (remaining > 0 && baseAfter > 0 && afterRaw.length > takeAfter) {
+      const extra = Math.min(remaining, afterRaw.length - takeAfter);
+      takeAfter += extra;
+      remaining -= extra;
+    }
+
+    return {
+      hotzoneKind,
+      ...(sessionId ? { sessionId } : {}),
+      ...(sessionTitle ? { sessionTitle } : {}),
+      before: takeBefore > 0 ? beforeRaw.slice(beforeRaw.length - takeBefore) : [],
+      after: takeAfter > 0 ? afterRaw.slice(0, takeAfter) : [],
+    };
   }
 
   updateLatestAssistantPlatformMsgId(
@@ -110,7 +461,7 @@ export class MessageRepo {
     channel: ChannelName,
     platformMsgIds: readonly string[],
   ): void {
-    const cleaned = platformMsgIds.map((id) => id.trim()).filter(Boolean);
+    const cleaned = normalizePlatformMsgIds(platformMsgIds);
     if (cleaned.length === 0) return;
 
     const latest = this.db
@@ -144,7 +495,7 @@ export class MessageRepo {
     channel: ChannelName,
     platformMsgIds: readonly string[],
   ): void {
-    const cleaned = platformMsgIds.map((id) => id.trim()).filter(Boolean);
+    const cleaned = normalizePlatformMsgIds(platformMsgIds);
     if (cleaned.length === 0) return;
 
     this.db

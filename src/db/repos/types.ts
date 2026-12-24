@@ -43,6 +43,20 @@ export interface RawMessageRecord {
   createdAt: number;
 }
 
+export type HotzoneKind =
+  | "archived_session"
+  | "current_hotzone"
+  | "compacted_hotzone"
+  | "historical_hotzone";
+
+export interface HotzoneNearbyMessagesResult {
+  hotzoneKind: HotzoneKind;
+  sessionId?: string;
+  sessionTitle?: string;
+  before: RawMessageRecord[];
+  after: RawMessageRecord[];
+}
+
 export interface WorkingMemoryState {
   canonicalUserId: string;
   summaryText: string;

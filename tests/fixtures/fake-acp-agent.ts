@@ -14,6 +14,55 @@ let activeSessionId = "acp-sess-1";
 let turnCount = 0;
 let cancelled = false;
 let recordedMcpNames: string[] = [];
+let selectedModel = "gemini-4-neon";
+let selectedThoughtLevel: string | null = "high";
+const recordedConfigCalls: Array<{ configId: string; value: string }> = [];
+
+function buildEchoConfigOptions() {
+  const modelOption = {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select" as const,
+    currentValue: selectedModel,
+    options: [
+      { value: "gemini-4-neon", name: "Gemini Neon" },
+      { value: "gemini-4-carbon", name: "Gemini Carbon" },
+      { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    ],
+  };
+
+  if (selectedModel === "gemini-pro-orchestrator-neon") {
+    return [modelOption];
+  }
+
+  const effortOptions =
+    selectedModel === "claude-opus-5-5" || selectedModel === "gemini-4-carbon"
+      ? [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ]
+      : [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+          { value: "xhigh", name: "Extra" },
+        ];
+
+  return [
+    modelOption,
+    {
+      id: "thought_level",
+      name: "Thinking Level",
+      category: "thought_level",
+      type: "select" as const,
+      currentValue: selectedThoughtLevel ?? effortOptions[effortOptions.length - 1]!.value,
+      options: effortOptions,
+    },
+  ];
+}
 
 const writable = Writable.toWeb(process.stdout) as WritableStream<Uint8Array>;
 const readable = Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>;
@@ -47,7 +96,7 @@ const app = agent({ name: "fake-acp-agent" })
           { id: "plan", name: "Plan" },
         ],
       },
-      configOptions: [],
+      configOptions: scenario === "config_options_echo" ? buildEchoConfigOptions() : [],
     };
   })
   .onRequest(AGENT_METHODS.session_load, async (ctx) => {
@@ -60,11 +109,32 @@ const app = agent({ name: "fake-acp-agent" })
         currentModeId: "auto",
         availableModes: [{ id: "auto", name: "Auto" }],
       },
-      configOptions: [],
+      configOptions: scenario === "config_options_echo" ? buildEchoConfigOptions() : [],
     };
   })
   .onRequest(AGENT_METHODS.session_set_mode, async () => ({}))
-  .onRequest(AGENT_METHODS.session_set_config_option, async () => ({ configOptions: [] }))
+  .onRequest(AGENT_METHODS.session_set_config_option, async (ctx) => {
+    if (scenario === "config_options_echo") {
+      const configId = String(ctx.params.configId ?? "");
+      const value = String(ctx.params.value ?? "");
+      recordedConfigCalls.push({ configId, value });
+      if (configId === "model") {
+        selectedModel = value;
+        if (selectedModel === "gemini-pro-orchestrator-neon") {
+          selectedThoughtLevel = null;
+        } else if (
+          (selectedModel === "claude-opus-5-5" || selectedModel === "gemini-4-carbon") &&
+          selectedThoughtLevel === "xhigh"
+        ) {
+          selectedThoughtLevel = "high";
+        }
+      } else if (configId === "thought_level") {
+        selectedThoughtLevel = value;
+      }
+      return { configOptions: buildEchoConfigOptions() };
+    }
+    return { configOptions: [] };
+  })
   .onNotification(AGENT_METHODS.session_cancel, async () => {
     cancelled = true;
   })
@@ -181,6 +251,27 @@ const app = agent({ name: "fake-acp-agent" })
         },
       });
       return { stopReason: "end_turn" };
+    }
+
+    if (scenario === "config_options_echo") {
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text: `CONFIG_ECHO:${JSON.stringify({
+              calls: recordedConfigCalls,
+              model: selectedModel,
+              thoughtLevel: selectedThoughtLevel,
+            })}`,
+          },
+        },
+      });
+      return {
+        stopReason: "end_turn",
+        usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
+      };
     }
 
     if (scenario === "permission_confirm") {
