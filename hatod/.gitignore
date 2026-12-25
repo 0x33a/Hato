@@ -1,0 +1,5 @@
+# Compiled binaries
+bin/
+
+# Override root .gitignore's `release/` rule so Go package `internal/release` is tracked
+!internal/release/

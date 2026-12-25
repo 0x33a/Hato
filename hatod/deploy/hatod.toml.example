@@ -1,0 +1,57 @@
+# hatod configuration template
+# Place at e.g. /opt/hato/hatod.toml (or /etc/hatod/hatod.toml) and pass --config <path>.
+
+# Root directory holding immutable releases/, current, previous, staging/, backups/, state/
+root_dir = "/opt/hato"
+
+# Separate user data directory (hato.toml, models.toml, mcp.toml, .env, hato.db, media/, notebook/)
+# Upgrades NEVER touch files inside hato_home (except safe SQLite snapshot restore on schema-breaking rollback).
+hato_home = "/root/.hato"
+
+# Explicit SQLite database path (defaults to <hato_home>/hato.db if omitted)
+# db_path = "/root/.hato/hato.db"
+
+# Local Unix domain socket path for CLI & Hato console control (mode 0600)
+# socket_path = "/opt/hato/state/hatod.sock"
+
+# Optional loopback HTTP control API (disabled when empty; MUST bind to 127.0.0.1 / ::1 / localhost)
+# When enabled, every request requires `Authorization: Bearer $<http_token_env>`.
+http_listen = ""
+http_token_env = "HATOD_API_TOKEN"
+
+# Upstream GitHub repository & default channel ("stable" or "nightly")
+github_repo = "0x33a/Hato"
+channel = "stable"
+
+# Fallback Bun path when supervising legacy bun-source releases (not needed for compiled binary releases)
+bun_bin = "/usr/local/bin/bun"
+
+# Health endpoint probed during startup & upgrade verification
+health_url = "http://127.0.0.1:3820/api/health"
+
+# Upgrade observation & shutdown timings
+health_timeout = "25s"       # max wait for candidate /api/health to report ok=true + matching version
+health_interval = "500ms"    # probe cadence
+stability_window = "5s"      # post-ready soak period to catch delayed crashes
+stop_timeout = "20s"         # graceful SIGTERM wait (> Hato's 15s internal shutdown timeout)
+preflight_timeout = "10s"    # timeout for pre-switch `bin/hato --version` check
+
+# Retention policies (current and previous releases are NEVER deleted)
+retain_releases = 3
+retain_backups = 5
+
+# In-memory child log ring buffer size (served via `hatod logs` & attached to rollback reports)
+max_log_lines = 500
+
+# Exponential crash-loop backoff during normal supervision
+restart_backoff_min = "1s"
+restart_backoff_max = "30s"
+
+# Optional upgrade/rollback notification webhook (e.g. Hato /api/internal/events or custom endpoint)
+# Token is read from env var only; never hardcode secrets here.
+notify_url = ""
+notify_token_env = "HATOD_NOTIFY_TOKEN"
+
+# Extra non-secret environment variables passed to the supervised Hato child process
+[child_env]
+NODE_ENV = "production"

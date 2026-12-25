@@ -1,0 +1,39 @@
+# systemd unit template for hatod (Hato safe atomic updater & process supervisor)
+#
+# Cutover overview (from direct `hato.service` to `hatod.service`):
+#   1. Place static `hatod` binary at /opt/hato/hatod (chmod 0755) and config at /opt/hato/hatod.toml
+#   2. Bootstrap immutable layout (copies code into /opt/hato/releases/vX.Y.Z and links current):
+#        /opt/hato/hatod bootstrap --config /opt/hato/hatod.toml --source /opt/hato
+#      (or bootstrap directly into a fresh root like /opt/hato-managed via --archive)
+#   3. Copy this file to /etc/systemd/system/hatod.service, then switch services cleanly:
+#        sudo systemctl daemon-reload
+#        sudo systemctl stop hato.service && sudo systemctl disable hato.service
+#        sudo systemctl enable --now hatod.service
+#   4. Verify status & logs:
+#        /opt/hato/hatod status --config /opt/hato/hatod.toml
+#        sudo journalctl -u hatod -f
+
+[Unit]
+Description=hatod - Hato Safe Atomic Updater & Process Supervisor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+WorkingDirectory=/opt/hato
+ExecStart=/opt/hato/hatod serve --config /opt/hato/hatod.toml
+Restart=always
+RestartSec=3
+
+# Give hatod enough time to drain Hato gracefully (stop_timeout=20s) + cleanup margin.
+TimeoutStopSec=35
+
+# Send SIGTERM only to hatod so hatod orchestrates Hato's graceful shutdown and WAL flush;
+# systemd still SIGKILLs any remaining cgroup processes if TimeoutStopSec expires.
+KillMode=mixed
+
+# Optional environment file for non-Hato tokens such as HATOD_API_TOKEN / HATOD_NOTIFY_TOKEN.
+# EnvironmentFile=-/etc/hatod/hatod.env
+
+[Install]
+WantedBy=multi-user.target
