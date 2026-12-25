@@ -1,7 +1,7 @@
 import {
   PQC_SUITE,
   b64urlDecode,
-  computeHybridKeyFingerprintHex,
+  computeHybridPubkeyFingerprint,
   hashPairingCodeHex,
   normalizePairingCode,
   type AppActiveTasksResponse,
@@ -63,7 +63,7 @@ export async function pairWithServer(params: {
   };
   if (!res.ok) throw new Error(payload.error?.message || `配对失败（HTTP ${res.status}）`);
 
-  const serverPubkeyFp = computeHybridKeyFingerprintHex(
+  const serverPubkeyFp = computeHybridPubkeyFingerprint(
     b64urlDecode(payload.server_ed25519_pk),
     b64urlDecode(payload.server_mldsa65_pk),
   );

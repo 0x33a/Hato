@@ -9,13 +9,18 @@ import { pairWithServer, probeServerMeta } from "../lib/app-api.js";
 import { useConnection } from "../state/ConnectionContext.js";
 
 export function OnboardingView() {
-  const { completePairing } = useConnection();
-  const [serverUrl, setServerUrl] = useState(() =>
-    window.location.hostname ? window.location.origin : "http://127.0.0.1:3820",
-  );
+  const { completePairing, platformKind } = useConnection();
+  const [serverUrl, setServerUrl] = useState(() => {
+    if (platformKind === "tauri-desktop" || window.location.port === "5174") {
+      return "http://127.0.0.1:3820";
+    }
+    return window.location.hostname ? window.location.origin : "http://127.0.0.1:3820";
+  });
   const [code, setCode] = useState("");
   const [expectedFp, setExpectedFp] = useState<string | undefined>(undefined);
-  const [deviceName, setDeviceName] = useState("Hato Web");
+  const [deviceName, setDeviceName] = useState(() =>
+    platformKind === "tauri-desktop" ? "Hato Desktop" : "Hato Web",
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [probedFp, setProbedFp] = useState<string | null>(null);

@@ -8,6 +8,7 @@ import {
   buildPairingReceiptTranscript,
   buildServerChallengeSigningMessage,
   computeHybridKeyFingerprintHex,
+  computeHybridPubkeyFingerprint,
   deriveHybridIdentityKeypair,
   encapsulateHybrid,
   generateHybridIdentitySeed,
@@ -188,7 +189,7 @@ describe("Hato App frontend utils", () => {
 
       // Simulate server signing the pairing receipt
       const serverKp = deriveHybridIdentityKeypair(generateHybridIdentitySeed());
-      const serverFp = computeHybridKeyFingerprintHex(serverKp.ed25519Pk, serverKp.mldsa65Pk);
+      const serverFp = computeHybridPubkeyFingerprint(serverKp.ed25519Pk, serverKp.mldsa65Pk);
       const codeHashHex = hashPairingCodeHex("ABCDEFGH");
       const issuedAt = Date.now();
       const receiptTranscript = buildPairingReceiptTranscript({

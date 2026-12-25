@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 use crate::pqc::{
     b64url_decode, b64url_encode, build_client_prove_signing_message, build_handshake_transcript,
     build_pairing_receipt_transcript, build_server_challenge_signing_message,
-    compute_hybrid_key_fingerprint_hex, constant_time_eq, derive_epoch_bearer_token,
+    compute_hybrid_pubkey_fingerprint, constant_time_eq, derive_epoch_bearer_token,
     derive_session_key, random_bytes, random_handle, verify_hybrid, EphemeralKemKeypair,
     HybridIdentityKeypair, HYBRID_SEED_BYTES, PQC_SUITE, SESSION_KEY_BYTES,
 };
@@ -182,18 +182,15 @@ impl AppCryptoState {
         let server_ed_pk = b64url_decode(&input.server_ed25519_pk)?;
         let server_pq_pk = b64url_decode(&input.server_mldsa65_pk)?;
 
-        let computed_fp_hex = compute_hybrid_key_fingerprint_hex(&server_ed_pk, &server_pq_pk);
-        let declared_fp = input.server_pubkey_fp.trim().to_ascii_lowercase();
-        if !constant_time_eq(computed_fp_hex.as_bytes(), declared_fp.as_bytes()) {
+        let computed_server_fp = compute_hybrid_pubkey_fingerprint(&server_ed_pk, &server_pq_pk);
+        let declared_fp = input.server_pubkey_fp.trim();
+        if !constant_time_eq(computed_server_fp.as_bytes(), declared_fp.as_bytes()) {
             return Err("Server public key fingerprint mismatch (server_pubkey_fp)".to_string());
         }
         if let Some(expected) = input.expected_fp.as_deref() {
             let trimmed = expected.trim();
-            if !trimmed.is_empty() {
-                let expected_lower = trimmed.to_ascii_lowercase();
-                if !constant_time_eq(computed_fp_hex.as_bytes(), expected_lower.as_bytes()) {
-                    return Err("Server public key fingerprint mismatch (expected_fp)".to_string());
-                }
+            if !trimmed.is_empty() && !constant_time_eq(computed_server_fp.as_bytes(), trimmed.as_bytes()) {
+                return Err("Server public key fingerprint mismatch (expected_fp)".to_string());
             }
         }
 
@@ -222,7 +219,7 @@ impl AppCryptoState {
             server_id: input.server_id,
             server_ed25519_pk: input.server_ed25519_pk,
             server_mldsa65_pk: input.server_mldsa65_pk,
-            server_pubkey_fp: computed_fp_hex,
+            server_pubkey_fp: computed_server_fp,
             device_pubkey_fp: pending.keys.key_fingerprint_hex.clone(),
             paired_at,
         };

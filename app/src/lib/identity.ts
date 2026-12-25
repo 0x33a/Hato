@@ -3,6 +3,7 @@ import {
   b64urlEncode,
   buildPairingReceiptTranscript,
   computeHybridKeyFingerprintHex,
+  computeHybridPubkeyFingerprint,
   deriveHybridIdentityKeypair,
   generateHybridIdentitySeed,
   parsePairingQrUri,
@@ -125,9 +126,9 @@ export function verifyPairingReceiptSignature(params: {
 }): { ok: true; serverPubkeyFp: string } | { ok: false; error: string } {
   const serverEdPk = b64urlDecode(params.receipt.server_ed25519_pk);
   const serverPqPk = b64urlDecode(params.receipt.server_mldsa65_pk);
-  const computedFp = computeHybridKeyFingerprintHex(serverEdPk, serverPqPk);
+  const computedFp = computeHybridPubkeyFingerprint(serverEdPk, serverPqPk);
 
-  if (params.expectedFp && params.expectedFp.toLowerCase() !== computedFp.toLowerCase()) {
+  if (params.expectedFp && params.expectedFp.trim() !== computedFp) {
     return { ok: false, error: "服务端公钥指纹与配对信息不匹配，已终止配对" };
   }
 
