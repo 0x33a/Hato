@@ -4,12 +4,19 @@ import { Database } from "bun:sqlite";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import * as schema from "./schema.js";
 
+export const CURRENT_SCHEMA_VERSION = 2;
+
 export type HatoDb = BunSQLiteDatabase<typeof schema> & { $client: Database };
 
 export interface DbHandle {
   sqlite: Database;
   db: HatoDb;
   close(): void;
+}
+
+export function getSchemaVersion(sqlite: Database): number {
+  const row = sqlite.query<{ user_version: number }, []>("PRAGMA user_version").get();
+  return Number(row?.user_version ?? 0);
 }
 
 const INIT_SQL = `
@@ -252,6 +259,87 @@ CREATE TABLE IF NOT EXISTS config_audit_logs (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_config_audit_user_created ON config_audit_logs (canonical_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS app_devices (
+  device_id TEXT PRIMARY KEY,
+  canonical_user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  app_version TEXT NOT NULL DEFAULT '',
+  suite TEXT NOT NULL DEFAULT 'hybrid-pqc-v1',
+  ed25519_pk TEXT NOT NULL,
+  mldsa65_pk TEXT NOT NULL,
+  key_fingerprint TEXT NOT NULL UNIQUE,
+  push_token TEXT,
+  last_ack_seq INTEGER NOT NULL DEFAULT 0,
+  last_seen_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_app_devices_user ON app_devices (canonical_user_id, revoked_at);
+
+CREATE TABLE IF NOT EXISTS app_pairing_tokens (
+  id TEXT PRIMARY KEY,
+  canonical_user_id TEXT NOT NULL,
+  code_hash TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT 'console',
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  consumed_device_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_app_pairing_exp ON app_pairing_tokens (expires_at);
+
+CREATE TABLE IF NOT EXISTS app_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  canonical_user_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL DEFAULT 'main',
+  event_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_app_events_user_seq ON app_events (canonical_user_id, seq);
+CREATE INDEX IF NOT EXISTS idx_app_events_created ON app_events (created_at);
+
+CREATE TABLE IF NOT EXISTS app_media (
+  id TEXT PRIMARY KEY,
+  canonical_user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  byte_size INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  width INTEGER,
+  height INTEGER,
+  duration_ms INTEGER,
+  local_path TEXT NOT NULL,
+  thumb_path TEXT,
+  source_type TEXT NOT NULL,
+  source_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_app_media_user_source ON app_media (canonical_user_id, source_type, source_id);
+CREATE INDEX IF NOT EXISTS idx_app_media_sha256 ON app_media (canonical_user_id, sha256);
+
+CREATE TABLE IF NOT EXISTS app_feed_items (
+  id TEXT PRIMARY KEY,
+  canonical_user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  origin_channel TEXT,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  body_md TEXT NOT NULL DEFAULT '',
+  attachments_json TEXT NOT NULL DEFAULT '[]',
+  source_ref_type TEXT,
+  source_ref_id TEXT,
+  related_msg_id TEXT,
+  read_at INTEGER,
+  archived_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_app_feed_user_time ON app_feed_items (canonical_user_id, archived_at, created_at DESC);
 `;
 
 export interface OpenDatabaseOptions {
@@ -272,7 +360,30 @@ export function openDatabase(sqlitePath: string, options?: OpenDatabaseOptions):
     sqlite.exec(
       "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
     );
+  }
+
+  const tableCountRow = sqlite
+    .query<{ cnt: number }, []>(
+      "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    )
+    .get();
+  const existingTables = Number(tableCountRow?.cnt ?? 0);
+
+  if (existingTables > 0) {
+    const actualVersion = getSchemaVersion(sqlite);
+    if (actualVersion !== CURRENT_SCHEMA_VERSION) {
+      sqlite.close();
+      throw new Error(
+        `Database schema version ${actualVersion} does not match required version ${CURRENT_SCHEMA_VERSION}. Run external migration script: bun scripts/migrate-app-v1.ts --db "${sqlitePath}" --config <hato.toml>`,
+      );
+    }
+  }
+
+  if (!isReadonly) {
     sqlite.exec(INIT_SQL);
+    if (existingTables === 0) {
+      sqlite.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
+    }
   }
 
   const db = drizzle(sqlite, { schema });

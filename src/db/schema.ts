@@ -222,3 +222,77 @@ export const configAuditLogs = sqliteTable("config_audit_logs", {
   status: text("status").notNull(),
   createdAt: integer("created_at").notNull(),
 });
+
+export const appDevices = sqliteTable("app_devices", {
+  deviceId: text("device_id").primaryKey(),
+  canonicalUserId: text("canonical_user_id").notNull(),
+  name: text("name").notNull(),
+  platform: text("platform").notNull(), // "web" | "windows" | "macos" | "linux" | "android" | "ios"
+  appVersion: text("app_version").notNull().default(""),
+  suite: text("suite").notNull().default("hybrid-pqc-v1"),
+  ed25519Pk: text("ed25519_pk").notNull(),
+  mldsa65Pk: text("mldsa65_pk").notNull(),
+  keyFingerprint: text("key_fingerprint").notNull().unique(),
+  pushToken: text("push_token"),
+  lastAckSeq: integer("last_ack_seq").notNull().default(0),
+  lastSeenAt: integer("last_seen_at").notNull(),
+  createdAt: integer("created_at").notNull(),
+  revokedAt: integer("revoked_at"),
+});
+
+export const appPairingTokens = sqliteTable("app_pairing_tokens", {
+  id: text("id").primaryKey(),
+  canonicalUserId: text("canonical_user_id").notNull(),
+  codeHash: text("code_hash").notNull().unique(),
+  label: text("label").notNull().default(""),
+  createdBy: text("created_by").notNull().default("console"),
+  expiresAt: integer("expires_at").notNull(),
+  consumedAt: integer("consumed_at"),
+  consumedDeviceId: text("consumed_device_id"),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const appEvents = sqliteTable("app_events", {
+  seq: integer("seq").primaryKey({ autoIncrement: true }),
+  canonicalUserId: text("canonical_user_id").notNull(),
+  threadId: text("thread_id").notNull().default("main"),
+  eventType: text("event_type").notNull(),
+  entityId: text("entity_id").notNull(),
+  payloadJson: text("payload_json").notNull(),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const appMedia = sqliteTable("app_media", {
+  id: text("id").primaryKey(),
+  canonicalUserId: text("canonical_user_id").notNull(),
+  kind: text("kind").notNull(), // "image" | "gif" | "sticker" | "file" | "audio"
+  filename: text("filename").notNull(),
+  mimeType: text("mime_type").notNull(),
+  byteSize: integer("byte_size").notNull(),
+  sha256: text("sha256").notNull(),
+  width: integer("width"),
+  height: integer("height"),
+  durationMs: integer("duration_ms"),
+  localPath: text("local_path").notNull(),
+  thumbPath: text("thumb_path"),
+  sourceType: text("source_type").notNull(), // "inbound" | "outbound" | "sticker" | "notebook" | "artifact"
+  sourceId: text("source_id"),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const appFeedItems = sqliteTable("app_feed_items", {
+  id: text("id").primaryKey(),
+  canonicalUserId: text("canonical_user_id").notNull(),
+  kind: text("kind").notNull(), // "briefing" | "reminder" | "task_delivery" | "event" | "update"
+  originChannel: text("origin_channel"), // "app" | "qq" | "tg"
+  title: text("title").notNull(),
+  summary: text("summary").notNull(),
+  bodyMd: text("body_md").notNull().default(""),
+  attachmentsJson: text("attachments_json").notNull().default("[]"),
+  sourceRefType: text("source_ref_type"),
+  sourceRefId: text("source_ref_id"),
+  relatedMsgId: text("related_msg_id"),
+  readAt: integer("read_at"),
+  archivedAt: integer("archived_at"),
+  createdAt: integer("created_at").notNull(),
+});

@@ -1,6 +1,7 @@
 import type { ChannelName, HomeChannelPlatform, InboundAttachment } from "../gateway/types.js";
 import type { TraceStepRecord } from "../stats/metrics.js";
 import type { HatoDb } from "./client.js";
+import { AppRepo } from "./repos/app-repo.js";
 import { MemoryRepo } from "./repos/memory-repo.js";
 import { MessageRepo } from "./repos/message-repo.js";
 import { OpenLoopRepo } from "./repos/open-loop-repo.js";
@@ -40,6 +41,15 @@ export {
   type WorkingMemoryState,
 } from "./repos/types.js";
 
+export {
+  AppRepo,
+  type AppDeviceRecord,
+  type AppEventRecord,
+  type AppFeedItemRecord,
+  type AppMediaRecord,
+  type AppPairingTokenRecord,
+  type ConsumePairingResult,
+} from "./repos/app-repo.js";
 export { MemoryRepo } from "./repos/memory-repo.js";
 export { MessageRepo } from "./repos/message-repo.js";
 export { OpenLoopRepo } from "./repos/open-loop-repo.js";
@@ -52,6 +62,7 @@ export { TraceRepo } from "./repos/trace-repo.js";
  * `openLoops`, `memory`, `traces`, `settings`) while preserving backwards-compatible methods.
  */
 export class HatoRepository {
+  readonly app: AppRepo;
   readonly settings: SettingsRepo;
   readonly tickets: TicketRepo;
   readonly openLoops: OpenLoopRepo;
@@ -60,6 +71,7 @@ export class HatoRepository {
   readonly memory: MemoryRepo;
 
   constructor(private readonly db: HatoDb) {
+    this.app = new AppRepo(this.db);
     this.settings = new SettingsRepo(this.db);
     this.tickets = new TicketRepo(this.db);
     this.openLoops = new OpenLoopRepo(this.db);
