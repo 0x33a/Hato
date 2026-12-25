@@ -1,33 +1,21 @@
 import {
   ArrowUp,
-  Check,
   Loader2,
-  Menu,
   Plus,
   Smile,
   Square,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
-import type { AppChannel, AppMediaRef } from "@hato/protocol";
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import type { AppMediaRef } from "@hato/protocol";
 import { useAppData } from "../state/AppDataContext.js";
 import { useConnection } from "../state/ConnectionContext.js";
 import { useHatoUi } from "../state/UiContext.js";
 import { MessageBubbleRow } from "./MessageBubbleRow.js";
-import { PortalPopover } from "./PortalPopover.js";
 import { StickerDrawer } from "./StickerDrawer.js";
-
-const FILTER_OPTIONS: Array<{ value: AppChannel | "all"; label: string }> = [
-  { value: "all", label: "全部渠道" },
-  { value: "app", label: "仅 App" },
-  { value: "qq", label: "仅 QQ" },
-  { value: "tg", label: "仅 TG" },
-];
 
 export function ChatView() {
   const {
-    channelFilter,
-    setChannelFilter,
     replyTo,
     setReplyTo,
     panelOpen,
@@ -84,8 +72,6 @@ export function ChatView() {
     }
   };
 
-  const [filterOpen, setFilterOpen] = useState(false);
-  const [filterAnchor, setFilterAnchor] = useState<DOMRect | null>(null);
   const [stickerOpen, setStickerOpen] = useState(false);
   const [stickerAnchor, setStickerAnchor] = useState<DOMRect | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -94,14 +80,6 @@ export function ChatView() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stuckBottomRef = useRef(true);
-
-  const visibleMessages = useMemo(
-    () =>
-      channelFilter === "all"
-        ? messages
-        : messages.filter((m) => m.origin_channel === channelFilter),
-    [messages, channelFilter],
-  );
 
   // Auto-grow composer textarea
   useEffect(() => {
@@ -116,7 +94,7 @@ export function ChatView() {
     const el = scrollRef.current;
     if (!el || !stuckBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [visibleMessages.length, activeTurn?.streaming_bubble, activeTurn?.committed_bubbles.length]);
+  }, [messages.length, activeTurn?.streaming_bubble, activeTurn?.committed_bubbles.length]);
 
   const handleUploadFiles = async (files: FileList | File[]) => {
     if (!api) return;
@@ -151,8 +129,6 @@ export function ChatView() {
   };
 
   const canSend = (draft.trim().length > 0 || pendingMedia.length > 0) && !uploading;
-  const activeFilterLabel =
-    FILTER_OPTIONS.find((f) => f.value === channelFilter)?.label ?? "对话";
 
   return (
     <div
@@ -160,21 +136,9 @@ export function ChatView() {
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
     >
-      {/* Floating top glass pills */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between px-4 pt-3.5 sm:px-5">
-        <button
-          type="button"
-          onClick={(e) => {
-            setFilterAnchor(e.currentTarget.getBoundingClientRect());
-            setFilterOpen((v) => !v);
-          }}
-          className="hato-glass pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-[var(--text)] transition hover:border-[var(--border-strong)]"
-        >
-          <Menu className="size-3.5 text-[var(--text-secondary)]" />
-          <span>{channelFilter === "all" ? "对话" : activeFilterLabel}</span>
-        </button>
-
-        <div data-tauri-drag-region className="pointer-events-auto flex-1 self-stretch" />
+      {/* Floating top glass entry (single right-side companion pill when panel is collapsed) */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-end px-4 pt-3.5 sm:px-5">
+        <div data-tauri-drag-region className="pointer-events-auto h-8 flex-1" />
 
         {!panelOpen && (
           <button
@@ -190,30 +154,6 @@ export function ChatView() {
         )}
       </div>
 
-      <PortalPopover
-        open={filterOpen}
-        anchorRect={filterAnchor}
-        onClose={() => setFilterOpen(false)}
-        width={148}
-      >
-        <div className="p-1.5">
-          {FILTER_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              onClick={() => {
-                setChannelFilter(opt.value);
-                setFilterOpen(false);
-              }}
-              className="flex h-8 w-full items-center justify-between rounded-xl px-2.5 text-xs text-[var(--text)] transition hover:bg-[var(--surface)]"
-            >
-              <span>{opt.label}</span>
-              {channelFilter === opt.value && <Check className="size-3.5 text-[var(--accent)]" />}
-            </button>
-          ))}
-        </div>
-      </PortalPopover>
-
       {/* Center timeline */}
       <div
         ref={scrollRef}
@@ -221,10 +161,10 @@ export function ChatView() {
           const el = e.currentTarget;
           stuckBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
         }}
-        className="hato-scroll flex-1 overflow-y-auto px-4 pt-16 pb-36 md:pb-32"
+        className="hato-scroll flex-1 overflow-y-auto px-4 pt-12 pb-36 md:pb-32"
       >
         <div className="mx-auto flex w-full max-w-[720px] flex-col gap-3">
-          {hasMoreMessages && channelFilter === "all" && (
+          {hasMoreMessages && (
             <div className="flex justify-center py-1">
               <button
                 type="button"
@@ -238,14 +178,14 @@ export function ChatView() {
             </div>
           )}
 
-          {visibleMessages.length === 0 && !activeTurn && (
+          {messages.length === 0 && !activeTurn && (
             <div className="py-24 text-center text-xs text-[var(--text-muted)]">
               还没有对话消息
             </div>
           )}
 
-          {visibleMessages.map((msg, idx) => {
-            const prev = visibleMessages[idx - 1];
+          {messages.map((msg, idx) => {
+            const prev = messages[idx - 1];
             const showTs =
               !prev ||
               msg.created_at - prev.created_at > 5 * 60_000 ||

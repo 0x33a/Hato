@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { AppChannel, AppMediaRef } from "@hato/protocol";
+import type { AppMediaRef } from "@hato/protocol";
 
 export type AppView = "chat" | "library" | "feed" | "settings";
 export type ThemePref = "dark" | "light" | "system";
@@ -32,8 +32,6 @@ interface UiContextValue {
   setSearchOpen: (open: boolean) => void;
   lightboxMedia: AppMediaRef | null;
   setLightboxMedia: (m: AppMediaRef | null) => void;
-  channelFilter: AppChannel | "all";
-  setChannelFilter: (f: AppChannel | "all") => void;
   selectedLibraryId: string | null;
   setSelectedLibraryId: (id: string | null) => void;
   replyTo: { msg_id: string; preview: string } | null;
@@ -73,7 +71,6 @@ export function UiProvider({ children }: { children: ReactNode }) {
   const [panelTab, setPanelTab] = useState<PanelTab>("activity");
   const [searchOpen, setSearchOpen] = useState(false);
   const [lightboxMedia, setLightboxMedia] = useState<AppMediaRef | null>(null);
-  const [channelFilter, setChannelFilter] = useState<AppChannel | "all">("all");
   const [selectedLibraryId, setSelectedLibraryId] = useState<string | null>(null);
   const [replyTo, setReplyTo] = useState<{ msg_id: string; preview: string } | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -142,8 +139,6 @@ export function UiProvider({ children }: { children: ReactNode }) {
       setSearchOpen,
       lightboxMedia,
       setLightboxMedia,
-      channelFilter,
-      setChannelFilter,
       selectedLibraryId,
       setSelectedLibraryId,
       replyTo,
@@ -160,7 +155,6 @@ export function UiProvider({ children }: { children: ReactNode }) {
       panelTab,
       searchOpen,
       lightboxMedia,
-      channelFilter,
       selectedLibraryId,
       replyTo,
       toasts,
