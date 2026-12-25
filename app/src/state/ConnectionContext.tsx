@@ -2,20 +2,22 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import type { ClientWsFrame, PresenceStatus, ServerWsFrame } from "@hato/protocol";
 import { HatoAppApi } from "../lib/app-api.js";
 import { clearAllAppCache } from "../lib/db.js";
-import {
-  clearStoredPairing,
-  loadStoredPairing,
-  saveStoredPairing,
-  type StoredPairingRecord,
-} from "../lib/identity.js";
 import { PqcWsTransport, type ConnectionState } from "../lib/pqc-ws.js";
+import {
+  getPlatformBridge,
+  type PairingRecord,
+  type PlatformBridge,
+  type PlatformKind,
+} from "../platform/index.js";
 import { useHatoUi } from "./UiContext.js";
 
 export type FrameListener = (frame: ServerWsFrame) => void;
 
 export interface ConnectionContextValue {
-  pairing: StoredPairingRecord | null;
-  completePairing: (rec: StoredPairingRecord) => void;
+  bridge: PlatformBridge;
+  platformKind: PlatformKind;
+  pairing: PairingRecord | null;
+  completePairing: (rec: PairingRecord) => void;
   unpairLocal: () => Promise<void>;
   clearCache: () => Promise<void>;
   api: HatoAppApi | null;
@@ -32,7 +34,10 @@ const ConnectionContext = createContext<ConnectionContextValue | null>(null);
 
 export function ConnectionProvider({ children }: { children: React.ReactNode }) {
   const { activeView, pushToast } = useHatoUi();
-  const [pairing, setPairing] = useState<StoredPairingRecord | null>(() => loadStoredPairing());
+  const bridge = useMemo(() => getPlatformBridge(), []);
+  const platformKind = bridge.kind;
+
+  const [pairing, setPairing] = useState<PairingRecord | null>(null);
   const [api, setApi] = useState<HatoAppApi | null>(null);
   const [connState, setConnState] = useState<ConnectionState>("disconnected");
   const [connError, setConnError] = useState<string | null>(null);
@@ -43,6 +48,23 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
   const wsRef = useRef<PqcWsTransport | null>(null);
   const apiRef = useRef<HatoAppApi | null>(null);
   const listenersRef = useRef<Set<FrameListener>>(new Set());
+
+  useEffect(() => {
+    let active = true;
+    void bridge.identity
+      .getPairingRecord()
+      .then((rec) => {
+        if (active && rec) {
+          setPairing(rec);
+        }
+      })
+      .catch((err) => {
+        console.warn("[hato-app] failed to load pairing record", err);
+      });
+    return () => {
+      active = false;
+    };
+  }, [bridge]);
 
   const subscribeFrames = useCallback((listener: FrameListener) => {
     listenersRef.current.add(listener);
@@ -71,37 +93,43 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
       pairing.serverUrl,
       () => ws.getBearerToken(),
       () => ws.connect(),
+      bridge,
     );
-    const ws = new PqcWsTransport(pairing, {
-      onConnectionChange: (state, reason) => {
-        setConnState(state);
-        setConnError(reason ?? null);
-        if (state === "revoked") {
-          pushToast(reason || "该设备已被服务端移除", "danger");
-        }
-      },
-      onSessionTokenReady: () => {
-        void nextApi.refreshMediaCookie().catch((err) => {
-          console.warn("[hato-app] media cookie refresh failed", err);
-        });
-      },
-      onFrame: (frame) => {
-        if (frame.type === "auth.welcome") {
-          setCompanionName(frame.companion.name);
-          setCompanionAvatarMediaId(frame.companion.avatar_media_id);
-          setPresence(frame.companion.status);
-        } else if (frame.type === "presence.state") {
-          setPresence(frame.status);
-        } else if (frame.type === "device.revoked") {
-          if (frame.device_id === pairing.deviceId) {
-            pushToast("当前设备已被撤销，请重新配对", "danger");
+    const ws = new PqcWsTransport(
+      pairing,
+      {
+        onConnectionChange: (state, reason) => {
+          setConnState(state);
+          setConnError(reason ?? null);
+          if (state === "revoked") {
+            pushToast(reason || "该设备已被服务端移除", "danger");
           }
-        }
-        for (const listener of listenersRef.current) {
-          listener(frame);
-        }
+        },
+        onSessionTokenReady: () => {
+          if (bridge.kind === "tauri-desktop") return;
+          void nextApi.refreshMediaCookie().catch((err) => {
+            console.warn("[hato-app] media cookie refresh failed", err);
+          });
+        },
+        onFrame: (frame) => {
+          if (frame.type === "auth.welcome") {
+            setCompanionName(frame.companion.name);
+            setCompanionAvatarMediaId(frame.companion.avatar_media_id);
+            setPresence(frame.companion.status);
+          } else if (frame.type === "presence.state") {
+            setPresence(frame.status);
+          } else if (frame.type === "device.revoked") {
+            if (frame.device_id === pairing.deviceId) {
+              pushToast("当前设备已被撤销，请重新配对", "danger");
+            }
+          }
+          for (const listener of listenersRef.current) {
+            listener(frame);
+          }
+        },
       },
-    });
+      bridge,
+    );
 
     wsRef.current = ws;
     apiRef.current = nextApi;
@@ -114,7 +142,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
       if (wsRef.current === ws) wsRef.current = null;
       if (apiRef.current === nextApi) apiRef.current = null;
     };
-  }, [pairing, pushToast]);
+  }, [bridge, pairing, pushToast]);
 
   useEffect(() => {
     if (connState === "connected") {
@@ -122,8 +150,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
     }
   }, [connState, activeView]);
 
-  const completePairing = useCallback((rec: StoredPairingRecord) => {
-    saveStoredPairing(rec);
+  const completePairing = useCallback((rec: PairingRecord) => {
     setPairing(rec);
   }, []);
 
@@ -133,19 +160,26 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
     wsRef.current = null;
     apiRef.current = null;
     setApi(null);
-    clearStoredPairing();
+    await bridge.identity
+      .clearIdentity()
+      .catch((err) => console.warn("[hato-app] identity clear failed", err));
     await clearAllAppCache().catch((err) => console.warn("[hato-app] cache clear failed", err));
     setPairing(null);
     setConnState("disconnected");
-  }, []);
+  }, [bridge]);
 
   const clearCache = useCallback(async () => {
     await clearAllAppCache();
+    await bridge.media.clearCache().catch((err) => {
+      console.warn("[hato-app] native media cache clear failed", err);
+    });
     pushToast("已清理本地缓存", "success");
-  }, [pushToast]);
+  }, [bridge, pushToast]);
 
   const value = useMemo<ConnectionContextValue>(
     () => ({
+      bridge,
+      platformKind,
       pairing,
       completePairing,
       unpairLocal,
@@ -160,6 +194,8 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
       subscribeFrames,
     }),
     [
+      bridge,
+      platformKind,
       pairing,
       completePairing,
       unpairLocal,

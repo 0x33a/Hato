@@ -1,6 +1,7 @@
 import {
   PQC_SUITE,
-  b64urlEncode,
+  b64urlDecode,
+  computeHybridKeyFingerprintHex,
   hashPairingCodeHex,
   normalizePairingCode,
   type AppActiveTasksResponse,
@@ -18,12 +19,8 @@ import {
   type AppStickerListResponse,
   type AppTimelineResponse,
 } from "@hato/protocol";
-import {
-  createDeviceIdentity,
-  normalizeServerUrl,
-  verifyPairingReceiptSignature,
-  type StoredPairingRecord,
-} from "./identity.js";
+import { getPlatformBridge, type PairingRecord, type PlatformBridge } from "../platform/index.js";
+import { normalizeServerUrl } from "./identity.js";
 
 export async function probeServerMeta(serverUrl: string): Promise<AppMetaResponse> {
   const base = normalizeServerUrl(serverUrl);
@@ -37,23 +34,27 @@ export async function pairWithServer(params: {
   code: string;
   deviceName: string;
   expectedFp?: string;
-}): Promise<StoredPairingRecord> {
+  bridge?: PlatformBridge;
+}): Promise<PairingRecord> {
+  const bridge = params.bridge ?? getPlatformBridge();
   const base = normalizeServerUrl(params.serverUrl);
   const normalizedCode = normalizePairingCode(params.code);
   if (!normalizedCode) throw new Error("配对码格式无效");
 
-  const identity = createDeviceIdentity();
+  const defaultName = bridge.kind === "tauri-desktop" ? "Hato Desktop" : "Hato Web";
+  const deviceName = params.deviceName.trim() || defaultName;
+  const prepared = await bridge.identity.preparePairingIdentity();
   const res = await fetch(`${base}/api/app/v1/auth/pair`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       code: normalizedCode,
-      device_name: params.deviceName.trim() || "Hato Web",
-      platform: "web",
+      device_name: deviceName,
+      platform: bridge.clientPlatform,
       app_version: "0.2.0",
       suite: PQC_SUITE,
-      device_ed25519_pk: b64urlEncode(identity.keypair.ed25519Pk),
-      device_mldsa65_pk: b64urlEncode(identity.keypair.mldsa65Pk),
+      device_ed25519_pk: prepared.deviceEd25519Pk,
+      device_mldsa65_pk: prepared.deviceMldsa65Pk,
     }),
   });
 
@@ -62,27 +63,26 @@ export async function pairWithServer(params: {
   };
   if (!res.ok) throw new Error(payload.error?.message || `配对失败（HTTP ${res.status}）`);
 
-  const verified = verifyPairingReceiptSignature({
-    receipt: payload,
-    deviceEd25519Pk: identity.keypair.ed25519Pk,
-    deviceMldsa65Pk: identity.keypair.mldsa65Pk,
-    codeHashHex: hashPairingCodeHex(normalizedCode),
-    expectedFp: params.expectedFp,
-  });
-  if (!verified.ok) throw new Error(verified.error);
+  const serverPubkeyFp = computeHybridKeyFingerprintHex(
+    b64urlDecode(payload.server_ed25519_pk),
+    b64urlDecode(payload.server_mldsa65_pk),
+  );
 
-  return {
+  return bridge.identity.commitPairingIdentity({
+    pendingHandle: prepared.pendingHandle,
     serverUrl: base,
     deviceId: payload.device_id,
-    deviceName: params.deviceName.trim() || "Hato Web",
+    deviceName,
     serverId: payload.server_id,
     serverEd25519Pk: payload.server_ed25519_pk,
     serverMldsa65Pk: payload.server_mldsa65_pk,
-    serverPubkeyFp: verified.serverPubkeyFp,
-    devicePubkeyFp: identity.fingerprint,
-    seedB64: identity.seedB64,
-    pairedAt: Date.now(),
-  };
+    serverPubkeyFp,
+    codeHashHex: hashPairingCodeHex(normalizedCode),
+    issuedAt: payload.issued_at,
+    pairingSigEd25519: payload.pairing_sig_ed25519,
+    pairingSigMldsa65: payload.pairing_sig_mldsa65,
+    expectedFp: params.expectedFp ?? null,
+  });
 }
 
 export class HatoAppApi {
@@ -93,6 +93,7 @@ export class HatoAppApi {
     readonly baseUrl: string,
     private readonly getToken: () => string,
     private readonly onUnauthorized: () => void,
+    private readonly bridge: PlatformBridge = getPlatformBridge(),
   ) {}
 
   get isSameOrigin(): boolean {
@@ -111,7 +112,7 @@ export class HatoAppApi {
   }
 
   async refreshMediaCookie(): Promise<void> {
-    if (!this.isSameOrigin) return;
+    if (this.bridge.kind === "tauri-desktop" || !this.isSameOrigin) return;
     await this.request("/api/app/v1/auth/session-cookie", { method: "POST" });
     this.sameOriginCookieReady = true;
   }
@@ -177,6 +178,10 @@ export class HatoAppApi {
   }
 
   async resolveMediaUrl(mediaId: string): Promise<string> {
+    const nativeUrl = this.bridge.media.resolveMediaUrl(mediaId);
+    if (nativeUrl) {
+      return nativeUrl;
+    }
     if (this.isSameOrigin && this.sameOriginCookieReady) {
       return `${this.baseUrl}/api/app/v1/media/${encodeURIComponent(mediaId)}`;
     }

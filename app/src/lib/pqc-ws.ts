@@ -1,24 +1,12 @@
 import {
   PQC_SUITE,
   PROTOCOL_VERSION,
-  b64urlDecode,
-  b64urlEncode,
-  buildClientProveSigningMessage,
-  buildHandshakeTranscript,
-  buildServerChallengeSigningMessage,
-  createEphemeralKem,
-  decapsulateHybrid,
-  deriveEpochBearerToken,
-  deriveSessionKey,
-  randomBytes,
-  signHybrid,
-  verifyHybrid,
   type ActiveView,
   type ClientWsFrame,
   type ServerWsFrame,
 } from "@hato/protocol";
+import { getPlatformBridge, type PairingRecord, type PlatformBridge } from "../platform/index.js";
 import { getLastAckSeq, setLastAckSeq } from "./db.js";
-import { restoreDeviceKeypair, type StoredPairingRecord } from "./identity.js";
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "revoked";
 
@@ -30,22 +18,29 @@ export interface PqcWsCallbacks {
 
 const BACKOFF_STEPS_MS = [500, 1000, 2000, 4000, 8000, 15000];
 const HEARTBEAT_MS = 25_000;
+const DRIFT_CHECK_INTERVAL_MS = 5_000;
+const DRIFT_THRESHOLD_MS = 15_000;
+const PONG_TIMEOUT_MS = 3_000;
 
 export class PqcWsTransport {
   private ws: WebSocket | null = null;
-  private sessionKey: Uint8Array | null = null;
   private sessionId: string | null = null;
   private bearerToken = "";
   private retryCount = 0;
   private retryTimer: number | null = null;
   private heartbeatTimer: number | null = null;
+  private driftTimer: number | null = null;
+  private pongTimer: number | null = null;
+  private lastTickAt = Date.now();
   private disposed = false;
   private readonly onlineHandler: () => void;
+  private readonly focusHandler: () => void;
   private readonly visibilityHandler: () => void;
 
   constructor(
-    private readonly pairing: StoredPairingRecord,
+    private readonly pairing: PairingRecord,
     private readonly callbacks: PqcWsCallbacks,
+    private readonly bridge: PlatformBridge = getPlatformBridge(),
   ) {
     this.onlineHandler = () => {
       if (!this.disposed && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
@@ -53,10 +48,19 @@ export class PqcWsTransport {
         this.connect();
       }
     };
+    this.focusHandler = () => {
+      if (this.disposed) return;
+      if (this.ws?.readyState === WebSocket.OPEN) {
+        this.probeLiveness();
+      } else {
+        this.retryCount = 0;
+        this.connect();
+      }
+    };
     this.visibilityHandler = () => {
       if (!this.disposed && document.visibilityState === "visible") {
         if (this.ws?.readyState === WebSocket.OPEN) {
-          this.sendFrame({ type: "ping", ts: Date.now() });
+          this.probeLiveness();
         } else {
           this.retryCount = 0;
           this.connect();
@@ -64,11 +68,58 @@ export class PqcWsTransport {
       }
     };
     window.addEventListener("online", this.onlineHandler);
+    window.addEventListener("focus", this.focusHandler);
     document.addEventListener("visibilitychange", this.visibilityHandler);
   }
 
   getBearerToken(): string {
     return this.bearerToken;
+  }
+
+  private probeLiveness(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || this.disposed) return;
+    if (this.pongTimer !== null) return;
+    const activeWs = this.ws;
+    this.sendFrame({ type: "ping", ts: Date.now() });
+    this.pongTimer = window.setTimeout(() => {
+      this.pongTimer = null;
+      if (this.ws === activeWs && !this.disposed) {
+        console.warn("[pqc-ws] pong timeout after wake/focus probe; reconnecting");
+        this.retryCount = 0;
+        try {
+          activeWs.close(4002, "PING_TIMEOUT");
+        } catch {
+          // Ignore close error.
+        }
+      }
+    }, PONG_TIMEOUT_MS);
+  }
+
+  private clearPongTimer(): void {
+    if (this.pongTimer !== null) {
+      window.clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+    }
+  }
+
+  private startDriftDetector(): void {
+    this.clearDriftTimer();
+    this.lastTickAt = Date.now();
+    this.driftTimer = window.setInterval(() => {
+      const now = Date.now();
+      const elapsed = now - this.lastTickAt;
+      this.lastTickAt = now;
+      if (elapsed > DRIFT_CHECK_INTERVAL_MS + DRIFT_THRESHOLD_MS) {
+        this.probeLiveness();
+      }
+    }, DRIFT_CHECK_INTERVAL_MS);
+  }
+
+  private clearDriftTimer(): void {
+    if (this.driftTimer !== null) {
+      window.clearInterval(this.driftTimer);
+      this.driftTimer = null;
+    }
   }
 
   connect(): void {
@@ -90,24 +141,37 @@ export class PqcWsTransport {
     const ws = new WebSocket(`${wsProto}//${parsed.host}/api/app/v1/ws`);
     this.ws = ws;
 
-    const deviceKeys = restoreDeviceKeypair(this.pairing.seedB64);
-    const serverEdPk = b64urlDecode(this.pairing.serverEd25519Pk);
-    const serverPqPk = b64urlDecode(this.pairing.serverMldsa65Pk);
-    const clientNonce = randomBytes(32);
-    const kem = createEphemeralKem();
-    let pendingSessionKey: Uint8Array | null = null;
+    let kemHandle: string | null = null;
+    let pendingSessionHandle: string | null = null;
 
     ws.onopen = () => {
       if (this.ws !== ws || this.disposed) return;
-      this.sendFrame({
-        type: "auth.hello",
-        suite: PQC_SUITE,
-        protocol_version: PROTOCOL_VERSION,
-        device_id: this.pairing.deviceId,
-        client_nonce: b64urlEncode(clientNonce),
-        eph_x25519_pk: b64urlEncode(kem.x25519Pk),
-        eph_mlkem768_ek: b64urlEncode(kem.mlkem768Ek),
-      });
+      void this.bridge.identity
+        .createEphemeralKem()
+        .then((init) => {
+          if (this.ws !== ws || this.disposed || ws.readyState !== WebSocket.OPEN) return;
+          kemHandle = init.kemHandle;
+          this.sendFrame({
+            type: "auth.hello",
+            suite: PQC_SUITE,
+            protocol_version: PROTOCOL_VERSION,
+            device_id: this.pairing.deviceId,
+            client_nonce: init.clientNonce,
+            eph_x25519_pk: init.ephX25519Pk,
+            eph_mlkem768_ek: init.ephMlkem768Ek,
+          });
+        })
+        .catch((err) => {
+          if (this.ws !== ws || this.disposed) return;
+          const msg = err instanceof Error ? err.message : "握手初始化异常";
+          console.warn("[pqc-ws] createEphemeralKem error", err);
+          this.callbacks.onConnectionChange("disconnected", msg);
+          try {
+            ws.close(4001, "HANDSHAKE_FAILED");
+          } catch {
+            // Ignore close error.
+          }
+        });
     };
 
     ws.onmessage = async (ev) => {
@@ -132,48 +196,39 @@ export class PqcWsTransport {
         return;
       }
 
+      if (frame.type === "pong") {
+        this.clearPongTimer();
+        return;
+      }
+
       if (frame.type === "auth.challenge") {
         try {
-          const serverNonce = b64urlDecode(frame.server_nonce);
-          const serverEphX = b64urlDecode(frame.eph_x25519_pk);
-          const mlkemCt = b64urlDecode(frame.mlkem768_ct);
-          const transcript = buildHandshakeTranscript({
-            suite: PQC_SUITE,
-            host: parsed.host,
-            serverId: this.pairing.serverId,
-            deviceId: this.pairing.deviceId,
-            clientNonce,
-            serverNonce,
-            clientEphX25519Pk: kem.x25519Pk,
-            clientEphMlkem768Ek: kem.mlkem768Ek,
-            serverEphX25519Pk: serverEphX,
-            mlkem768Ct: mlkemCt,
-          });
-
-          const ok = verifyHybrid(
-            { ed25519Pk: serverEdPk, mldsa65Pk: serverPqPk },
-            buildServerChallengeSigningMessage(transcript),
-            { sigEd25519: frame.sig_ed25519, sigMldsa65: frame.sig_mldsa65 },
-          );
-          if (!ok) {
-            this.callbacks.onConnectionChange("disconnected", "服务端签名验证失败");
-            ws.close(4001, "HANDSHAKE_FAILED");
-            return;
+          if (!kemHandle) {
+            throw new Error("握手临时密钥尚未就绪");
           }
-
-          const ss = decapsulateHybrid(kem, serverEphX, mlkemCt);
-          pendingSessionKey = deriveSessionKey(ss, clientNonce, serverNonce, transcript);
-          const sigs = signHybrid(deviceKeys, buildClientProveSigningMessage(transcript));
+          const res = await this.bridge.identity.completeHandshakeChallenge({
+            kemHandle,
+            host: parsed.host,
+            serverNonce: frame.server_nonce,
+            serverEphX25519Pk: frame.eph_x25519_pk,
+            mlkem768Ct: frame.mlkem768_ct,
+            sigEd25519: frame.sig_ed25519,
+            sigMldsa65: frame.sig_mldsa65,
+          });
+          if (this.ws !== ws || this.disposed) return;
+          pendingSessionHandle = res.pendingSessionHandle;
           const afterSeq = await getLastAckSeq().catch(() => 0);
+          if (this.ws !== ws || this.disposed) return;
 
           this.sendFrame({
             type: "auth.prove",
-            sig_ed25519: sigs.sigEd25519,
-            sig_mldsa65: sigs.sigMldsa65,
+            sig_ed25519: res.deviceSigEd25519,
+            sig_mldsa65: res.deviceSigMldsa65,
             after_seq: afterSeq,
-            client: { app_version: "0.2.0", platform: "web" },
+            client: { app_version: "0.2.0", platform: this.bridge.clientPlatform },
           });
         } catch (err) {
+          if (this.ws !== ws || this.disposed) return;
           const msg = err instanceof Error ? err.message : "握手验证异常";
           console.warn("[pqc-ws] handshake error", err);
           this.callbacks.onConnectionChange("disconnected", msg);
@@ -187,34 +242,55 @@ export class PqcWsTransport {
       }
 
       if (frame.type === "auth.welcome") {
-        if (!pendingSessionKey) return;
-        this.sessionKey = pendingSessionKey;
-        this.sessionId = frame.session_id;
-        this.bearerToken = deriveEpochBearerToken(
-          pendingSessionKey,
-          frame.session_id,
-          frame.session_epoch,
-        );
-        this.retryCount = 0;
-        this.callbacks.onSessionTokenReady?.();
-        this.heartbeatTimer = window.setInterval(() => {
-          if (this.ws?.readyState === WebSocket.OPEN) {
-            this.sendFrame({ type: "ping", ts: Date.now() });
+        if (!pendingSessionHandle) return;
+        const handle = pendingSessionHandle;
+        pendingSessionHandle = null;
+        try {
+          const activated = await this.bridge.identity.activateSession({
+            pendingSessionHandle: handle,
+            sessionId: frame.session_id,
+            sessionEpoch: frame.session_epoch,
+            sessionExpiresAt: frame.session_expires_at,
+          });
+          if (this.ws !== ws || this.disposed) return;
+          this.sessionId = frame.session_id;
+          this.bearerToken = activated.bearerToken;
+          this.retryCount = 0;
+          this.callbacks.onSessionTokenReady?.();
+          this.heartbeatTimer = window.setInterval(() => {
+            if (this.ws?.readyState === WebSocket.OPEN) {
+              this.sendFrame({ type: "ping", ts: Date.now() });
+            }
+          }, HEARTBEAT_MS);
+          this.startDriftDetector();
+          this.callbacks.onConnectionChange("connected");
+          this.callbacks.onFrame(frame);
+        } catch (err) {
+          if (this.ws !== ws || this.disposed) return;
+          const msg = err instanceof Error ? err.message : "会话激活失败";
+          console.warn("[pqc-ws] activateSession error", err);
+          this.callbacks.onConnectionChange("disconnected", msg);
+          try {
+            ws.close(4001, "SESSION_ACTIVATION_FAILED");
+          } catch {
+            // Ignore close error.
           }
-        }, HEARTBEAT_MS);
-        this.callbacks.onConnectionChange("connected");
-        this.callbacks.onFrame(frame);
+        }
         return;
       }
 
       if (frame.type === "auth.session_refresh") {
-        if (this.sessionKey && this.sessionId) {
-          this.bearerToken = deriveEpochBearerToken(
-            this.sessionKey,
-            this.sessionId,
-            frame.session_epoch,
-          );
+        if (!this.sessionId) return;
+        try {
+          const refreshed = await this.bridge.identity.refreshSessionEpoch({
+            sessionEpoch: frame.session_epoch,
+            sessionExpiresAt: frame.session_expires_at,
+          });
+          if (this.ws !== ws || this.disposed) return;
+          this.bearerToken = refreshed.bearerToken;
           this.callbacks.onSessionTokenReady?.();
+        } catch (err) {
+          console.warn("[pqc-ws] refreshSessionEpoch error", err);
         }
         return;
       }
@@ -243,6 +319,8 @@ export class PqcWsTransport {
       if (this.ws !== ws || this.disposed) return;
       this.ws = null;
       this.clearHeartbeat();
+      this.clearDriftTimer();
+      this.clearPongTimer();
       const delay = BACKOFF_STEPS_MS[Math.min(this.retryCount, BACKOFF_STEPS_MS.length - 1)]!;
       const jitter = Math.floor(Math.random() * 250);
       this.retryCount += 1;
@@ -270,6 +348,8 @@ export class PqcWsTransport {
 
   private clearTimers(): void {
     this.clearHeartbeat();
+    this.clearDriftTimer();
+    this.clearPongTimer();
     if (this.retryTimer !== null) {
       window.clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -280,6 +360,7 @@ export class PqcWsTransport {
     this.disposed = true;
     this.clearTimers();
     window.removeEventListener("online", this.onlineHandler);
+    window.removeEventListener("focus", this.focusHandler);
     document.removeEventListener("visibilitychange", this.visibilityHandler);
     if (this.ws) {
       try {

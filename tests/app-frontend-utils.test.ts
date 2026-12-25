@@ -1,10 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import {
+  PQC_SUITE,
+  b64urlDecode,
+  b64urlEncode,
+  buildHandshakeTranscript,
   buildPairingQrUri,
+  buildPairingReceiptTranscript,
+  buildServerChallengeSigningMessage,
   computeHybridKeyFingerprintHex,
   deriveHybridIdentityKeypair,
+  encapsulateHybrid,
   generateHybridIdentitySeed,
+  hashPairingCodeHex,
+  randomBytes,
+  signHybrid,
 } from "@hato/protocol";
+import { WebPlatformAdapter, isTauriRuntime } from "../app/src/platform/index.js";
 import {
   isInsecureRemoteHttp,
   normalizeServerUrl,
@@ -139,5 +150,132 @@ describe("Hato App frontend utils", () => {
     );
     expect(streamed?.streaming_bubble).toBe("你好");
     expect(applyEphemeralTurnFrame(streamed, { type: "turn.finished", turn_id: "turn_1" })).toBeNull();
+  });
+
+  test("isTauriRuntime detects __TAURI_INTERNALS__ on window", () => {
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    try {
+      (globalThis as { window?: unknown }).window = undefined;
+      expect(isTauriRuntime()).toBe(false);
+
+      (globalThis as { window?: unknown }).window = {};
+      expect(isTauriRuntime()).toBe(false);
+
+      (globalThis as { window?: unknown }).window = { __TAURI_INTERNALS__: {} };
+      expect(isTauriRuntime()).toBe(true);
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  });
+
+  test("WebPlatformAdapter manages pairing and PQC session lifecycle without leaking seedB64", async () => {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    };
+
+    try {
+      const adapter = new WebPlatformAdapter();
+      expect(adapter.kind).toBe("web");
+      expect(await adapter.identity.getPairingRecord()).toBeNull();
+
+      // Prepare device identity
+      const prepared = await adapter.identity.preparePairingIdentity();
+      expect(prepared.pendingHandle.length).toBeGreaterThan(0);
+
+      // Simulate server signing the pairing receipt
+      const serverKp = deriveHybridIdentityKeypair(generateHybridIdentitySeed());
+      const serverFp = computeHybridKeyFingerprintHex(serverKp.ed25519Pk, serverKp.mldsa65Pk);
+      const codeHashHex = hashPairingCodeHex("ABCDEFGH");
+      const issuedAt = Date.now();
+      const receiptTranscript = buildPairingReceiptTranscript({
+        serverId: "srv_1",
+        deviceId: "dev_1",
+        deviceKeyFingerprintHex: prepared.devicePubkeyFp,
+        codeHashHex,
+        issuedAt,
+      });
+      const receiptSig = signHybrid(serverKp, receiptTranscript);
+
+      const rec = await adapter.identity.commitPairingIdentity({
+        pendingHandle: prepared.pendingHandle,
+        serverUrl: "https://hato.example.com",
+        deviceId: "dev_1",
+        deviceName: "Test Web",
+        serverId: "srv_1",
+        serverEd25519Pk: b64urlEncode(serverKp.ed25519Pk),
+        serverMldsa65Pk: b64urlEncode(serverKp.mldsa65Pk),
+        serverPubkeyFp: serverFp,
+        codeHashHex,
+        issuedAt,
+        pairingSigEd25519: receiptSig.sigEd25519,
+        pairingSigMldsa65: receiptSig.sigMldsa65,
+        expectedFp: serverFp,
+      });
+
+      expect("seedB64" in (rec as unknown as Record<string, unknown>)).toBe(false);
+      expect(rec.deviceId).toBe("dev_1");
+      expect(rec.serverPubkeyFp).toBe(serverFp);
+
+      const loaded = await adapter.identity.getPairingRecord();
+      expect(loaded).not.toBeNull();
+      expect("seedB64" in (loaded as unknown as Record<string, unknown>)).toBe(false);
+
+      // Handshake challenge -> prove -> activate -> refresh epoch
+      const kemInit = await adapter.identity.createEphemeralKem();
+      const serverNonce = randomBytes(32);
+      const encap = encapsulateHybrid(
+        b64urlDecode(kemInit.ephX25519Pk),
+        b64urlDecode(kemInit.ephMlkem768Ek),
+      );
+      const transcript = buildHandshakeTranscript({
+        suite: PQC_SUITE,
+        host: "hato.example.com",
+        serverId: "srv_1",
+        deviceId: "dev_1",
+        clientNonce: b64urlDecode(kemInit.clientNonce),
+        serverNonce,
+        clientEphX25519Pk: b64urlDecode(kemInit.ephX25519Pk),
+        clientEphMlkem768Ek: b64urlDecode(kemInit.ephMlkem768Ek),
+        serverEphX25519Pk: encap.serverEphX25519Pk,
+        mlkem768Ct: encap.mlkem768Ct,
+      });
+      const srvChallengeSig = signHybrid(serverKp, buildServerChallengeSigningMessage(transcript));
+
+      const proved = await adapter.identity.completeHandshakeChallenge({
+        kemHandle: kemInit.kemHandle,
+        host: "hato.example.com",
+        serverNonce: b64urlEncode(serverNonce),
+        serverEphX25519Pk: b64urlEncode(encap.serverEphX25519Pk),
+        mlkem768Ct: b64urlEncode(encap.mlkem768Ct),
+        sigEd25519: srvChallengeSig.sigEd25519,
+        sigMldsa65: srvChallengeSig.sigMldsa65,
+      });
+      expect(proved.deviceSigEd25519.length).toBeGreaterThan(0);
+
+      const activated = await adapter.identity.activateSession({
+        pendingSessionHandle: proved.pendingSessionHandle,
+        sessionId: "sess_1",
+        sessionEpoch: 1,
+        sessionExpiresAt: Date.now() + 60_000,
+      });
+      expect(await adapter.identity.getBearerToken()).toBe(activated.bearerToken);
+
+      const refreshed = await adapter.identity.refreshSessionEpoch({
+        sessionEpoch: 2,
+        sessionExpiresAt: Date.now() + 120_000,
+      });
+      expect(refreshed.bearerToken).not.toBe(activated.bearerToken);
+      expect(await adapter.identity.getBearerToken()).toBe(refreshed.bearerToken);
+
+      await adapter.identity.clearIdentity();
+      expect(await adapter.identity.getPairingRecord()).toBeNull();
+      expect(await adapter.identity.getBearerToken()).toBeNull();
+    } finally {
+      (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+    }
   });
 });

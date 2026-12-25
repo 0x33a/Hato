@@ -73,8 +73,12 @@ export interface AppDataContextValue {
 const AppDataContext = createContext<AppDataContextValue | null>(null);
 
 export function AppDataProvider({ children }: { children: React.ReactNode }) {
-  const { pushToast } = useHatoUi();
-  const { pairing, api, sendFrame, subscribeFrames } = useConnection();
+  const { activeView, pushToast } = useHatoUi();
+  const { bridge, companionName, pairing, api, sendFrame, subscribeFrames } = useConnection();
+  const activeViewRef = useRef(activeView);
+  const companionNameRef = useRef(companionName);
+  activeViewRef.current = activeView;
+  companionNameRef.current = companionName;
 
   const [data, setData] = useState<AppSyncData>(EMPTY_DATA);
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
@@ -238,11 +242,34 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       if ("seq" in frame && "ts" in frame) {
         persistDurableEvent(frame);
         setData((prev) => applyDurableEventToData(prev, frame));
+        const shouldNotify =
+          typeof document !== "undefined" &&
+          (document.visibilityState !== "visible" ||
+            !document.hasFocus() ||
+            activeViewRef.current !== "chat");
+        if (shouldNotify) {
+          if (frame.type === "message.created" && frame.message.role === "assistant") {
+            const preview = frame.message.bubbles.join(" ").trim().slice(0, 120);
+            void bridge.system
+              .notify({
+                title: companionNameRef.current || "Hato",
+                body: preview || "发来一条新消息",
+              })
+              .catch(() => undefined);
+          } else if (frame.type === "confirm.required") {
+            void bridge.system
+              .notify({
+                title: "需要确认操作",
+                body: frame.confirm.title || frame.confirm.prompt_text.slice(0, 120),
+              })
+              .catch(() => undefined);
+          }
+        }
       }
     };
 
     return subscribeFrames(handleFrame);
-  }, [api, hydrateFromServer, pushToast, subscribeFrames]);
+  }, [api, bridge, hydrateFromServer, pushToast, subscribeFrames]);
 
   useEffect(() => {
     if (api && pendingHydrateRef.current) {
