@@ -570,10 +570,12 @@ export function toConfigGetter<T>(source: T | (() => T)): () => T {
 export function resolveWebConsoleConfig(config: HatoConfig): ResolvedWebConsoleConfig {
   const c = config.web?.console;
   const d = HATO_CONFIG_DEFAULTS.web.console;
+  const listenOverride = config.console?.listen?.trim();
+  const parsedListen = listenOverride ? parseListenAddr(listenOverride) : null;
   return {
     enabled: c?.enabled ?? d.enabled,
-    host: c?.host ?? d.host,
-    port: c?.port ?? d.port,
+    host: parsedListen?.host ?? c?.host ?? d.host,
+    port: parsedListen?.port ?? c?.port ?? d.port,
     authTokenEnv: c?.auth_token_env,
   };
 }

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
+import { PROTOCOL_VERSION } from "@hato/protocol";
 import { queryAgyUsage } from "../agy/usage.js";
 import type { BrowserRuntime } from "../browser/runtime.js";
 import {
@@ -9,6 +10,7 @@ import {
 } from "../config/app.js";
 import type { ModelRegistry } from "../config/models.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
+import { CURRENT_SCHEMA_VERSION } from "../db/client.js";
 import type { HatoRepository } from "../db/repo.js";
 import {
   computeTurnCostUsd,
@@ -101,6 +103,11 @@ export function handleHealth(
     console: {
       host: boundHost,
       port: deps.getBoundAddress()?.port ?? consoleCfg.port,
+    },
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    appProtocol: {
+      min: PROTOCOL_VERSION,
+      max: PROTOCOL_VERSION,
     },
   });
 }

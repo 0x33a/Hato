@@ -22,7 +22,13 @@ import type { IPersonaRuntime } from "../persona/runtime-interface.js";
 import type { LiveTraceTracker } from "../stats/live-trace.js";
 import type { StickerService } from "../stickers/service.js";
 import { logError, logInfo, logWarn, summarizeError } from "../utils/logger.js";
+import type { ServerIdentity } from "../server/pqc-identity.js";
 import type { ExternalCliProbeEntry } from "../worker/cli-probe.js";
+import {
+  handleCreateAppPairingCode,
+  handleListAppDevices,
+  handleRevokeAppDevice,
+} from "./app-pairing-routes.js";
 import { createWebChatCoordinator, type WebChatCoordinator } from "./chat-routes.js";
 import {
   handleBrowserAction,
@@ -171,6 +177,9 @@ export interface WebConsoleServerDeps {
     summary: string;
     channel?: "tg" | "qq" | "web" | "last_active";
   }) => Promise<void>;
+  getServerIdentity?: () => ServerIdentity;
+  isAppDeviceOnline?: (deviceId: string) => boolean;
+  revokeAppDevice?: (deviceId: string) => boolean;
 }
 
 /**
@@ -428,6 +437,19 @@ export class WebConsoleServer {
           const refreshChannel: HomeChannelPlatform | undefined =
             chParam === "tg" || chParam === "qq" ? chParam : undefined;
           sendJson(res, 200, buildHomeBindingsSnapshot(this.homeRoutesDeps, { refresh, refreshChannel }));
+          return;
+        }
+        if (pathname === "/api/app-pairing/codes" && method === "POST") {
+          await handleCreateAppPairingCode(this.deps, req, res);
+          return;
+        }
+        if (pathname === "/api/app-pairing/devices" && method === "GET") {
+          handleListAppDevices(this.deps, res);
+          return;
+        }
+        if (pathname.startsWith("/api/app-pairing/devices/") && method === "DELETE") {
+          const deviceId = decodeURIComponent(pathname.slice("/api/app-pairing/devices/".length));
+          handleRevokeAppDevice(this.deps, deviceId, res);
           return;
         }
         if (pathname === "/api/home/unbind" && method === "POST") {

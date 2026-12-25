@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { AppEventHub } from "./app-sync/event-hub.js";
 import {
   createHotZoneCompaction,
   createTicketStopper,
@@ -14,6 +15,7 @@ import { BrowserRuntime } from "./browser/runtime.js";
 import {
   assertAgyPersonaCompliance,
   loadHatoConfig,
+  resolveAppServerConfig,
   resolvePersonaLoopConfig,
   resolveWebBrowserConfig,
   type HatoConfig,
@@ -69,6 +71,9 @@ import {
   setLogTimezone,
   summarizeError,
 } from "./utils/logger.js";
+import { AppServer } from "./server/app-server.js";
+import { loadOrCreateServerIdentity } from "./server/pqc-identity.js";
+import { readCurrentHatoVersion } from "./utils/update-check.js";
 import { WebConsoleServer } from "./web-console/server.js";
 import { workerActivityHub } from "./worker/activity-stream.js";
 import { WorkerDispatcher } from "./worker/backend.js";
@@ -135,6 +140,11 @@ async function main(): Promise<void> {
   let tgAdapter: TelegramAdapter | null = null;
   let qqAdapter: QqAdapter | null = null;
   let webConsoleServer: WebConsoleServer | null = null;
+  let appServer: AppServer | null = null;
+  const serverIdentity = loadOrCreateServerIdentity(
+    join(dirname(resolve(hatoConfig.paths.sqlite)), "server-identity.key"),
+  );
+  const appEventHub = new AppEventHub(repo.app);
   const outboundRouter = createOutboundRouter({
     getConfig: () => hatoConfig,
     getTelegramAdapter: () => tgAdapter,
@@ -655,8 +665,50 @@ async function main(): Promise<void> {
         occurredAtMs: Date.now(),
       });
     },
+    getServerIdentity: () => serverIdentity,
+    isAppDeviceOnline: (deviceId) => appServer?.isDeviceOnline(deviceId) ?? false,
+    revokeAppDevice: (deviceId) => appServer?.revokeDevice(deviceId) ?? repo.app.revokeDevice(deviceId),
   });
   await webConsoleServer.start();
+
+  const appServerCfg = resolveAppServerConfig(hatoConfig);
+  const consoleBound = webConsoleServer.getAddress();
+  if (appServerCfg.enabled) {
+    const collidesWithConsole =
+      consoleBound &&
+      appServerCfg.port !== 0 &&
+      consoleBound.port === appServerCfg.port &&
+      (consoleBound.host === appServerCfg.host ||
+        consoleBound.host === "0.0.0.0" ||
+        appServerCfg.host === "0.0.0.0");
+    if (collidesWithConsole) {
+      logWarn(
+        "APP",
+        `App Listener (${appServerCfg.host}:${appServerCfg.port}) collides with Console Listener (${consoleBound.host}:${consoleBound.port}); set [console] listen = "127.0.0.1:3821" in hato.toml to run both listeners`,
+      );
+    } else {
+      appServer = new AppServer({
+        host: appServerCfg.host,
+        port: appServerCfg.port,
+        serverVersion: readCurrentHatoVersion(),
+        canonicalUserId: hatoConfig.owner.canonical_user_id,
+        companionName: "小鸠",
+        trustedProxies: appServerCfg.trustedProxies,
+        allowedOrigins: appServerCfg.allowedOrigins,
+        exposeMinimalHealth: appServerCfg.exposeMinimalHealth,
+        appDistDir: resolve("app/dist"),
+        appRepo: repo.app,
+        eventHub: appEventHub,
+        serverIdentity,
+        getPendingTakeover: () => browserRuntime.isPendingTakeover(),
+        onSecurityAlert: (evt) => {
+          logInfo("APP-SECURITY", `${evt.kind} ip=${evt.clientIp}${evt.deviceId ? ` device=${evt.deviceId}` : ""}`);
+        },
+      });
+      appServer.start();
+      logInfo("APP", `App Listener started on ${appServer.url}`);
+    }
+  }
 
   const schedulers = startSchedulers({
     getConfig: () => hatoConfig,
@@ -691,6 +743,7 @@ async function main(): Promise<void> {
     debouncer.dispose();
     await runShutdownStep("proactiveCareScheduler", () => schedulers.proactiveCareScheduler.dispose());
     await runShutdownStep("scriptScheduler", () => schedulers.scriptScheduler.dispose());
+    await runShutdownStep("appServer", () => appServer?.stop());
     await runShutdownStep("webConsoleServer", () => webConsoleServer?.stop());
     await runShutdownStep("tgAdapter", () => tgAdapter?.stop());
     await runShutdownStep("qqAdapter", () => qqAdapter?.stop());
