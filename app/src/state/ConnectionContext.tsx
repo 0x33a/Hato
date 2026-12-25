@@ -31,6 +31,7 @@ export interface ConnectionContextValue {
 }
 
 const ConnectionContext = createContext<ConnectionContextValue | null>(null);
+(import.meta as { hot?: { decline: () => void } }).hot?.decline();
 
 export function ConnectionProvider({ children }: { children: React.ReactNode }) {
   const { activeView, pushToast } = useHatoUi();

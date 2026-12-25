@@ -1,3 +1,4 @@
+import { Component, type ErrorInfo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AgentPanel } from "./components/AgentPanel.js";
 import { ChatView } from "./components/ChatView.js";
@@ -96,15 +97,51 @@ function AppShell() {
   );
 }
 
+class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error): { error: Error } {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error("[hato-app] render error", error, info);
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="flex h-dvh w-full flex-col items-center justify-center gap-3 bg-[var(--canvas)] p-6 text-center text-[var(--text)]">
+        <div className="text-sm font-medium">界面渲染出错</div>
+        <div className="max-w-md break-words rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 font-mono text-xs text-[var(--danger)]">
+          {this.state.error.message}
+        </div>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="h-9 rounded-full bg-[var(--user-bg)] px-4 text-xs font-medium text-[var(--user-text)] transition hover:bg-[var(--user-bg-hover)]"
+        >
+          重新加载
+        </button>
+      </div>
+    );
+  }
+}
+
 export function App() {
   return (
-    <UiProvider>
-      <ConnectionProvider>
-        <AppDataProvider>
-          <AppShell />
-        </AppDataProvider>
-      </ConnectionProvider>
-    </UiProvider>
+    <AppErrorBoundary>
+      <UiProvider>
+        <ConnectionProvider>
+          <AppDataProvider>
+            <AppShell />
+          </AppDataProvider>
+        </ConnectionProvider>
+      </UiProvider>
+    </AppErrorBoundary>
   );
 }
 

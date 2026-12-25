@@ -54,6 +54,7 @@ interface UiContextValue {
 }
 
 const UiContext = createContext<UiContextValue | null>(null);
+(import.meta as { hot?: { decline: () => void } }).hot?.decline();
 
 function readInitialPanelOpen(): boolean {
   try {

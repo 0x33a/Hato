@@ -71,6 +71,7 @@ export interface AppDataContextValue {
 }
 
 const AppDataContext = createContext<AppDataContextValue | null>(null);
+(import.meta as { hot?: { decline: () => void } }).hot?.decline();
 
 export function AppDataProvider({ children }: { children: React.ReactNode }) {
   const { activeView, pushToast } = useHatoUi();
