@@ -16,7 +16,6 @@ import type { CompactionManager } from "../memory/compaction.js";
 import type { NotebookService } from "../notebook/service.js";
 import type { IPersonaRuntime } from "../persona/runtime-interface.js";
 import type { StickerService } from "../stickers/service.js";
-import { summarizeError } from "../utils/logger.js";
 import type { AppEventHub } from "../app-sync/event-hub.js";
 import { toAppMessage } from "../app-sync/mappers.js";
 import {
@@ -24,9 +23,10 @@ import {
   executeConfirmRespond,
   executeTaskAbort,
 } from "./app-actions.js";
-import { handleAppContentRoute } from "./app-content-routes.js";
-import { AppApiError, appError, appJson, readAppJsonBody } from "./app-http-utils.js";
+import { APP_CONTENT_ROUTES } from "./app-content-routes.js";
+import { appError, appJson, readAppJsonBody } from "./app-http-utils.js";
 import { handleAppMediaDownload, handleAppMediaUpload } from "./app-media-routes.js";
+import { dispatchAppRoutes, type AppRouteDef } from "./app-router.js";
 import type { VerifiedSession } from "./app-session-store.js";
 import type { AppTurnRunner } from "./app-turn-runner.js";
 
@@ -77,156 +77,176 @@ export interface AppBusinessRouteContext {
   authenticateMedia: (req: Request) => VerifiedSession | null;
 }
 
-export async function handleAppBusinessRoute(ctx: AppBusinessRouteContext): Promise<Response | null> {
-  const { req, url, pathname, cors, business, eventHub, turnRunner } = ctx;
-  const method = req.method.toUpperCase();
-
-  try {
-    // Media download accepts Bearer token OR HttpOnly media cookie
-    if (pathname.startsWith("/api/app/v1/media/") && method === "GET") {
-      const mediaId = decodeURIComponent(pathname.slice("/api/app/v1/media/".length));
-      return handleAppMediaDownload(ctx, mediaId);
-    }
-
-    const session = ctx.authenticateBearer(req);
-    if (!session) {
-      return appError("UNAUTHORIZED", "Invalid or expired session token", 401, cors);
-    }
-    const uid = session.canonicalUserId;
-
-    if (pathname === "/api/app/v1/profile" && method === "GET") {
-      const { activeTasks } = buildActiveTasksSnapshot(business.repo, uid);
+const APP_BUSINESS_ROUTES: ReadonlyArray<AppRouteDef<AppBusinessRouteContext>> = [
+  // Static media upload must precede parameterized media download.
+  {
+    method: "POST",
+    pattern: "/api/app/v1/media/upload",
+    auth: "bearer",
+    handler: (ctx, _params, session) => handleAppMediaUpload(ctx, session!.canonicalUserId),
+  },
+  // Media download accepts Bearer token OR HttpOnly media cookie.
+  {
+    method: "GET",
+    pattern: "/api/app/v1/media/:mediaId",
+    auth: "media",
+    handler: (ctx, params) => handleAppMediaDownload(ctx, params.mediaId!),
+  },
+  {
+    method: "GET",
+    pattern: "/api/app/v1/profile",
+    handler: (ctx, _params, session) => {
+      const uid = session!.canonicalUserId;
+      const { activeTasks } = buildActiveTasksSnapshot(ctx.business.repo, uid);
       const body: AppProfileResponse = {
         companion: {
           name: ctx.companionName,
           avatar_media_id: ctx.avatarMediaId,
-          status: turnRunner.getPresenceStatus(activeTasks.length > 0),
+          status: ctx.turnRunner.getPresenceStatus(activeTasks.length > 0),
         },
         pending_takeover: ctx.getPendingTakeover(),
-        unread_feed_count: business.repo.app.countUnreadFeed(uid),
+        unread_feed_count: ctx.business.repo.app.countUnreadFeed(uid),
       };
-      return appJson(body, 200, cors);
-    }
-
-    if (pathname === "/api/app/v1/timeline" && method === "GET") {
-      const beforeId = url.searchParams.get("before_id")?.trim() || undefined;
-      const limitRaw = Number(url.searchParams.get("limit") ?? "40");
+      return appJson(body, 200, ctx.cors);
+    },
+  },
+  {
+    method: "GET",
+    pattern: "/api/app/v1/timeline",
+    handler: (ctx, _params, session) => {
+      const uid = session!.canonicalUserId;
+      const beforeId = ctx.url.searchParams.get("before_id")?.trim() || undefined;
+      const limitRaw = Number(ctx.url.searchParams.get("limit") ?? "40");
       const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(100, Math.round(limitRaw))) : 40;
-      const chRaw = url.searchParams.get("channel")?.trim();
+      const chRaw = ctx.url.searchParams.get("channel")?.trim();
       const channel: AppChannel | undefined =
         chRaw === "app" || chRaw === "qq" || chRaw === "tg" ? chRaw : undefined;
 
-      const page = business.repo.listUnifiedTimeline(uid, { beforeId, limit, channel });
-      const bubbleRaw = business.getConfig().gateway.bubbles;
+      const page = ctx.business.repo.listUnifiedTimeline(uid, { beforeId, limit, channel });
+      const bubbleRaw = ctx.business.getConfig().gateway.bubbles;
       const bubbleCfg = {
         enabled: bubbleRaw.enabled,
         maxPerTurn: bubbleRaw.max_per_turn,
         delimiter: bubbleRaw.delimiter,
       };
-      const bounds = eventHub.getSeqBounds(uid);
+      const bounds = ctx.eventHub.getSeqBounds(uid);
       const body: AppTimelineResponse = {
         messages: page.messages.map((m) =>
           toAppMessage(m, {
-            appRepo: business.repo.app,
+            appRepo: ctx.business.repo.app,
             bubbleCfg,
-            lookupReplyPreview: (id) => business.repo.getRawMessageById(uid, id)?.content ?? null,
+            lookupReplyPreview: (id) => ctx.business.repo.getRawMessageById(uid, id)?.content ?? null,
           }),
         ),
         has_more: page.hasMore,
         next_before_id: page.nextBeforeId,
         current_seq: bounds.currentSeq,
       };
-      return appJson(body, 200, cors);
-    }
-
-    if (pathname === "/api/app/v1/messages" && method === "POST") {
-      const payload = await readAppJsonBody<AppSendMessageRequest>(req);
-      const sent = await turnRunner.sendMessage(uid, payload);
+      return appJson(body, 200, ctx.cors);
+    },
+  },
+  {
+    method: "POST",
+    pattern: "/api/app/v1/messages",
+    handler: async (ctx, _params, session) => {
+      const payload = await readAppJsonBody<AppSendMessageRequest>(ctx.req);
+      const sent = await ctx.turnRunner.sendMessage(session!.canonicalUserId, payload);
       const body: AppSendMessageResponse = {
         accepted: sent.accepted,
         message: sent.message,
         turn_id: sent.turnId,
         seq: sent.seq,
       };
-      return appJson(body, 202, cors);
-    }
-
-    if (pathname.startsWith("/api/app/v1/turns/") && pathname.endsWith("/stop") && method === "POST") {
-      const turnId = decodeURIComponent(
-        pathname.slice("/api/app/v1/turns/".length, pathname.length - "/stop".length),
-      );
-      const res = turnRunner.stopTurn(uid, turnId);
-      return appJson({ ok: res.ok, turn_id: res.turnId, status: res.status }, 200, cors);
-    }
-
-    if (pathname === "/api/app/v1/tasks/active" && method === "GET") {
-      const snap = buildActiveTasksSnapshot(business.repo, uid);
+      return appJson(body, 202, ctx.cors);
+    },
+  },
+  {
+    method: "POST",
+    pattern: "/api/app/v1/turns/:turnId/stop",
+    handler: (ctx, params, session) => {
+      const res = ctx.turnRunner.stopTurn(session!.canonicalUserId, params.turnId!);
+      return appJson({ ok: res.ok, turn_id: res.turnId, status: res.status }, 200, ctx.cors);
+    },
+  },
+  {
+    method: "GET",
+    pattern: "/api/app/v1/tasks/active",
+    handler: (ctx, _params, session) => {
+      const snap = buildActiveTasksSnapshot(ctx.business.repo, session!.canonicalUserId);
       return appJson(
         {
           active_tasks: snap.activeTasks,
           pending_confirmations: snap.pendingConfirmations,
         } satisfies AppActiveTasksResponse,
         200,
-        cors,
+        ctx.cors,
       );
-    }
-
-    if (
-      pathname.startsWith("/api/app/v1/confirmations/") &&
-      pathname.endsWith("/respond") &&
-      method === "POST"
-    ) {
-      const ticketId = decodeURIComponent(
-        pathname.slice("/api/app/v1/confirmations/".length, pathname.length - "/respond".length),
-      );
-      if (!business.onConfirmActionDetailed) {
-        return appError("UNAVAILABLE", "Confirmation handler not configured", 503, cors);
+    },
+  },
+  {
+    method: "POST",
+    pattern: "/api/app/v1/confirmations/:ticketId/respond",
+    handler: async (ctx, params, session) => {
+      if (!ctx.business.onConfirmActionDetailed) {
+        return appError("UNAVAILABLE", "Confirmation handler not configured", 503, ctx.cors);
       }
-      const payload = await readAppJsonBody<AppConfirmRespondRequest>(req);
+      const payload = await readAppJsonBody<AppConfirmRespondRequest>(ctx.req);
       if (typeof payload.approved !== "boolean" || typeof payload.confirm_token !== "string") {
-        return appError("INVALID_ARGUMENT", "approved (boolean) and confirm_token (string) required", 400, cors);
+        return appError("INVALID_ARGUMENT", "approved (boolean) and confirm_token (string) required", 400, ctx.cors);
       }
       const res = await executeConfirmRespond({
-        business,
-        eventHub,
-        canonicalUserId: uid,
-        ticketId,
+        business: ctx.business,
+        eventHub: ctx.eventHub,
+        canonicalUserId: session!.canonicalUserId,
+        ticketId: params.ticketId!,
         approved: payload.approved,
         confirmToken: payload.confirm_token,
       });
-      return appJson(res, 200, cors);
-    }
-
-    if (pathname.startsWith("/api/app/v1/tasks/") && pathname.endsWith("/abort") && method === "POST") {
-      const ticketId = decodeURIComponent(
-        pathname.slice("/api/app/v1/tasks/".length, pathname.length - "/abort".length),
-      );
-      if (!business.stopTicket) {
-        return appError("UNAVAILABLE", "Ticket stop handler not configured", 503, cors);
+      return appJson(res, 200, ctx.cors);
+    },
+  },
+  {
+    method: "POST",
+    pattern: "/api/app/v1/tasks/:ticketId/abort",
+    handler: async (ctx, params, session) => {
+      if (!ctx.business.stopTicket) {
+        return appError("UNAVAILABLE", "Ticket stop handler not configured", 503, ctx.cors);
       }
-      const res = await executeTaskAbort({ business, eventHub, canonicalUserId: uid, ticketId });
-      return appJson(res, 200, cors);
-    }
-
-    if (pathname === "/api/app/v1/sync/ack" && method === "POST") {
-      const payload = await readAppJsonBody<{ seq?: number }>(req);
+      const res = await executeTaskAbort({
+        business: ctx.business,
+        eventHub: ctx.eventHub,
+        canonicalUserId: session!.canonicalUserId,
+        ticketId: params.ticketId!,
+      });
+      return appJson(res, 200, ctx.cors);
+    },
+  },
+  {
+    method: "POST",
+    pattern: "/api/app/v1/sync/ack",
+    handler: async (ctx, _params, session) => {
+      const payload = await readAppJsonBody<{ seq?: number }>(ctx.req);
       const seq = Number(payload.seq);
       if (!Number.isFinite(seq) || seq < 0) {
-        return appError("INVALID_ARGUMENT", "seq must be a non-negative number", 400, cors);
+        return appError("INVALID_ARGUMENT", "seq must be a non-negative number", 400, ctx.cors);
       }
-      business.repo.app.updateDeviceAckSeq(session.deviceId, Math.floor(seq));
-      return appJson({ ok: true, seq: Math.floor(seq) }, 200, cors);
-    }
+      ctx.business.repo.app.updateDeviceAckSeq(session!.deviceId, Math.floor(seq));
+      return appJson({ ok: true, seq: Math.floor(seq) }, 200, ctx.cors);
+    },
+  },
+  ...APP_CONTENT_ROUTES,
+];
 
-    if (pathname === "/api/app/v1/media/upload" && method === "POST") {
-      return await handleAppMediaUpload(ctx, uid);
-    }
-
-    return await handleAppContentRoute(ctx, uid);
-  } catch (err) {
-    if (err instanceof AppApiError) {
-      return appError(err.code, err.message, err.status, cors);
-    }
-    return appError("INTERNAL_ERROR", summarizeError(err), 500, cors);
-  }
+export async function handleAppBusinessRoute(ctx: AppBusinessRouteContext): Promise<Response | null> {
+  return dispatchAppRoutes(
+    APP_BUSINESS_ROUTES,
+    ctx,
+    ctx.req,
+    ctx.pathname,
+    {
+      bearer: ctx.authenticateBearer,
+      media: ctx.authenticateMedia,
+    },
+    ctx.cors,
+  );
 }

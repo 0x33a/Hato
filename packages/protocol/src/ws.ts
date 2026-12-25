@@ -153,6 +153,7 @@ export type ServerEphemeralFrame =
   | { type: "turn.bubble_commit"; turn_id: string; bubble_index: number; text: string }
   | { type: "turn.finished"; turn_id: string; final_msg_id?: string }
   | { type: "turn.aborted"; turn_id: string; queued?: boolean }
-  | { type: "turn.error"; turn_id: string; message: string; retryable: boolean };
+  | { type: "turn.error"; turn_id: string; message: string; retryable: boolean }
+  | { type: "ws.error"; code: string; message: string; ref_type?: string };
 
 export type ServerWsFrame = ServerEphemeralFrame | ServerDurableEvent;

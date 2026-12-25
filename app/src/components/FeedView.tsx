@@ -1,7 +1,7 @@
 import { Archive, CheckCheck, MessageCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatMessageTimestamp } from "../lib/format.js";
-import { useHatoApp } from "../state/AppContext.js";
+import { useAppData } from "../state/AppDataContext.js";
 import { useHatoUi } from "../state/UiContext.js";
 import { ViewHeader } from "./ViewHeader.js";
 
@@ -14,7 +14,7 @@ export function FeedView() {
     markFeedRead,
     markAllFeedRead,
     archiveFeedItem,
-  } = useHatoApp();
+  } = useAppData();
 
   const [filter, setFilter] = useState<"all" | "unread" | "archived">("all");
   const [expandedId, setExpandedId] = useState<string | null>(null);

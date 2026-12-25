@@ -8,7 +8,8 @@ import { MediaLightbox } from "./components/MediaLightbox.js";
 import { OnboardingView } from "./components/OnboardingView.js";
 import { SearchModal } from "./components/SearchModal.js";
 import { SettingsView } from "./components/SettingsView.js";
-import { AppProvider, useHatoApp } from "./state/AppContext.js";
+import { AppDataProvider } from "./state/AppDataContext.js";
+import { ConnectionProvider, useConnection } from "./state/ConnectionContext.js";
 import { UiProvider, useHatoUi } from "./state/UiContext.js";
 
 function ToastStrip() {
@@ -41,7 +42,7 @@ function ToastStrip() {
 }
 
 function AppShell() {
-  const { pairing } = useHatoApp();
+  const { pairing } = useConnection();
   const { activeView } = useHatoUi();
 
   if (!pairing) {
@@ -73,9 +74,11 @@ function AppShell() {
 export function App() {
   return (
     <UiProvider>
-      <AppProvider>
-        <AppShell />
-      </AppProvider>
+      <ConnectionProvider>
+        <AppDataProvider>
+          <AppShell />
+        </AppDataProvider>
+      </ConnectionProvider>
     </UiProvider>
   );
 }

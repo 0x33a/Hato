@@ -2,7 +2,8 @@ import { BookmarkPlus, Check, Copy, CornerUpLeft } from "lucide-react";
 import { useState } from "react";
 import type { AppMessage } from "@hato/protocol";
 import { formatMessageTimestamp, splitMarkdownCodeBlocks } from "../lib/format.js";
-import { useHatoApp } from "../state/AppContext.js";
+import { useAppData } from "../state/AppDataContext.js";
+import { useConnection } from "../state/ConnectionContext.js";
 import { useHatoUi } from "../state/UiContext.js";
 import { MediaImage } from "./MediaImage.js";
 
@@ -40,7 +41,8 @@ function CodeCard({ lang, content }: { lang?: string; content: string }) {
 
 export function MessageBubbleRow({ message, showTimestamp }: MessageBubbleRowProps) {
   const { setReplyTo, setLightboxMedia, pushToast } = useHatoUi();
-  const { client, refreshLibrary } = useHatoApp();
+  const { api } = useConnection();
+  const { refreshLibrary } = useAppData();
   const [copied, setCopied] = useState(false);
 
   const isUser = message.role === "user";
@@ -57,9 +59,9 @@ export function MessageBubbleRow({ message, showTimestamp }: MessageBubbleRowPro
   };
 
   const handleSaveToLibrary = async () => {
-    if (!client || (!fullText && message.attachments.length === 0)) return;
+    if (!api || (!fullText && message.attachments.length === 0)) return;
     try {
-      await client.api.createLibraryItem({
+      await api.createLibraryItem({
         title: fullText.slice(0, 28) || "对话摘录",
         summary: fullText.slice(0, 120) || "从对话收藏",
         reason: "用户手动收藏",

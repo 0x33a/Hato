@@ -5,11 +5,11 @@ import {
   normalizeServerUrl,
   parsePairingInput,
 } from "../lib/identity.js";
-import { pairWithServer, probeServerMeta } from "../lib/pqc-client.js";
-import { useHatoApp } from "../state/AppContext.js";
+import { pairWithServer, probeServerMeta } from "../lib/app-api.js";
+import { useConnection } from "../state/ConnectionContext.js";
 
 export function OnboardingView() {
-  const { completePairing } = useHatoApp();
+  const { completePairing } = useConnection();
   const [serverUrl, setServerUrl] = useState(() =>
     window.location.hostname ? window.location.origin : "http://127.0.0.1:3820",
   );

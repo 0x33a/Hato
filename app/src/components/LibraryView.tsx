@@ -1,13 +1,15 @@
 import { Grid2X2, List, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useHatoApp } from "../state/AppContext.js";
+import { useAppData } from "../state/AppDataContext.js";
+import { useConnection } from "../state/ConnectionContext.js";
 import { useHatoUi } from "../state/UiContext.js";
 import { MediaImage } from "./MediaImage.js";
 import { ViewHeader } from "./ViewHeader.js";
 
 export function LibraryView() {
   const { selectedLibraryId, setSelectedLibraryId, setLightboxMedia, pushToast } = useHatoUi();
-  const { libraryItems, refreshLibrary, client } = useHatoApp();
+  const { api } = useConnection();
+  const { libraryItems, refreshLibrary } = useAppData();
 
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<"all" | "image" | "mixed" | "text">("all");
@@ -47,14 +49,14 @@ export function LibraryView() {
   };
 
   const handleSave = async () => {
-    if (!client) return;
+    if (!api) return;
     if (!summaryDraft.trim()) {
       pushToast("请填写摘要", "danger");
       return;
     }
     try {
       if (creating) {
-        const res = await client.api.createLibraryItem({
+        const res = await api.createLibraryItem({
           title: titleDraft.trim() || summaryDraft.trim().slice(0, 24),
           summary: summaryDraft.trim(),
           content: contentDraft,
@@ -64,7 +66,7 @@ export function LibraryView() {
         setSelectedLibraryId(res.item.id);
         pushToast("已新建小记", "success");
       } else if (selected) {
-        await client.api.updateLibraryItem(selected.id, {
+        await api.updateLibraryItem(selected.id, {
           title: titleDraft.trim(),
           summary: summaryDraft.trim(),
           content: contentDraft,
@@ -79,9 +81,9 @@ export function LibraryView() {
   };
 
   const handleDelete = async () => {
-    if (!client || !selected) return;
+    if (!api || !selected) return;
     try {
-      await client.api.deleteLibraryItem(selected.id);
+      await api.deleteLibraryItem(selected.id);
       await refreshLibrary(query.trim() || undefined, kind);
       setSelectedLibraryId(null);
       setConfirmDelete(false);

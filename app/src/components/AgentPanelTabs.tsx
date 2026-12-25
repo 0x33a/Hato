@@ -7,7 +7,7 @@ import {
   formatShortDateGroup,
   formatShortFingerprint,
 } from "../lib/format.js";
-import type { ConnectionState } from "../lib/pqc-client.js";
+import type { ConnectionState } from "../lib/pqc-ws.js";
 import { MediaImage } from "./MediaImage.js";
 
 export function ActivityTab({

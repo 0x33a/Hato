@@ -10,7 +10,8 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import type { AppChannel, AppMediaRef } from "@hato/protocol";
-import { useHatoApp } from "../state/AppContext.js";
+import { useAppData } from "../state/AppDataContext.js";
+import { useConnection } from "../state/ConnectionContext.js";
 import { useHatoUi } from "../state/UiContext.js";
 import { MessageBubbleRow } from "./MessageBubbleRow.js";
 import { PortalPopover } from "./PortalPopover.js";
@@ -33,6 +34,7 @@ export function ChatView() {
     setPanelOpen,
     pushToast,
   } = useHatoUi();
+  const { companionName, api } = useConnection();
   const {
     messages,
     hasMoreMessages,
@@ -41,10 +43,8 @@ export function ChatView() {
     activeTurn,
     sendMessage,
     stopActiveTurn,
-    companionName,
     pendingConfirmations,
-    client,
-  } = useHatoApp();
+  } = useAppData();
 
   const [draft, setDraftState] = useState<string>(() => {
     try {
@@ -119,13 +119,13 @@ export function ChatView() {
   }, [visibleMessages.length, activeTurn?.streaming_bubble, activeTurn?.committed_bubbles.length]);
 
   const handleUploadFiles = async (files: FileList | File[]) => {
-    if (!client) return;
+    if (!api) return;
     const list = Array.from(files);
     if (list.length === 0) return;
     setUploading(true);
     try {
       for (const file of list) {
-        const ref = await client.api.uploadMedia(file, "chat");
+        const ref = await api.uploadMedia(file, "chat");
         addPendingMedia(ref);
       }
     } catch (err) {

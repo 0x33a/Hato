@@ -454,4 +454,73 @@ describe("AppServer split-listener & hybrid-pqc-v1", () => {
       env.handle.close();
     }
   });
+
+  test("regression: static asset MIME types, Fail-Fast HTTP errors, and authenticated WS invalid JSON", async () => {
+    const env = makeEnv({ withAppDist: true });
+    try {
+      // Write sample .js and .css assets to app-dist dir
+      writeFileSync(join(env.dir, "app-dist", "app.js"), "console.log('ok');", "utf-8");
+      writeFileSync(join(env.dir, "app-dist", "style.css"), "body{}", "utf-8");
+
+      const jsRes = await fetch(`${env.server.url}/app.js`);
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers.get("content-type")).toContain("text/javascript");
+
+      const cssRes = await fetch(`${env.server.url}/style.css`);
+      expect(cssRes.status).toBe(200);
+      expect(cssRes.headers.get("content-type")).toContain("text/css");
+
+      // > 2MB body on /auth/pair returns 413 PAYLOAD_TOO_LARGE (not downgraded to 400)
+      const huge = "x".repeat(2 * 1024 * 1024 + 128);
+      const bigRes = await fetch(`${env.server.url}/api/app/v1/auth/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: huge,
+      });
+      expect(bigRes.status).toBe(413);
+
+      // Pair and handshake to test device routes + authenticated WS invalid JSON
+      const host = `127.0.0.1:${env.server.port}`;
+      const wsUrl = `ws://${host}/api/app/v1/ws`;
+      const paired = await pairTestDevice(env.server.url, env.repo, env.identity.serverPubkeyFp, "regression");
+      const ok = await connectAndHandshake(wsUrl, host, paired, 0, false);
+      expect(ok.welcome?.type).toBe("auth.welcome");
+      const caughtUp = await ok.q.nextFrame();
+      expect(caughtUp.type).toBe("sync.caught_up");
+
+      // Malformed JSON on PATCH /devices/:id returns 400 (not 500)
+      const badJsonRes = await fetch(`${env.server.url}/api/app/v1/devices/${paired.deviceId}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${ok.bearerToken}`,
+          "Content-Type": "application/json",
+        },
+        body: "{not-json",
+      });
+      expect(badJsonRes.status).toBe(400);
+
+      // Malformed percent encoding on PATCH /devices/:id returns 400 (not 500)
+      const badEncRes = await fetch(`${env.server.url}/api/app/v1/devices/%E0%A4%A`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${ok.bearerToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name: "x" }),
+      });
+      expect(badEncRes.status).toBe(400);
+
+      // Authenticated WS invalid JSON yields ws.error and does NOT trigger handshake_failed alert
+      const alertsBefore = env.alerts.filter((a) => a.kind === "handshake_failed").length;
+      ok.ws.send("{broken-json");
+      const errFrame = await ok.q.nextFrame();
+      expect(errFrame.type).toBe("ws.error");
+      const closeInfo = await ok.q.waitClose();
+      expect(closeInfo.code).toBe(1003);
+      const alertsAfter = env.alerts.filter((a) => a.kind === "handshake_failed").length;
+      expect(alertsAfter).toBe(alertsBefore);
+    } finally {
+      env.handle.close();
+    }
+  });
 });

@@ -5,7 +5,7 @@ import {
   generatePairingCode,
   hashPairingCodeHex,
 } from "@hato/protocol";
-import { loadHatoConfig, resolveAppServerConfig } from "../config/app.js";
+import { loadHatoConfig, resolveAppServerConfig, resolveEffectiveAppPublicUrl } from "../config/app.js";
 import { openDatabase } from "../db/client.js";
 import { HatoRepository } from "../db/repo.js";
 import { loadOrCreateServerIdentity } from "../server/pqc-identity.js";
@@ -54,8 +54,7 @@ export function runPairCli(argv: string[]): string {
 
   const hato = loadHatoConfig(resolve(configPath));
   const appCfg = resolveAppServerConfig(hato);
-  const publicHost = appCfg.host.includes(":") ? `[${appCfg.host}]` : appCfg.host;
-  const publicUrl = publicUrlOverride || appCfg.publicUrl || `http://${publicHost}:${appCfg.port}`;
+  const publicUrl = resolveEffectiveAppPublicUrl(appCfg, publicUrlOverride);
 
   const dbPath = resolve(hato.paths.sqlite);
   const identityPath = join(dirname(dbPath), "server-identity.key");

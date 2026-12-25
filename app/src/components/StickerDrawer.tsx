@@ -1,6 +1,6 @@
 import { Search } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useHatoApp } from "../state/AppContext.js";
+import { useAppData } from "../state/AppDataContext.js";
 import { MediaImage } from "./MediaImage.js";
 import { PortalPopover } from "./PortalPopover.js";
 
@@ -12,7 +12,7 @@ interface StickerDrawerProps {
 }
 
 export function StickerDrawer({ open, anchorRect, onClose, onPick }: StickerDrawerProps) {
-  const { stickers, refreshStickers } = useHatoApp();
+  const { stickers, refreshStickers } = useAppData();
   const [sort, setSort] = useState<"recent" | "popular" | "newest">("recent");
   const [query, setQuery] = useState("");
 

@@ -1,13 +1,4 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ActiveTurnSnapshot,
   AppConfirmCard,
@@ -18,24 +9,11 @@ import type {
   AppMessage,
   AppStickerItem,
   AppTaskCard,
-  PresenceStatus,
-  ServerDurableEvent,
   ServerWsFrame,
 } from "@hato/protocol";
-import { appDb, clearAllAppCache, setLastAckSeq } from "../lib/db.js";
-import {
-  clearStoredPairing,
-  loadStoredPairing,
-  saveStoredPairing,
-  type StoredPairingRecord,
-} from "../lib/identity.js";
-import { HatoAppClient, type ConnectionState } from "../lib/pqc-client.js";
-import {
-  consumeStreamDelta,
-  createStreamSplitState,
-  flushStream,
-  type StreamSplitState,
-} from "../lib/stream-splitter.js";
+import { appDb, bulkPersistSnapshot, persistDurableEvent } from "../lib/db.js";
+import { consumeStreamDelta, createStreamSplitState } from "../lib/stream-splitter.js";
+import { useConnection } from "./ConnectionContext.js";
 import {
   applyDurableEventToData,
   applyEphemeralTurnFrame,
@@ -55,25 +33,12 @@ const EMPTY_DATA: AppSyncData = {
   devices: [],
 };
 
-interface AppContextValue {
-  pairing: StoredPairingRecord | null;
-  completePairing: (rec: StoredPairingRecord) => void;
-  unpairLocal: () => Promise<void>;
-
-  client: HatoAppClient | null;
-  connState: ConnectionState;
-  connError: string | null;
-
-  companionName: string;
-  companionAvatarMediaId: string | null;
-  presence: PresenceStatus;
-
+export interface AppDataContextValue {
   messages: AppMessage[];
   hasMoreMessages: boolean;
   loadingMore: boolean;
   loadOlderMessages: () => Promise<void>;
   activeTurn: ActiveTurnSnapshot | null;
-
   sendMessage: (opts: {
     text?: string;
     media?: AppMediaRef[];
@@ -103,32 +68,32 @@ interface AppContextValue {
   devices: AppDeviceSummary[];
   refreshDevices: () => Promise<void>;
   revokeDevice: (deviceId: string) => Promise<void>;
-
-  clearCache: () => Promise<void>;
 }
 
-const AppContext = createContext<AppContextValue | null>(null);
+const AppDataContext = createContext<AppDataContextValue | null>(null);
 
-export function AppProvider({ children }: { children: ReactNode }) {
-  const { activeView, pushToast } = useHatoUi();
-  const [pairing, setPairing] = useState<StoredPairingRecord | null>(() => loadStoredPairing());
-  const [client, setClient] = useState<HatoAppClient | null>(null);
-  const [connState, setConnState] = useState<ConnectionState>("disconnected");
-  const [connError, setConnError] = useState<string | null>(null);
-
-  const [companionName, setCompanionName] = useState("小鸠");
-  const [companionAvatarMediaId, setCompanionAvatarMediaId] = useState<string | null>(null);
-  const [presence, setPresence] = useState<PresenceStatus>("online");
+export function AppDataProvider({ children }: { children: React.ReactNode }) {
+  const { pushToast } = useHatoUi();
+  const { pairing, api, sendFrame, subscribeFrames } = useConnection();
 
   const [data, setData] = useState<AppSyncData>(EMPTY_DATA);
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [nextBeforeId, setNextBeforeId] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
-
   const [activeTurn, setActiveTurn] = useState<ActiveTurnSnapshot | null>(null);
-  const splitStateRef = useRef<StreamSplitState>(createStreamSplitState());
+  const pendingHydrateRef = useRef(false);
 
-  // Hydrate offline cache from Dexie on mount
+  // Reset in-memory state when pairing is cleared.
+  useEffect(() => {
+    if (!pairing) {
+      setData(EMPTY_DATA);
+      setHasMoreMessages(false);
+      setNextBeforeId(null);
+      setActiveTurn(null);
+    }
+  }, [pairing]);
+
+  // Hydrate initial local cache from Dexie.
   useEffect(() => {
     void (async () => {
       try {
@@ -138,54 +103,45 @@ export function AppProvider({ children }: { children: ReactNode }) {
           appDb.library.orderBy("updated_at").reverse().toArray(),
           appDb.stickers.toArray(),
         ]);
-        setData((prev) => ({
-          ...prev,
-          ...(messages.length ? { messages } : {}),
-          ...(feedItems.length ? { feedItems } : {}),
-          ...(libraryItems.length ? { libraryItems } : {}),
-          ...(stickers.length ? { stickers } : {}),
-        }));
-      } catch {
-        // Ignore IDB errors in restricted contexts.
+        if (messages.length || feedItems.length || libraryItems.length || stickers.length) {
+          setData((prev) => ({
+            ...prev,
+            messages,
+            feedItems,
+            unreadFeedCount: feedItems.filter((f) => !f.read_at && !f.archived_at).length,
+            libraryItems,
+            stickers,
+          }));
+        }
+      } catch (err) {
+        console.warn("[hato-app] Dexie hydrate failed", err);
       }
     })();
   }, []);
 
-  const persistDurableEvent = useCallback((ev: ServerDurableEvent) => {
-    switch (ev.type) {
-      case "message.created":
-      case "message.updated":
-        void appDb.messages.put(ev.message).catch(() => undefined);
-        break;
-      case "feed.item.created":
-      case "feed.item.updated":
-        void appDb.feed.put(ev.item).catch(() => undefined);
-        break;
-      case "library.item.upserted":
-        void appDb.library.put(ev.item).catch(() => undefined);
-        break;
-      case "library.item.deleted":
-        void appDb.library.delete(ev.id).catch(() => undefined);
-        break;
-      case "sticker.upserted":
-        void appDb.stickers.put(ev.sticker).catch(() => undefined);
-        break;
-      case "sticker.deleted":
-        void appDb.stickers.delete(ev.id).catch(() => undefined);
-        break;
-    }
-  }, []);
+  const runApiAction = useCallback(
+    async <T,>(fallbackMsg: string, fn: (a: NonNullable<typeof api>) => Promise<T>): Promise<T | undefined> => {
+      if (!api) return undefined;
+      try {
+        return await fn(api);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : fallbackMsg, "danger");
+        return undefined;
+      }
+    },
+    [api, pushToast],
+  );
 
   const hydrateFromServer = useCallback(
-    async (c: HatoAppClient) => {
+    async (a: NonNullable<typeof api>) => {
       try {
         const [timeline, tasks, feed, lib, stk, devs] = await Promise.all([
-          c.api.getTimeline({ limit: 40 }),
-          c.api.getActiveTasks(),
-          c.api.getFeed({ filter: "all", limit: 40 }),
-          c.api.getLibrary({ kind: "all" }),
-          c.api.getStickers({ sort: "recent" }),
-          c.api.getDevices(),
+          a.getTimeline({ limit: 40 }),
+          a.getActiveTasks(),
+          a.getFeed({ filter: "all", limit: 40 }),
+          a.getLibrary({ kind: "all" }),
+          a.getStickers({ sort: "recent" }),
+          a.getDevices(),
         ]);
         setData({
           messages: timeline.messages,
@@ -199,11 +155,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
         setHasMoreMessages(timeline.has_more);
         setNextBeforeId(timeline.next_before_id);
-        void setLastAckSeq(timeline.current_seq).catch(() => undefined);
-        void appDb.messages.bulkPut(timeline.messages).catch(() => undefined);
-        void appDb.feed.bulkPut(feed.items).catch(() => undefined);
-        void appDb.library.bulkPut(lib.items).catch(() => undefined);
-        void appDb.stickers.bulkPut(stk.stickers).catch(() => undefined);
+        bulkPersistSnapshot({
+          messages: timeline.messages,
+          feedItems: feed.items,
+          libraryItems: lib.items,
+          stickers: stk.stickers,
+          currentSeq: timeline.current_seq,
+        });
       } catch (err) {
         pushToast(err instanceof Error ? err.message : "同步数据失败", "danger");
       }
@@ -211,19 +169,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [pushToast],
   );
 
-  // Manage HatoAppClient lifecycle based on pairing
+  // Subscribe to WS frames from ConnectionProvider.
   useEffect(() => {
-    if (!pairing) {
-      setClient(null);
-      setConnState("disconnected");
-      return;
-    }
-
+    let splitState = createStreamSplitState();
     const handleFrame = (frame: ServerWsFrame) => {
       if (frame.type === "auth.welcome") {
-        setCompanionName(frame.companion.name);
-        setCompanionAvatarMediaId(frame.companion.avatar_media_id);
-        setPresence(frame.companion.status);
         setActiveTurn(frame.active_turn);
         setData((prev) => ({
           ...prev,
@@ -232,7 +182,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           unreadFeedCount: frame.unread_feed_count,
         }));
         if (frame.sync_mode === "reset_required" || frame.sync_mode === "live") {
-          void hydrateFromServer(c);
+          if (api) {
+            pendingHydrateRef.current = false;
+            void hydrateFromServer(api);
+          } else {
+            pendingHydrateRef.current = true;
+          }
         }
         return;
       }
@@ -241,100 +196,81 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setData((prev) => frame.events.reduce(applyDurableEventToData, prev));
         return;
       }
-      if (frame.type === "presence.state") {
-        setPresence(frame.status);
-        return;
-      }
       if (frame.type === "turn.started") {
-        splitStateRef.current = createStreamSplitState();
+        splitState = createStreamSplitState();
         setActiveTurn((prev) => applyEphemeralTurnFrame(prev, frame));
-        return;
-      }
-      if (frame.type === "turn.delta") {
-        const res = consumeStreamDelta(splitStateRef.current, frame.delta);
-        splitStateRef.current = res.state;
-        setActiveTurn((prev) =>
-          applyEphemeralTurnFrame(prev, frame, {
-            committedBubbles: res.state.committedBubbles,
-            visibleBubble: res.visibleBubble,
-          }),
-        );
         return;
       }
       if (frame.type === "turn.status" || frame.type === "turn.bubble_commit") {
         setActiveTurn((prev) => applyEphemeralTurnFrame(prev, frame));
         return;
       }
-      if (frame.type === "turn.finished" || frame.type === "turn.aborted" || frame.type === "turn.error") {
-        flushStream(splitStateRef.current);
-        splitStateRef.current = createStreamSplitState();
-        setActiveTurn(null);
-        if (frame.type === "turn.error") pushToast(frame.message, "danger");
+      if (frame.type === "turn.delta") {
+        const consumed = consumeStreamDelta(splitState, frame.delta);
+        splitState = consumed.state;
+        setActiveTurn((prev) =>
+          applyEphemeralTurnFrame(prev, frame, {
+            committedBubbles: consumed.state.committedBubbles,
+            visibleBubble: consumed.visibleBubble,
+          }),
+        );
+        return;
+      }
+      if (frame.type === "turn.finished" || frame.type === "turn.aborted") {
+        splitState = createStreamSplitState();
+        setActiveTurn((prev) => applyEphemeralTurnFrame(prev, frame));
+        return;
+      }
+      if (frame.type === "turn.error") {
+        splitState = createStreamSplitState();
+        setActiveTurn((prev) => applyEphemeralTurnFrame(prev, frame));
+        pushToast(frame.message || "回复失败", "danger");
         return;
       }
       if (frame.type === "chat.ack" && !frame.accepted && frame.error) {
-        pushToast(frame.error.message, "danger");
+        pushToast(frame.error.message || "发送失败", "danger");
         return;
       }
-      if ("seq" in frame) {
-        const ev = frame as ServerDurableEvent;
-        persistDurableEvent(ev);
-        setData((prev) => applyDurableEventToData(prev, ev));
+      if (frame.type === "ws.error") {
+        pushToast(frame.message || "操作失败", "danger");
+        return;
+      }
+      if ("seq" in frame && "ts" in frame) {
+        persistDurableEvent(frame);
+        setData((prev) => applyDurableEventToData(prev, frame));
       }
     };
 
-    const c = new HatoAppClient(pairing, {
-      onConnectionChange: (state, reason) => {
-        setConnState(state);
-        setConnError(reason ?? null);
-        if (state === "revoked") {
-          pushToast("本机设备已被吊销，请重新配对", "danger");
-          clearStoredPairing();
-          setPairing(null);
-        }
-      },
-      onFrame: handleFrame,
-    });
-    setClient(c);
-    c.connect();
-    return () => c.dispose();
-  }, [pairing, hydrateFromServer, persistDurableEvent, pushToast]);
+    return subscribeFrames(handleFrame);
+  }, [api, hydrateFromServer, pushToast, subscribeFrames]);
 
   useEffect(() => {
-    client?.sendFocus(document.visibilityState === "visible", activeView);
-  }, [client, activeView]);
-
-  const completePairing = useCallback((rec: StoredPairingRecord) => {
-    saveStoredPairing(rec);
-    setPairing(rec);
-  }, []);
-
-  const unpairLocal = useCallback(async () => {
-    client?.dispose();
-    clearStoredPairing();
-    await clearAllAppCache().catch(() => undefined);
-    setPairing(null);
-    setData(EMPTY_DATA);
-  }, [client]);
+    if (api && pendingHydrateRef.current) {
+      pendingHydrateRef.current = false;
+      void hydrateFromServer(api);
+    }
+  }, [api, hydrateFromServer]);
 
   const loadOlderMessages = useCallback(async () => {
-    if (!client || !hasMoreMessages || !nextBeforeId || loadingMore) return;
+    if (!api || !hasMoreMessages || !nextBeforeId || loadingMore) return;
     setLoadingMore(true);
     try {
-      const page = await client.api.getTimeline({ beforeId: nextBeforeId, limit: 40 });
+      const page = await api.getTimeline({ beforeId: nextBeforeId, limit: 40 });
       setData((prev) => {
         const seen = new Set(prev.messages.map((m) => m.id));
         return { ...prev, messages: [...page.messages.filter((m) => !seen.has(m.id)), ...prev.messages] };
       });
       setHasMoreMessages(page.has_more);
       setNextBeforeId(page.next_before_id);
-      void appDb.messages.bulkPut(page.messages).catch(() => undefined);
+      void appDb.messages
+        .bulkPut(page.messages)
+        .catch((err) => console.warn("[hato-app] Dexie bulkPut(older) failed", err));
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "加载历史消息失败", "danger");
     } finally {
       setLoadingMore(false);
     }
-  }, [client, hasMoreMessages, nextBeforeId, loadingMore, pushToast]);
+  }, [api, hasMoreMessages, nextBeforeId, loadingMore, pushToast]);
 
   const sendMessage = useCallback(
     async (opts: {
@@ -343,7 +279,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       stickerId?: string;
       replyTo?: { msg_id: string; preview: string } | null;
     }) => {
-      if (!client) return false;
+      if (!api) return false;
       const text = (opts.text ?? "").trim();
       const stickerId = opts.stickerId;
       const media = stickerId ? [] : (opts.media ?? []);
@@ -364,7 +300,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
       setData((prev) => ({ ...prev, messages: upsertMessage(prev.messages, optimistic) }));
 
-      const sentViaWs = client.sendFrame({
+      const sentViaWs = sendFrame({
         type: "chat.send",
         client_msg_id: clientMsgId,
         thread_id: "main",
@@ -375,100 +311,92 @@ export function AppProvider({ children }: { children: ReactNode }) {
       });
 
       if (!sentViaWs) {
-        try {
-          const res = await client.api.sendMessageHttp({
+        const res = await runApiAction("发送失败", (a) =>
+          a.sendMessageHttp({
             client_msg_id: clientMsgId,
             thread_id: "main",
             ...(text ? { text } : {}),
             ...(mediaIds.length ? { media_ids: mediaIds } : {}),
             ...(stickerId ? { sticker_id: stickerId } : {}),
             ...(opts.replyTo ? { reply_to_msg_id: opts.replyTo.msg_id } : {}),
-          });
-          setData((prev) => ({ ...prev, messages: upsertMessage(prev.messages, res.message) }));
-        } catch (err) {
-          pushToast(err instanceof Error ? err.message : "发送失败", "danger");
-          return false;
-        }
+          }),
+        );
+        if (!res) return false;
+        setData((prev) => ({ ...prev, messages: upsertMessage(prev.messages, res.message) }));
       }
       return true;
     },
-    [client, pushToast],
+    [api, sendFrame, runApiAction],
   );
 
   const stopActiveTurn = useCallback(() => {
-    if (!client || !activeTurn) return;
-    if (!client.sendFrame({ type: "chat.stop", turn_id: activeTurn.turn_id })) {
-      void client.api.stopTurnHttp(activeTurn.turn_id).catch(() => undefined);
+    if (!api || !activeTurn) return;
+    if (!sendFrame({ type: "chat.stop", turn_id: activeTurn.turn_id })) {
+      void runApiAction("停止回复失败", (a) => a.stopTurnHttp(activeTurn.turn_id));
     }
-  }, [client, activeTurn]);
+  }, [api, activeTurn, sendFrame, runApiAction]);
 
   const respondConfirmation = useCallback(
     async (ticketId: string, approved: boolean, token: string) => {
-      if (!client) return;
-      try {
-        const res = await client.api.respondConfirmation(ticketId, approved, token);
-        setData((prev) => ({
-          ...prev,
-          pendingConfirmations: prev.pendingConfirmations.filter((c) => c.ticket_id !== ticketId),
-        }));
-        pushToast(res.message || (approved ? "已允许执行" : "已拒绝"), res.ok ? "success" : "danger");
-      } catch (err) {
-        pushToast(err instanceof Error ? err.message : "审批操作失败", "danger");
-      }
+      const res = await runApiAction("审批操作失败", (a) =>
+        a.respondConfirmation(ticketId, approved, token),
+      );
+      if (!res) return;
+      setData((prev) => ({
+        ...prev,
+        pendingConfirmations: prev.pendingConfirmations.filter((c) => c.ticket_id !== ticketId),
+      }));
+      pushToast(res.message || (approved ? "已允许执行" : "已拒绝"), res.ok ? "success" : "danger");
     },
-    [client, pushToast],
+    [runApiAction, pushToast],
   );
 
   const abortTask = useCallback(
     async (ticketId: string) => {
-      if (!client) return;
-      try {
-        const res = await client.api.abortTask(ticketId);
-        pushToast(res.message || "已发送中止请求", "info");
-      } catch (err) {
-        pushToast(err instanceof Error ? err.message : "中止任务失败", "danger");
-      }
+      const res = await runApiAction("中止任务失败", (a) => a.abortTask(ticketId));
+      if (res) pushToast(res.message || "已发送中止请求", "info");
     },
-    [client, pushToast],
+    [runApiAction, pushToast],
   );
 
   const refreshFeed = useCallback(
     async (filter: "all" | "unread" | "archived" = "all") => {
-      if (!client) return;
-      const res = await client.api.getFeed({ filter });
-      setData((prev) => ({ ...prev, feedItems: res.items, unreadFeedCount: res.unread_count }));
+      const res = await runApiAction("加载动态失败", (a) => a.getFeed({ filter }));
+      if (res) setData((prev) => ({ ...prev, feedItems: res.items, unreadFeedCount: res.unread_count }));
     },
-    [client],
+    [runApiAction],
   );
 
   const markFeedRead = useCallback(
     async (id: string) => {
-      if (!client) return;
-      const res = await client.api.markFeedRead(id);
+      const res = await runApiAction("标记已读失败", (a) => a.markFeedRead(id));
+      if (!res) return;
       setData((prev) => ({
         ...prev,
         unreadFeedCount: res.unread_count,
         feedItems: prev.feedItems.map((f) => (f.id === id && !f.read_at ? { ...f, read_at: Date.now() } : f)),
       }));
     },
-    [client],
+    [runApiAction],
   );
 
   const markAllFeedRead = useCallback(async () => {
-    if (!client) return;
-    const res = await client.api.markAllFeedRead();
+    const res = await runApiAction("全部已读失败", (a) => a.markAllFeedRead());
+    if (!res) return;
     setData((prev) => ({
       ...prev,
       unreadFeedCount: res.unread_count,
       feedItems: prev.feedItems.map((f) => (f.read_at ? f : { ...f, read_at: Date.now() })),
     }));
     pushToast(`已标记 ${res.marked} 条动态已读`, "success");
-  }, [client, pushToast]);
+  }, [runApiAction, pushToast]);
 
   const archiveFeedItem = useCallback(
     async (id: string, archived: boolean) => {
-      if (!client) return;
-      const res = await client.api.archiveFeedItem(id, archived);
+      const res = await runApiAction(archived ? "归档失败" : "恢复失败", (a) =>
+        a.archiveFeedItem(id, archived),
+      );
+      if (!res) return;
       setData((prev) => ({
         ...prev,
         unreadFeedCount: res.unread_count,
@@ -478,59 +406,42 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }));
       pushToast(archived ? "已归档" : "已恢复显示", "success");
     },
-    [client, pushToast],
+    [runApiAction, pushToast],
   );
 
   const refreshLibrary = useCallback(
     async (q?: string, kind: "all" | "image" | "mixed" | "text" = "all") => {
-      if (!client) return;
-      const res = await client.api.getLibrary({ q, kind });
-      setData((prev) => ({ ...prev, libraryItems: res.items }));
+      const res = await runApiAction("加载收藏失败", (a) => a.getLibrary({ q, kind }));
+      if (res) setData((prev) => ({ ...prev, libraryItems: res.items }));
     },
-    [client],
+    [runApiAction],
   );
 
   const refreshStickers = useCallback(
     async (opts?: { q?: string; sort?: "recent" | "popular" | "newest" }) => {
-      if (!client) return;
-      const res = await client.api.getStickers(opts);
-      setData((prev) => ({ ...prev, stickers: res.stickers }));
+      const res = await runApiAction("加载表情包失败", (a) => a.getStickers(opts));
+      if (res) setData((prev) => ({ ...prev, stickers: res.stickers }));
     },
-    [client],
+    [runApiAction],
   );
 
   const refreshDevices = useCallback(async () => {
-    if (!client) return;
-    const res = await client.api.getDevices();
-    setData((prev) => ({ ...prev, devices: res.devices }));
-  }, [client]);
+    const res = await runApiAction("加载设备列表失败", (a) => a.getDevices());
+    if (res) setData((prev) => ({ ...prev, devices: res.devices }));
+  }, [runApiAction]);
 
   const revokeDevice = useCallback(
     async (deviceId: string) => {
-      if (!client) return;
-      await client.api.revokeDevice(deviceId);
+      const res = await runApiAction("移除设备失败", (a) => a.revokeDevice(deviceId));
+      if (!res) return;
       setData((prev) => ({ ...prev, devices: prev.devices.filter((d) => d.device_id !== deviceId) }));
       pushToast("已移除设备", "success");
     },
-    [client, pushToast],
+    [runApiAction, pushToast],
   );
 
-  const clearCache = useCallback(async () => {
-    await clearAllAppCache();
-    pushToast("已清理本地缓存", "success");
-  }, [pushToast]);
-
-  const value = useMemo<AppContextValue>(
+  const value = useMemo<AppDataContextValue>(
     () => ({
-      pairing,
-      completePairing,
-      unpairLocal,
-      client,
-      connState,
-      connError,
-      companionName,
-      companionAvatarMediaId,
-      presence,
       messages: data.messages,
       hasMoreMessages,
       loadingMore,
@@ -555,18 +466,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       devices: data.devices,
       refreshDevices,
       revokeDevice,
-      clearCache,
     }),
     [
-      pairing,
-      completePairing,
-      unpairLocal,
-      client,
-      connState,
-      connError,
-      companionName,
-      companionAvatarMediaId,
-      presence,
       data,
       hasMoreMessages,
       loadingMore,
@@ -584,15 +485,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshStickers,
       refreshDevices,
       revokeDevice,
-      clearCache,
     ],
   );
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }
 
-export function useHatoApp(): AppContextValue {
-  const ctx = useContext(AppContext);
-  if (!ctx) throw new Error("useHatoApp must be used inside AppProvider");
+export function useAppData(): AppDataContextValue {
+  const ctx = useContext(AppDataContext);
+  if (!ctx) throw new Error("useAppData must be used inside AppDataProvider");
   return ctx;
 }

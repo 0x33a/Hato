@@ -22,15 +22,15 @@ import {
 } from "@hato/protocol";
 import type { AppEventHub, CatchupSubscription } from "../app-sync/event-hub.js";
 import type { AppRepo } from "../db/repos/app-repo.js";
-import {
-  buildActiveTasksSnapshot,
-  executeConfirmRespond,
-  executeTaskAbort,
-} from "./app-actions.js";
+import { logWarn } from "../utils/logger.js";
+import { buildActiveTasksSnapshot } from "./app-actions.js";
 import type { AppBusinessDeps } from "./app-business-routes.js";
-import { AppApiError } from "./app-http-utils.js";
 import type { AppSessionStore } from "./app-session-store.js";
 import type { AppTurnRunner } from "./app-turn-runner.js";
+import {
+  dispatchAuthenticatedWsFrame,
+  type AuthenticatedClientFrame,
+} from "./app-ws-dispatch.js";
 import type { ServerIdentity } from "./pqc-identity.js";
 
 export interface SecurityAlertEvent {
@@ -178,15 +178,35 @@ export class AppWsHandler {
   }
 
   handleMessage(ws: ServerWebSocket<WsData>, rawMessage: string | Buffer | Uint8Array): void {
-    let frame: ClientWsFrame;
+    let parsed: unknown;
     try {
       const text = typeof rawMessage === "string" ? rawMessage : new TextDecoder().decode(rawMessage);
-      frame = JSON.parse(text) as ClientWsFrame;
+      parsed = JSON.parse(text) as unknown;
     } catch {
-      this.failAuth(ws, "HANDSHAKE_FAILED", "Invalid JSON frame", 4001);
+      if (!ws.data.authenticated) {
+        this.failAuth(ws, "HANDSHAKE_FAILED", "Invalid JSON frame", 4001);
+      } else {
+        logWarn("app-ws", `invalid JSON frame from authenticated client (deviceId=${ws.data.deviceId ?? "unknown"})`);
+        this.sendWs(ws, { type: "ws.error", code: "INVALID_JSON", message: "Invalid JSON frame" });
+        try {
+          ws.close(1003, "INVALID_JSON");
+        } catch {
+          // Ignore close error.
+        }
+      }
       return;
     }
 
+    if (!parsed || typeof parsed !== "object" || typeof (parsed as { type?: unknown }).type !== "string") {
+      if (!ws.data.authenticated) {
+        this.failAuth(ws, "HANDSHAKE_FAILED", "Invalid frame shape", 4001);
+      } else {
+        this.sendWs(ws, { type: "ws.error", code: "INVALID_FRAME", message: "Invalid frame shape" });
+      }
+      return;
+    }
+
+    const frame = parsed as ClientWsFrame;
     if (!ws.data.authenticated) {
       if (frame.type === "auth.hello") this.handleHello(ws, frame);
       else if (frame.type === "auth.prove") this.handleProve(ws, frame);
@@ -194,88 +214,23 @@ export class AppWsHandler {
       return;
     }
 
-    const turnRunner = this.opts.getTurnRunner();
-    const business = this.opts.getBusiness();
-    const uid = ws.data.canonicalUserId;
-
-    switch (frame.type) {
-      case "ping":
-        this.sendWs(ws, { type: "pong", ts: frame.ts, server_ts: Date.now() });
-        break;
-      case "sync.ack":
-        if (ws.data.deviceId && Number.isFinite(frame.seq) && frame.seq > 0) {
-          this.opts.appRepo.updateDeviceAckSeq(ws.data.deviceId, Math.floor(frame.seq));
-        }
-        break;
-      case "presence.focus":
-        ws.data.focused = Boolean(frame.focused);
-        ws.data.activeView = frame.active_view;
-        break;
-      case "chat.send": {
-        if (!turnRunner || !uid) {
-          this.sendWs(ws, {
-            type: "chat.ack",
-            client_msg_id: frame.client_msg_id,
-            accepted: false,
-            error: { code: "UNAVAILABLE", message: "Chat backend not configured" },
-          });
-          break;
-        }
-        void turnRunner
-          .sendMessage(uid, {
-            client_msg_id: frame.client_msg_id,
-            thread_id: frame.thread_id,
-            text: frame.text,
-            media_ids: frame.media_ids,
-            sticker_id: frame.sticker_id,
-            reply_to_msg_id: frame.reply_to_msg_id,
-          })
-          .then((res) => {
-            this.sendWs(ws, {
-              type: "chat.ack",
-              client_msg_id: frame.client_msg_id,
-              accepted: true,
-              msg_id: res.message.id,
-              turn_id: res.turnId,
-            });
-          })
-          .catch((err) => {
-            const code = err instanceof AppApiError ? err.code : "INTERNAL_ERROR";
-            this.sendWs(ws, {
-              type: "chat.ack",
-              client_msg_id: frame.client_msg_id,
-              accepted: false,
-              error: { code, message: err instanceof Error ? err.message : String(err) },
-            });
-          });
-        break;
-      }
-      case "chat.stop":
-        if (turnRunner && uid) turnRunner.stopTurn(uid, frame.turn_id);
-        break;
-      case "confirm.respond":
-        if (business && uid) {
-          void executeConfirmRespond({
-            business,
-            eventHub: this.opts.eventHub,
-            canonicalUserId: uid,
-            ticketId: frame.ticket_id,
-            approved: frame.approved,
-            confirmToken: frame.confirm_token,
-          });
-        }
-        break;
-      case "task.abort":
-        if (business && uid) {
-          void executeTaskAbort({
-            business,
-            eventHub: this.opts.eventHub,
-            canonicalUserId: uid,
-            ticketId: frame.ticket_id,
-          });
-        }
-        break;
+    if (frame.type === "auth.hello" || frame.type === "auth.prove") {
+      this.sendWs(ws, {
+        type: "ws.error",
+        code: "ALREADY_AUTHENTICATED",
+        message: "Connection is already authenticated",
+        ref_type: frame.type,
+      });
+      return;
     }
+
+    dispatchAuthenticatedWsFrame(ws, frame as AuthenticatedClientFrame, {
+      appRepo: this.opts.appRepo,
+      eventHub: this.opts.eventHub,
+      getBusiness: this.opts.getBusiness,
+      getTurnRunner: this.opts.getTurnRunner,
+      sendWs: (sock, out) => this.sendWs(sock, out),
+    });
   }
 
   private handleHello(

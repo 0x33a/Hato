@@ -623,6 +623,42 @@ describe("Phase 1.1 App business REST & WS API", () => {
     ).json()) as AppFeedListResponse;
     expect(archivedList.items.map((x) => x.id)).toEqual([f1.id]);
 
+    // Regression: feed/read-all allows empty body (200) and rejects malformed JSON (400)
+    const emptyReadAll = await fetch(`${env.server.url}/api/app/v1/feed/read-all`, {
+      method: "POST",
+      headers: client.authHeaders,
+    });
+    expect(emptyReadAll.status).toBe(200);
+    const badReadAll = await fetch(`${env.server.url}/api/app/v1/feed/read-all`, {
+      method: "POST",
+      headers: { ...client.authHeaders, "Content-Type": "application/json" },
+      body: "{bad-json",
+    });
+    expect(badReadAll.status).toBe(400);
+
     client.ws.close();
+  });
+
+  test("regression: toAppMediaRef reports has_thumb honestly", async () => {
+    const { toAppMediaRef } = await import("../src/app-sync/mappers.js");
+    const base = {
+      id: "m_1",
+      canonicalUserId: "owner",
+      sourceType: "message",
+      sourceId: "s_1",
+      kind: "image",
+      filename: "pic.png",
+      mimeType: "image/png",
+      byteSize: 123,
+      width: 100,
+      height: 100,
+      durationMs: null,
+      sha256: "abc",
+      localPath: "/tmp/pic.png",
+      thumbPath: null as string | null,
+      createdAt: 1000,
+    };
+    expect(toAppMediaRef(base).has_thumb).toBe(false);
+    expect(toAppMediaRef({ ...base, thumbPath: "/tmp/pic.thumb.png" }).has_thumb).toBe(true);
   });
 });

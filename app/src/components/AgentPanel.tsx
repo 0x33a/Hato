@@ -1,7 +1,8 @@
 import { BookMarked, ListTodo, Loader2, Lock, ShieldAlert, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { isInsecureRemoteHttp } from "../lib/identity.js";
-import { useHatoApp } from "../state/AppContext.js";
+import { useAppData } from "../state/AppDataContext.js";
+import { useConnection } from "../state/ConnectionContext.js";
 import { useHatoUi, type PanelTab } from "../state/UiContext.js";
 import { ActivityTab, ApprovalsTab, LibraryQuickTab, SecurityTab } from "./AgentPanelTabs.js";
 import { MediaImage } from "./MediaImage.js";
@@ -21,15 +22,17 @@ export function AgentPanel() {
     companionAvatarMediaId,
     presence,
     connState,
+    pairing,
+  } = useConnection();
+  const {
     activeTurn,
     activeTasks,
     pendingConfirmations,
     respondConfirmation,
     abortTask,
     libraryItems,
-    pairing,
     devices,
-  } = useHatoApp();
+  } = useAppData();
 
   const [nowMs, setNowMs] = useState(() => Date.now());
 

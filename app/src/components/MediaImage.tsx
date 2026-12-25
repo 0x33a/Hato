@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useHatoApp } from "../state/AppContext.js";
+import { useConnection } from "../state/ConnectionContext.js";
 
 interface MediaImageProps {
   mediaId: string;
@@ -9,15 +9,15 @@ interface MediaImageProps {
 }
 
 export function MediaImage({ mediaId, alt, className = "", onClick }: MediaImageProps) {
-  const { client } = useHatoApp();
+  const { api } = useConnection();
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let active = true;
     setFailed(false);
-    if (!client) return;
-    void client.api
+    if (!api) return;
+    void api
       .resolveMediaUrl(mediaId)
       .then((url) => {
         if (active) setSrc(url);
@@ -28,7 +28,7 @@ export function MediaImage({ mediaId, alt, className = "", onClick }: MediaImage
     return () => {
       active = false;
     };
-  }, [client, mediaId]);
+  }, [api, mediaId]);
 
   if (failed) {
     return (

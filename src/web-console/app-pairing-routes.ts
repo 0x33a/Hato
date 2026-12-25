@@ -1,14 +1,13 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  PQC_SUITE,
   buildPairingQrUri,
   formatPairingCode,
   generatePairingCode,
   hashPairingCodeHex,
-  type AppDeviceSummary,
   type CreatePairingCodeResponse,
 } from "@hato/protocol";
-import { resolveAppServerConfig, type HatoConfig } from "../config/app.js";
+import { toAppDeviceSummary } from "../app-sync/mappers.js";
+import { resolveAppServerConfig, resolveEffectiveAppPublicUrl, type HatoConfig } from "../config/app.js";
 import type { HatoRepository } from "../db/repo.js";
 import type { ServerIdentity } from "../server/pqc-identity.js";
 import { readJsonBody, sendJson } from "./http-utils.js";
@@ -51,8 +50,7 @@ export async function handleCreateAppPairingCode(
 
   const cfg = deps.getConfig();
   const appCfg = resolveAppServerConfig(cfg);
-  const publicHost = appCfg.host.includes(":") ? `[${appCfg.host}]` : appCfg.host;
-  const publicUrl = appCfg.publicUrl ?? `http://${publicHost}:${appCfg.port}`;
+  const publicUrl = resolveEffectiveAppPublicUrl(appCfg);
 
   const code = generatePairingCode();
   const codeHash = hashPairingCodeHex(code);
@@ -89,19 +87,12 @@ export async function handleCreateAppPairingCode(
 export function handleListAppDevices(deps: AppPairingRoutesDeps, res: ServerResponse): void {
   const cfg = deps.getConfig();
   const rows = deps.getRepo().app.listDevices(cfg.owner.canonical_user_id);
-  const devices: AppDeviceSummary[] = rows.map((r) => ({
-    device_id: r.deviceId,
-    name: r.name,
-    platform: r.platform as AppDeviceSummary["platform"],
-    app_version: r.appVersion,
-    suite: PQC_SUITE,
-    key_fingerprint: r.keyFingerprint,
-    is_current: false,
-    online: deps.isAppDeviceOnline?.(r.deviceId) ?? false,
-    last_ack_seq: r.lastAckSeq,
-    last_seen_at: r.lastSeenAt,
-    created_at: r.createdAt,
-  }));
+  const devices = rows.map((r) =>
+    toAppDeviceSummary(r, {
+      isCurrent: false,
+      online: deps.isAppDeviceOnline?.(r.deviceId) ?? false,
+    }),
+  );
   sendJson(res, 200, { ok: true, devices });
 }
 

@@ -641,6 +641,21 @@ export function resolveAppServerConfig(config: HatoConfig): ResolvedAppServerCon
   };
 }
 
+/**
+ * Resolve the externally reachable base URL for pairing QR URIs and client discovery.
+ */
+export function resolveEffectiveAppPublicUrl(
+  appCfg: ResolvedAppServerConfig,
+  override?: string,
+): string {
+  const trimmedOverride = override?.trim();
+  if (trimmedOverride) return trimmedOverride;
+  if (appCfg.publicUrl) return appCfg.publicUrl;
+  const rawHost = appCfg.host === "0.0.0.0" || appCfg.host === "::" ? "127.0.0.1" : appCfg.host;
+  const publicHost = rawHost.includes(":") && !rawHost.startsWith("[") ? `[${rawHost}]` : rawHost;
+  return `http://${publicHost}:${appCfg.port}`;
+}
+
 export interface ResolvedUpdatesConfig {
   checkEnabled: boolean;
   channel: "stable" | "nightly";

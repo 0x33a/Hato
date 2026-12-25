@@ -115,50 +115,74 @@ export class PqcWsTransport {
       let frame: ServerWsFrame;
       try {
         frame = JSON.parse(String(ev.data)) as ServerWsFrame;
-      } catch {
+        if (!frame || typeof frame !== "object" || typeof frame.type !== "string") {
+          throw new Error("Invalid server frame shape");
+        }
+      } catch (err) {
+        if (!this.sessionId) {
+          this.callbacks.onConnectionChange("disconnected", "服务端返回了无效握手帧");
+          try {
+            ws.close(1003, "INVALID_JSON");
+          } catch {
+            // Ignore close error.
+          }
+        } else {
+          console.warn("[pqc-ws] malformed server frame", err);
+        }
         return;
       }
 
       if (frame.type === "auth.challenge") {
-        const serverNonce = b64urlDecode(frame.server_nonce);
-        const serverEphX = b64urlDecode(frame.eph_x25519_pk);
-        const mlkemCt = b64urlDecode(frame.mlkem768_ct);
-        const transcript = buildHandshakeTranscript({
-          suite: PQC_SUITE,
-          host: parsed.host,
-          serverId: this.pairing.serverId,
-          deviceId: this.pairing.deviceId,
-          clientNonce,
-          serverNonce,
-          clientEphX25519Pk: kem.x25519Pk,
-          clientEphMlkem768Ek: kem.mlkem768Ek,
-          serverEphX25519Pk: serverEphX,
-          mlkem768Ct: mlkemCt,
-        });
+        try {
+          const serverNonce = b64urlDecode(frame.server_nonce);
+          const serverEphX = b64urlDecode(frame.eph_x25519_pk);
+          const mlkemCt = b64urlDecode(frame.mlkem768_ct);
+          const transcript = buildHandshakeTranscript({
+            suite: PQC_SUITE,
+            host: parsed.host,
+            serverId: this.pairing.serverId,
+            deviceId: this.pairing.deviceId,
+            clientNonce,
+            serverNonce,
+            clientEphX25519Pk: kem.x25519Pk,
+            clientEphMlkem768Ek: kem.mlkem768Ek,
+            serverEphX25519Pk: serverEphX,
+            mlkem768Ct: mlkemCt,
+          });
 
-        const ok = verifyHybrid(
-          { ed25519Pk: serverEdPk, mldsa65Pk: serverPqPk },
-          buildServerChallengeSigningMessage(transcript),
-          { sigEd25519: frame.sig_ed25519, sigMldsa65: frame.sig_mldsa65 },
-        );
-        if (!ok) {
-          this.callbacks.onConnectionChange("disconnected", "服务端签名验证失败");
-          ws.close();
-          return;
+          const ok = verifyHybrid(
+            { ed25519Pk: serverEdPk, mldsa65Pk: serverPqPk },
+            buildServerChallengeSigningMessage(transcript),
+            { sigEd25519: frame.sig_ed25519, sigMldsa65: frame.sig_mldsa65 },
+          );
+          if (!ok) {
+            this.callbacks.onConnectionChange("disconnected", "服务端签名验证失败");
+            ws.close(4001, "HANDSHAKE_FAILED");
+            return;
+          }
+
+          const ss = decapsulateHybrid(kem, serverEphX, mlkemCt);
+          pendingSessionKey = deriveSessionKey(ss, clientNonce, serverNonce, transcript);
+          const sigs = signHybrid(deviceKeys, buildClientProveSigningMessage(transcript));
+          const afterSeq = await getLastAckSeq().catch(() => 0);
+
+          this.sendFrame({
+            type: "auth.prove",
+            sig_ed25519: sigs.sigEd25519,
+            sig_mldsa65: sigs.sigMldsa65,
+            after_seq: afterSeq,
+            client: { app_version: "0.2.0", platform: "web" },
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "握手验证异常";
+          console.warn("[pqc-ws] handshake error", err);
+          this.callbacks.onConnectionChange("disconnected", msg);
+          try {
+            ws.close(4001, "HANDSHAKE_FAILED");
+          } catch {
+            // Ignore close error.
+          }
         }
-
-        const ss = decapsulateHybrid(kem, serverEphX, mlkemCt);
-        pendingSessionKey = deriveSessionKey(ss, clientNonce, serverNonce, transcript);
-        const sigs = signHybrid(deviceKeys, buildClientProveSigningMessage(transcript));
-        const afterSeq = await getLastAckSeq().catch(() => 0);
-
-        this.sendFrame({
-          type: "auth.prove",
-          sig_ed25519: sigs.sigEd25519,
-          sig_mldsa65: sigs.sigMldsa65,
-          after_seq: afterSeq,
-          client: { app_version: "0.2.0", platform: "web" },
-        });
         return;
       }
 

@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
-import { inferMediaKind, inferMimeFromFilename, toAppMediaRef } from "../app-sync/mappers.js";
+import { inferExtFromMime, inferMediaKind, inferMimeFromFilename, toAppMediaRef } from "../app-sync/mappers.js";
 import { detectSafeRasterImageMime } from "../web-console/http-utils.js";
 import type { AppBusinessRouteContext } from "./app-business-routes.js";
 import { appError, appJson, sanitizeUploadFilename } from "./app-http-utils.js";
@@ -104,17 +104,7 @@ export async function handleAppMediaUpload(
   const dataDir = business.dataDir ?? resolve("data");
   const inboundDir = join(dataDir, "media", "inbound");
   mkdirSync(inboundDir, { recursive: true });
-  const ext =
-    extname(origName) ||
-    (mimeType === "image/png"
-      ? ".png"
-      : mimeType === "image/jpeg"
-        ? ".jpg"
-        : mimeType === "image/webp"
-          ? ".webp"
-          : mimeType === "image/gif"
-            ? ".gif"
-            : ".bin");
+  const ext = extname(origName) || inferExtFromMime(mimeType);
   const storedPath = join(inboundDir, `${sha256.slice(0, 16)}_${randomBytes(4).toString("hex")}${ext}`);
   writeFileSync(storedPath, buf);
 

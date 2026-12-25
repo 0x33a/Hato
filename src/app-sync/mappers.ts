@@ -1,18 +1,21 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, extname } from "node:path";
-import type {
-  AppChannel,
-  AppConfirmCard,
-  AppConfirmDiffItem,
-  AppFeedItem,
-  AppLibraryItem,
-  AppMediaRef,
-  AppMessage,
-  AppStickerItem,
-  AppTaskCard,
+import {
+  PQC_SUITE,
+  type AppChannel,
+  type AppConfirmCard,
+  type AppConfirmDiffItem,
+  type AppDeviceSummary,
+  type AppFeedItem,
+  type AppLibraryItem,
+  type AppMediaRef,
+  type AppMessage,
+  type AppStickerItem,
+  type AppTaskCard,
 } from "@hato/protocol";
 import type {
+  AppDeviceRecord,
   AppFeedItemRecord,
   AppMediaRecord,
   AppRepo,
@@ -29,6 +32,13 @@ import { splitIntoBubbles } from "../persona/bubbles.js";
 import type { StickerRecord } from "../stickers/store.js";
 
 const MIME_BY_EXT: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -48,9 +58,70 @@ const MIME_BY_EXT: Record<string, string> = {
   ".zip": "application/zip",
 };
 
+const EXT_BY_MIME: Record<string, string> = {};
+for (const [ext, mime] of Object.entries(MIME_BY_EXT)) {
+  const baseMime = mime.split(";", 1)[0]!.trim().toLowerCase();
+  if (!(baseMime in EXT_BY_MIME)) {
+    EXT_BY_MIME[baseMime] = ext;
+  }
+}
+
+const VALID_DEVICE_PLATFORMS = new Set<AppDeviceSummary["platform"]>([
+  "macos",
+  "windows",
+  "linux",
+  "web",
+  "ios",
+  "android",
+]);
+
+const VALID_MEDIA_KINDS = new Set<AppMediaRef["kind"]>([
+  "image",
+  "gif",
+  "sticker",
+  "audio",
+  "file",
+]);
+
+export function normalizeDevicePlatform(raw: string): AppDeviceSummary["platform"] {
+  return VALID_DEVICE_PLATFORMS.has(raw as AppDeviceSummary["platform"])
+    ? (raw as AppDeviceSummary["platform"])
+    : "web";
+}
+
+export function normalizeMediaKind(raw: string): AppMediaRef["kind"] {
+  return VALID_MEDIA_KINDS.has(raw as AppMediaRef["kind"])
+    ? (raw as AppMediaRef["kind"])
+    : "file";
+}
+
 export function inferMimeFromFilename(filename: string): string {
   const ext = extname(filename).toLowerCase();
   return MIME_BY_EXT[ext] ?? "application/octet-stream";
+}
+
+export function inferExtFromMime(mimeType: string): string {
+  const baseMime = mimeType.split(";", 1)[0]!.trim().toLowerCase();
+  return EXT_BY_MIME[baseMime] ?? ".bin";
+}
+
+export function toAppDeviceSummary(
+  rec: AppDeviceRecord,
+  opts: { isCurrent: boolean; online: boolean },
+): AppDeviceSummary {
+  return {
+    device_id: rec.deviceId,
+    name: rec.name,
+    platform: normalizeDevicePlatform(rec.platform),
+    app_version: rec.appVersion,
+    suite: PQC_SUITE,
+    key_fingerprint: rec.keyFingerprint,
+    is_current: opts.isCurrent,
+    online: opts.online,
+    last_ack_seq: rec.lastAckSeq,
+    last_seen_at: rec.lastSeenAt,
+    created_at: rec.createdAt,
+  };
 }
 
 export function inferMediaKind(
@@ -74,7 +145,7 @@ export function inferMediaKind(
 export function toAppMediaRef(rec: AppMediaRecord, stickerId?: string): AppMediaRef {
   return {
     media_id: rec.id,
-    kind: rec.kind as AppMediaRef["kind"],
+    kind: normalizeMediaKind(rec.kind),
     filename: rec.filename,
     mime_type: rec.mimeType,
     byte_size: rec.byteSize,
@@ -82,7 +153,7 @@ export function toAppMediaRef(rec: AppMediaRecord, stickerId?: string): AppMedia
     ...(rec.height !== null ? { height: rec.height } : {}),
     ...(rec.durationMs !== null ? { duration_ms: rec.durationMs } : {}),
     sha256: rec.sha256,
-    has_thumb: rec.thumbPath !== null || rec.kind === "image" || rec.kind === "gif" || rec.kind === "sticker",
+    has_thumb: rec.thumbPath !== null,
     ...(stickerId ? { sticker_id: stickerId } : {}),
   };
 }
@@ -190,20 +261,27 @@ export function toAppMessage(
   };
 }
 
-function safeParseJson(raw: string | null | undefined): Record<string, unknown> | null {
+function safeParseJson(
+  raw: string | null | undefined,
+  contextLabel: string,
+): Record<string, unknown> | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as unknown;
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : null;
-  } catch {
+  } catch (err) {
+    console.warn("[hato-app] malformed JSON in DB", {
+      context: contextLabel,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return null;
   }
 }
 
 export function toAppTaskCard(ticket: TicketRecord): AppTaskCard {
-  const mandate = safeParseJson(ticket.mandateJson);
+  const mandate = safeParseJson(ticket.mandateJson, `ticket:${ticket.id}:mandateJson`);
   const title = ticket.briefTitle || ticket.id;
   const lowerTitle = title.toLowerCase();
   const isImageGen =
@@ -256,7 +334,7 @@ export function toAppTaskCard(ticket: TicketRecord): AppTaskCard {
 }
 
 export function toAppConfirmCard(ticket: TicketRecord): AppConfirmCard | null {
-  const result = safeParseJson(ticket.resultJson);
+  const result = safeParseJson(ticket.resultJson, `ticket:${ticket.id}:resultJson`);
   const meta = parseConfirmMetaFromResultJson(ticket.resultJson);
   const hasConfirmPayload =
     ticket.status === "awaiting_confirm" ||
@@ -318,7 +396,11 @@ export function toAppFeedItem(rec: AppFeedItemRecord, appRepo: AppRepo): AppFeed
     if (Array.isArray(parsed)) {
       mediaIds = parsed.filter((x): x is string => typeof x === "string");
     }
-  } catch {
+  } catch (err) {
+    console.warn("[hato-app] malformed JSON in DB", {
+      context: `app_feed_items:${rec.id}:attachmentsJson`,
+      error: err instanceof Error ? err.message : String(err),
+    });
     mediaIds = [];
   }
   for (const mediaId of mediaIds) {

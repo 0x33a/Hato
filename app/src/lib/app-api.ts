@@ -13,10 +13,8 @@ import {
   type AppMediaRef,
   type AppMetaResponse,
   type AppPairResponse,
-  type AppProfileResponse,
   type AppSendMessageRequest,
   type AppSendMessageResponse,
-  type AppStickerItem,
   type AppStickerListResponse,
   type AppTimelineResponse,
 } from "@hato/protocol";
@@ -133,10 +131,6 @@ export class HatoAppApi {
     return data;
   }
 
-  getProfile(): Promise<AppProfileResponse> {
-    return this.request("/api/app/v1/profile");
-  }
-
   getTimeline(opts?: { beforeId?: string; limit?: number; channel?: AppChannel }): Promise<AppTimelineResponse> {
     const q = new URLSearchParams({ limit: String(opts?.limit ?? 40) });
     if (opts?.beforeId) q.set("before_id", opts.beforeId);
@@ -212,13 +206,6 @@ export class HatoAppApi {
     if (opts?.emotion) q.set("emotion", opts.emotion);
     if (opts?.sort) q.set("sort", opts.sort);
     return this.request(`/api/app/v1/stickers?${q.toString()}`);
-  }
-
-  saveSticker(mediaId: string, note?: string): Promise<{ sticker: AppStickerItem }> {
-    return this.request("/api/app/v1/stickers", {
-      method: "POST",
-      body: JSON.stringify({ media_id: mediaId, note }),
-    });
   }
 
   getLibrary(opts?: { q?: string; kind?: "all" | "image" | "mixed" | "text"; tag?: string }): Promise<AppLibraryListResponse> {

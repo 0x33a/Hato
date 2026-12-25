@@ -152,8 +152,11 @@ export class AppTurnRunner {
           const buf = readFileSync(media.localPath);
           const converted = await convertBufferToModelImage({ buffer: buf, filePath: media.localPath });
           if (converted) modelImages.push(converted);
-        } catch {
-          // Ignore image conversion error for non-decodable images.
+        } catch (err) {
+          logWarn(
+            "app-turn-runner",
+            `failed to convert image media for model input (mediaId=${media.id}, path=${media.localPath}): ${summarizeError(err)}`,
+          );
         }
       }
     }
@@ -175,8 +178,11 @@ export class AppTurnRunner {
           const buf = readFileSync(sticker.localPath);
           const converted = await convertBufferToModelImage({ buffer: buf, filePath: sticker.localPath });
           if (converted) modelImages.push(converted);
-        } catch {
-          // Ignore conversion error.
+        } catch (err) {
+          logWarn(
+            "app-turn-runner",
+            `failed to convert sticker for model input (stickerId=${sticker.id}, path=${sticker.localPath}): ${summarizeError(err)}`,
+          );
         }
       }
     }

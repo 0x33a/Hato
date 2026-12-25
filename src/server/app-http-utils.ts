@@ -82,6 +82,28 @@ export async function readAppJsonBody<T = Record<string, unknown>>(req: Request)
   }
 }
 
+/**
+ * Parse an optional JSON body: empty body yields `{}`, while oversized or malformed JSON fails fast.
+ */
+export async function readOptionalAppJsonBody<T = Record<string, unknown>>(req: Request): Promise<T> {
+  const contentLength = Number(req.headers.get("content-length") ?? "0");
+  if (contentLength > MAX_JSON_BODY_BYTES) {
+    throw new AppApiError(413, "PAYLOAD_TOO_LARGE", "Request body too large");
+  }
+  const text = await req.text();
+  if (text.length > MAX_JSON_BODY_BYTES) {
+    throw new AppApiError(413, "PAYLOAD_TOO_LARGE", "Request body too large");
+  }
+  if (!text.trim()) {
+    return {} as T;
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new AppApiError(400, "INVALID_JSON", "Invalid JSON body");
+  }
+}
+
 export function sanitizeUploadFilename(name: string): string {
   const base = name.replace(/[/\\]/g, "_").replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, "_").trim();
   return base.slice(0, 120) || "upload.bin";
@@ -120,7 +142,7 @@ export function serveAppStaticAsset(appDistDir: string | undefined, pathname: st
   }
 
   const ext = extname(safePath).toLowerCase();
-  const mime = ext === ".html" ? "text/html; charset=utf-8" : inferMimeFromFilename(safePath);
+  const mime = inferMimeFromFilename(safePath);
   const bytes = readFileSync(safePath);
   return new Response(bytes, {
     status: 200,

@@ -10,16 +10,18 @@ import {
   normalizePairingCode,
   randomBytes,
   signHybrid,
-  type AppDeviceSummary,
   type AppMetaResponse,
   type AppPairRequest,
   type AppPairResponse,
   type ServerEphemeralFrame,
 } from "@hato/protocol";
 import type { AppEventHub } from "../app-sync/event-hub.js";
+import { toAppDeviceSummary } from "../app-sync/mappers.js";
 import type { AppRepo } from "../db/repos/app-repo.js";
+import { summarizeError } from "../utils/logger.js";
 import { handleAppBusinessRoute, type AppBusinessDeps } from "./app-business-routes.js";
 import {
+  AppApiError,
   MEDIA_COOKIE_NAME,
   SlidingWindowRateLimiter,
   appError,
@@ -28,6 +30,7 @@ import {
   readAppJsonBody,
   serveAppStaticAsset,
 } from "./app-http-utils.js";
+import { dispatchAppRoutes, type AppRouteDef } from "./app-router.js";
 import { AppSessionStore, type VerifiedSession } from "./app-session-store.js";
 import { AppTurnRunner } from "./app-turn-runner.js";
 import { AppWsHandler, type SecurityAlertEvent, type WsData } from "./app-ws-handler.js";
@@ -254,113 +257,157 @@ export class AppServer {
       return upgraded ? new Response(null) : appError("INVALID_REQUEST", "WebSocket upgrade failed", 400);
     }
 
-    if (pathname === "/api/app/v1/meta" && req.method === "GET") {
-      const payload: AppMetaResponse = {
-        server_id: this.opts.serverIdentity.serverId,
-        server_version: this.opts.serverVersion,
-        server_pubkey_fp: this.opts.serverIdentity.serverPubkeyFp,
-        supported_suites: [PQC_SUITE],
-        protocol_range: [PROTOCOL_VERSION, PROTOCOL_VERSION],
-        companion: {
-          name: this.opts.companionName,
-          avatar_media_id: this.opts.avatarMediaId ?? null,
+    try {
+      const coreRouteCtx = { req, url, meta, cors };
+      const coreRoutes: AppRouteDef<typeof coreRouteCtx>[] = [
+        {
+          method: "GET",
+          pattern: "/api/app/v1/meta",
+          auth: "none",
+          handler: () => {
+            const payload: AppMetaResponse = {
+              server_id: this.opts.serverIdentity.serverId,
+              server_version: this.opts.serverVersion,
+              server_pubkey_fp: this.opts.serverIdentity.serverPubkeyFp,
+              supported_suites: [PQC_SUITE],
+              protocol_range: [PROTOCOL_VERSION, PROTOCOL_VERSION],
+              companion: {
+                name: this.opts.companionName,
+                avatar_media_id: this.opts.avatarMediaId ?? null,
+              },
+              pairing_required: true,
+            };
+            return appJson({ ok: true, ...payload }, 200, cors);
+          },
         },
-        pairing_required: true,
-      };
-      return appJson({ ok: true, ...payload }, 200, cors);
-    }
-
-    if (pathname === "/api/app/v1/auth/pair" && req.method === "POST") {
-      return this.handlePair(req, meta.clientIp, cors);
-    }
-
-    if (pathname === "/api/app/v1/auth/session-cookie" && req.method === "POST") {
-      const session = this.authenticateBearer(req);
-      if (!session) return appError("UNAUTHORIZED", "Invalid or expired session token", 401, cors);
-      const expiresAt = Date.now() + this.sessionTtlMs;
-      const cookieVal = this.sessionStore.signMediaCookie(session.sessionId, session.deviceId, expiresAt);
-      const attrs = [
-        `${MEDIA_COOKIE_NAME}=${cookieVal}`,
-        "HttpOnly",
-        "SameSite=Strict",
-        "Path=/api/app/v1/media/",
-        `Max-Age=${Math.floor(this.sessionTtlMs / 1000)}`,
+        {
+          method: "POST",
+          pattern: "/api/app/v1/auth/pair",
+          auth: "none",
+          handler: () => this.handlePair(req, meta.clientIp, cors),
+        },
+        {
+          method: "POST",
+          pattern: "/api/app/v1/auth/session-cookie",
+          auth: "bearer",
+          handler: (_ctx, _params, session) => {
+            const s = session!;
+            const expiresAt = Date.now() + this.sessionTtlMs;
+            const cookieVal = this.sessionStore.signMediaCookie(s.sessionId, s.deviceId, expiresAt);
+            const attrs = [
+              `${MEDIA_COOKIE_NAME}=${cookieVal}`,
+              "HttpOnly",
+              "SameSite=Strict",
+              "Path=/api/app/v1/media/",
+              `Max-Age=${Math.floor(this.sessionTtlMs / 1000)}`,
+            ];
+            if (meta.isHttps) attrs.push("Secure");
+            return appJson({ ok: true, expires_at: expiresAt }, 200, {
+              ...cors,
+              "Set-Cookie": attrs.join("; "),
+            });
+          },
+        },
+        {
+          method: "GET",
+          pattern: "/api/app/v1/devices",
+          auth: "bearer",
+          handler: (_ctx, _params, session) => {
+            const s = session!;
+            const rows = this.opts.appRepo.listDevices(s.canonicalUserId);
+            const devices = rows.map((r) =>
+              toAppDeviceSummary(r, {
+                isCurrent: r.deviceId === s.deviceId,
+                online: this.isDeviceOnline(r.deviceId),
+              }),
+            );
+            return appJson({ ok: true, devices }, 200, cors);
+          },
+        },
+        {
+          method: "PATCH",
+          pattern: "/api/app/v1/devices/:deviceId",
+          auth: "bearer",
+          handler: async (_ctx, params, session) => {
+            const s = session!;
+            const targetId = params.deviceId!;
+            const existing = this.opts.appRepo.getDeviceById(targetId);
+            if (!existing || existing.canonicalUserId !== s.canonicalUserId || existing.revokedAt !== null) {
+              return appError("NOT_FOUND", "Device not found", 404, cors);
+            }
+            const body = await readAppJsonBody<{ name?: string; push_token?: string | null }>(req);
+            const name = typeof body.name === "string" ? body.name.trim().slice(0, 80) : undefined;
+            const pushToken =
+              body.push_token === null
+                ? null
+                : typeof body.push_token === "string"
+                  ? body.push_token.trim().slice(0, 512)
+                  : undefined;
+            const updated = this.opts.appRepo.updateDevice(targetId, { name, pushToken });
+            return appJson({ ok: true, device_id: updated?.deviceId ?? targetId, name: updated?.name }, 200, cors);
+          },
+        },
+        {
+          method: "DELETE",
+          pattern: "/api/app/v1/devices/:deviceId",
+          auth: "bearer",
+          handler: (_ctx, params, session) => {
+            const s = session!;
+            const targetId = params.deviceId!;
+            const existing = this.opts.appRepo.getDeviceById(targetId);
+            if (!existing || existing.canonicalUserId !== s.canonicalUserId || existing.revokedAt !== null) {
+              return appError("NOT_FOUND", "Device not found", 404, cors);
+            }
+            this.revokeDevice(targetId, meta.clientIp);
+            return appJson({ ok: true, device_id: targetId, revoked: true }, 200, cors);
+          },
+        },
       ];
-      if (meta.isHttps) attrs.push("Secure");
-      return appJson({ ok: true, expires_at: expiresAt }, 200, {
-        ...cors,
-        "Set-Cookie": attrs.join("; "),
-      });
-    }
 
-    if (pathname === "/api/app/v1/devices" && req.method === "GET") {
-      const session = this.authenticateBearer(req);
-      if (!session) return appError("UNAUTHORIZED", "Invalid or expired session token", 401, cors);
-      const rows = this.opts.appRepo.listDevices(session.canonicalUserId);
-      const devices: AppDeviceSummary[] = rows.map((r) => ({
-        device_id: r.deviceId,
-        name: r.name,
-        platform: r.platform as AppDeviceSummary["platform"],
-        app_version: r.appVersion,
-        suite: PQC_SUITE,
-        key_fingerprint: r.keyFingerprint,
-        is_current: r.deviceId === session.deviceId,
-        online: this.isDeviceOnline(r.deviceId),
-        last_ack_seq: r.lastAckSeq,
-        last_seen_at: r.lastSeenAt,
-        created_at: r.createdAt,
-      }));
-      return appJson({ ok: true, devices }, 200, cors);
-    }
-
-    if (pathname.startsWith("/api/app/v1/devices/") && (req.method === "PATCH" || req.method === "DELETE")) {
-      const session = this.authenticateBearer(req);
-      if (!session) return appError("UNAUTHORIZED", "Invalid or expired session token", 401, cors);
-      const targetId = decodeURIComponent(pathname.slice("/api/app/v1/devices/".length));
-      const existing = this.opts.appRepo.getDeviceById(targetId);
-      if (!existing || existing.canonicalUserId !== session.canonicalUserId || existing.revokedAt !== null) {
-        return appError("NOT_FOUND", "Device not found", 404, cors);
-      }
-      if (req.method === "PATCH") {
-        const body = await readAppJsonBody<{ name?: string; push_token?: string | null }>(req);
-        const name = typeof body.name === "string" ? body.name.trim().slice(0, 80) : undefined;
-        const pushToken =
-          body.push_token === null
-            ? null
-            : typeof body.push_token === "string"
-              ? body.push_token.trim().slice(0, 512)
-              : undefined;
-        const updated = this.opts.appRepo.updateDevice(targetId, { name, pushToken });
-        return appJson({ ok: true, device_id: updated?.deviceId ?? targetId, name: updated?.name }, 200, cors);
-      }
-      this.revokeDevice(targetId, meta.clientIp);
-      return appJson({ ok: true, device_id: targetId, revoked: true }, 200, cors);
-    }
-
-    if (pathname.startsWith("/api/app/v1/") && this.opts.business && this.turnRunner) {
-      const handled = await handleAppBusinessRoute({
+      const coreHandled = await dispatchAppRoutes(
+        coreRoutes,
+        coreRouteCtx,
         req,
-        url,
         pathname,
+        { bearer: (r) => this.authenticateBearer(r) },
         cors,
-        business: this.opts.business,
-        eventHub: this.opts.eventHub,
-        turnRunner: this.turnRunner,
-        companionName: this.opts.companionName,
-        avatarMediaId: this.opts.avatarMediaId ?? null,
-        mediaMaxUploadMb: this.mediaMaxUploadMb,
-        getPendingTakeover: () => this.opts.getPendingTakeover?.() ?? false,
-        authenticateBearer: (r) => this.authenticateBearer(r),
-        authenticateMedia: (r) => this.authenticateMedia(r),
-      });
-      if (handled) return handled;
-    }
+      );
+      if (coreHandled) return coreHandled;
 
-    if (pathname.startsWith("/api/app/v1/")) {
-      return appError("NOT_FOUND", "Not found", 404, cors);
-    }
+      if (pathname.startsWith("/api/app/v1/") && this.opts.business && this.turnRunner) {
+        const handled = await handleAppBusinessRoute({
+          req,
+          url,
+          pathname,
+          cors,
+          business: this.opts.business,
+          eventHub: this.opts.eventHub,
+          turnRunner: this.turnRunner,
+          companionName: this.opts.companionName,
+          avatarMediaId: this.opts.avatarMediaId ?? null,
+          mediaMaxUploadMb: this.mediaMaxUploadMb,
+          getPendingTakeover: () => this.opts.getPendingTakeover?.() ?? false,
+          authenticateBearer: (r) => this.authenticateBearer(r),
+          authenticateMedia: (r) => this.authenticateMedia(r),
+        });
+        if (handled) return handled;
+      }
 
-    return serveAppStaticAsset(this.opts.appDistDir, pathname);
+      if (pathname.startsWith("/api/app/v1/")) {
+        return appError("NOT_FOUND", "Not found", 404, cors);
+      }
+
+      return serveAppStaticAsset(this.opts.appDistDir, pathname);
+    } catch (err) {
+      if (err instanceof AppApiError) {
+        return appError(err.code, err.message, err.status, cors);
+      }
+      if (err instanceof URIError) {
+        return appError("INVALID_REQUEST", "Malformed URL encoding", 400, cors);
+      }
+      console.error("[hato-app] unhandled HTTP error", err);
+      return appError("INTERNAL_ERROR", summarizeError(err), 500, cors);
+    }
   }
 
   private async handlePair(
@@ -373,12 +420,7 @@ export class AppServer {
       return appError("RATE_LIMITED", "Too many pairing attempts; try again later", 429, cors);
     }
 
-    let body: Partial<AppPairRequest>;
-    try {
-      body = await readAppJsonBody<Partial<AppPairRequest>>(req);
-    } catch {
-      return appError("INVALID_REQUEST", "Invalid JSON body", 400, cors);
-    }
+    const body = await readAppJsonBody<Partial<AppPairRequest>>(req);
 
     const normalizedCode = normalizePairingCode(body.code ?? "");
     if (!normalizedCode) return appError("INVALID_REQUEST", "Invalid pairing code format", 400, cors);
