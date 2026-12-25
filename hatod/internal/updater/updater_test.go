@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -240,7 +241,11 @@ func buildMockReleaseArchive(t *testing.T, outDir string, opts mockBundleOpts) (
 		"crash_after_hits": opts.CrashAfterHits,
 	}, "", "  ")
 
-	bundleName := fmt.Sprintf("hato-%s-linux-x64", opts.Tag)
+	arch := runtime.GOARCH
+	if arch == "amd64" {
+		arch = "x64"
+	}
+	bundleName := fmt.Sprintf("hato-%s-%s-%s", opts.Tag, runtime.GOOS, arch)
 	archiveName := bundleName + ".tar.gz"
 	archivePath = filepath.Join(outDir, archiveName)
 
@@ -352,10 +357,22 @@ func startE2EHarness(t *testing.T, initialMode string, opts ...func(*config.Conf
 		t.Fatalf("unexpected initial manifest version: %s", manifest.Version)
 	}
 
+	// Use a short directory under /tmp so the Unix socket path stays within
+	// Darwin's 104-byte sun_path limit. Registered before d.Start() so LIFO
+	// t.Cleanup runs d.Shutdown() before removing sockDir.
+	sockDir, err := os.MkdirTemp("/tmp", "hatod-t-")
+	if err != nil {
+		t.Fatalf("mkdirtemp socket dir: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.RemoveAll(sockDir)
+	})
+
 	cfg := config.Default()
 	cfg.RootDir = rootDir
 	cfg.HatoHome = hatoHome
 	cfg.DBPath = dbPath
+	cfg.SocketPath = filepath.Join(sockDir, "h.sock")
 	cfg.HealthURL = "http://" + listenAddr + "/api/health"
 	cfg.HealthTimeout = config.Duration{Duration: 4 * time.Second}
 	cfg.HealthInterval = config.Duration{Duration: 100 * time.Millisecond}
