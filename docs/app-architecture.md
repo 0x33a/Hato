@@ -68,7 +68,7 @@
 ```mermaid
 flowchart LR
   subgraph Shell["Hato App Shell (Web '/' + Tauri Desktop/Mobile)"]
-    Rail["左栏 (58px 极简图标条)\n对话 / 搜索(⌘K) / 小本本 / 动态 / 面板开关 / 设置"]
+    Rail["左栏 (58px 极简图标条)\n对话 / 搜索(⌘K) / 小本本 / 动态 / 设置"]
     Center["中栏 (主工作画布)\n1. 对话: 全渠道主时间线 + 青绿胶囊气泡 + 虚线选项 + 悬浮胶囊输入\n2. 小本本 (Library): 画廊 / 列表 / 编辑\n3. 动态 (Feed): 早报 / 提醒 / 任务交付\n4. 设置 (Settings): 设备 / 外观 / 通知 / 缓存"]
     Panel["右栏 (320px 小鸠状态与活动面板，可收起)\n居中大头像 + 诚实实时状态\n4 格胶囊 Tab: 活动与任务 / 待确认审批 / 小本本速览 / 连接与安全"]
     DeepLink["设置底部低调入口:\n运维控制台"]
