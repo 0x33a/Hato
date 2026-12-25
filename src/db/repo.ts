@@ -485,6 +485,17 @@ export class HatoRepository {
     return this.messages.getLastActiveImChannel(canonicalUserId);
   }
 
+  getLastActiveChannel(canonicalUserId: string): ChannelName | null {
+    return this.messages.getLastActiveChannel(canonicalUserId);
+  }
+
+  listUnifiedTimeline(
+    canonicalUserId: string,
+    opts?: { beforeId?: string; limit?: number; channel?: ChannelName },
+  ): { messages: RawMessageRecord[]; hasMore: boolean; nextBeforeId: string | null } {
+    return this.messages.listUnifiedTimeline(canonicalUserId, opts);
+  }
+
   failStaleInFlightTickets(reason = "服务重启，中断未完成的后台任务"): number {
     return this.tickets.failStaleInFlightTickets(reason);
   }

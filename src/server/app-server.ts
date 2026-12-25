@@ -28,11 +28,19 @@ import {
   type AppPairResponse,
   type ClientWsFrame,
   type ServerDurableEvent,
+  type ServerEphemeralFrame,
   type ServerWsFrame,
 } from "@hato/protocol";
 import type { AppEventHub, CatchupSubscription } from "../app-sync/event-hub.js";
+import { toAppTaskCard } from "../app-sync/mappers.js";
 import type { AppRepo } from "../db/repos/app-repo.js";
+import {
+  buildActiveTasksSnapshot,
+  handleAppBusinessRoute,
+  type AppBusinessDeps,
+} from "./app-business-routes.js";
 import { AppSessionStore, type VerifiedSession } from "./app-session-store.js";
+import { AppApiError, AppTurnRunner } from "./app-turn-runner.js";
 import type { ServerIdentity } from "./pqc-identity.js";
 import { isAllowedAppOrigin, resolveClientRequestMeta } from "./trusted-proxy.js";
 
@@ -72,6 +80,8 @@ export interface AppServerOptions {
   sessionRefreshIntervalMs?: number;
   onSecurityAlert?: (event: SecurityAlertEvent) => void;
   getPendingTakeover?: () => boolean;
+  business?: AppBusinessDeps;
+  mediaMaxUploadMb?: number;
 }
 
 interface PendingHandshake {
@@ -201,6 +211,8 @@ export class AppServer {
   private readonly handshakeTimeoutMs: number;
   private readonly sessionTtlMs: number;
   private readonly sessionRefreshIntervalMs: number;
+  private readonly turnRunner: AppTurnRunner | null;
+  private readonly mediaMaxUploadMb: number;
 
   constructor(private readonly opts: AppServerOptions) {
     this.sessionStore = opts.sessionStore ?? new AppSessionStore();
@@ -208,6 +220,47 @@ export class AppServer {
     this.handshakeTimeoutMs = opts.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;
     this.sessionTtlMs = opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
     this.sessionRefreshIntervalMs = opts.sessionRefreshIntervalMs ?? DEFAULT_SESSION_REFRESH_INTERVAL_MS;
+    this.mediaMaxUploadMb = opts.mediaMaxUploadMb ?? 25;
+    this.turnRunner = opts.business
+      ? new AppTurnRunner({
+          getConfig: opts.business.getConfig,
+          repo: opts.business.repo,
+          actorLock: opts.business.actorLock,
+          getPersonaRuntime: opts.business.getPersonaRuntime,
+          compactionManager: opts.business.compactionManager,
+          getTicketCoordinator: opts.business.getTicketCoordinator,
+          getStickerStore: () => opts.business?.getStickerService?.()?.getStore() ?? null,
+          tryHandleConfirmText: opts.business.tryHandleConfirmText,
+          eventHub: opts.eventHub,
+          broadcastEphemeral: (frame) => this.broadcastEphemeral(frame),
+        })
+      : null;
+  }
+
+  broadcastEphemeral(frame: ServerEphemeralFrame): void {
+    for (const set of this.socketsByDevice.values()) {
+      for (const ws of set) {
+        if (ws.data.authenticated && ws.data.canonicalUserId === this.opts.canonicalUserId) {
+          this.sendWs(ws, frame);
+        }
+      }
+    }
+  }
+
+  private authenticateMedia(req: Request): VerifiedSession | null {
+    const bearer = this.authenticateBearer(req);
+    if (bearer) return bearer;
+    const cookieHeader = req.headers.get("cookie") ?? "";
+    for (const part of cookieHeader.split(";")) {
+      const idx = part.indexOf("=");
+      if (idx === -1) continue;
+      const key = part.slice(0, idx).trim();
+      if (key === MEDIA_COOKIE_NAME) {
+        const val = part.slice(idx + 1).trim();
+        return this.sessionStore.verifyMediaCookie(val);
+      }
+    }
+    return null;
   }
 
   get port(): number {
@@ -236,6 +289,7 @@ export class AppServer {
   }
 
   stop(closeActiveConnections = true): void {
+    this.turnRunner?.stopAll();
     if (!this.server) return;
     for (const set of this.socketsByDevice.values()) {
       for (const ws of set) {
@@ -446,6 +500,25 @@ export class AppServer {
         this.revokeDevice(targetId, meta.clientIp);
         return jsonResponse({ ok: true, device_id: targetId, revoked: true }, 200, cors);
       }
+    }
+
+    if (pathname.startsWith("/api/app/v1/") && this.opts.business && this.turnRunner) {
+      const handled = await handleAppBusinessRoute({
+        req,
+        url: new URL(req.url),
+        pathname,
+        cors,
+        business: this.opts.business,
+        eventHub: this.opts.eventHub,
+        turnRunner: this.turnRunner,
+        companionName: this.opts.companionName,
+        avatarMediaId: this.opts.avatarMediaId ?? null,
+        mediaMaxUploadMb: this.mediaMaxUploadMb,
+        getPendingTakeover: () => this.opts.getPendingTakeover?.() ?? false,
+        authenticateBearer: (r) => this.authenticateBearer(r),
+        authenticateMedia: (r) => this.authenticateMedia(r),
+      });
+      if (handled) return handled;
     }
 
     if (pathname.startsWith("/api/app/v1/")) {
@@ -674,9 +747,92 @@ export class AppServer {
         ws.data.focused = Boolean(frame.focused);
         ws.data.activeView = frame.active_view;
         break;
-      default:
-        // Business frames (chat.send, chat.stop, confirm.respond, task.abort) are wired in Phase 1.
+      case "chat.send": {
+        if (!this.turnRunner || !ws.data.canonicalUserId) {
+          this.sendWs(ws, {
+            type: "chat.ack",
+            client_msg_id: frame.client_msg_id,
+            accepted: false,
+            error: { code: "UNAVAILABLE", message: "Chat backend not configured" },
+          });
+          break;
+        }
+        void this.turnRunner
+          .sendMessage(ws.data.canonicalUserId, {
+            client_msg_id: frame.client_msg_id,
+            thread_id: frame.thread_id,
+            text: frame.text,
+            media_ids: frame.media_ids,
+            sticker_id: frame.sticker_id,
+            reply_to_msg_id: frame.reply_to_msg_id,
+          })
+          .then((res) => {
+            this.sendWs(ws, {
+              type: "chat.ack",
+              client_msg_id: frame.client_msg_id,
+              accepted: true,
+              msg_id: res.message.id,
+              turn_id: res.turnId,
+            });
+          })
+          .catch((err) => {
+            const code = err instanceof AppApiError ? err.code : "INTERNAL_ERROR";
+            const message = err instanceof Error ? err.message : String(err);
+            this.sendWs(ws, {
+              type: "chat.ack",
+              client_msg_id: frame.client_msg_id,
+              accepted: false,
+              error: { code, message },
+            });
+          });
         break;
+      }
+      case "chat.stop":
+        if (this.turnRunner && ws.data.canonicalUserId) {
+          this.turnRunner.stopTurn(ws.data.canonicalUserId, frame.turn_id);
+        }
+        break;
+      case "confirm.respond": {
+        const business = this.opts.business;
+        if (business?.onConfirmActionDetailed && ws.data.canonicalUserId) {
+          const uid = ws.data.canonicalUserId;
+          void business
+            .onConfirmActionDetailed(frame.ticket_id, frame.approved, frame.confirm_token, {
+              requireConfirmToken: true,
+            })
+            .then((result) => {
+              const outcome =
+                result.outcome === "approved" ||
+                result.outcome === "cancelled" ||
+                result.outcome === "expired"
+                  ? result.outcome
+                  : "failed";
+              this.opts.eventHub.publish(uid, {
+                type: "confirm.resolved",
+                ticket_id: frame.ticket_id,
+                outcome,
+                summary: result.message,
+              });
+            });
+        }
+        break;
+      }
+      case "task.abort": {
+        const business = this.opts.business;
+        if (business?.stopTicket && ws.data.canonicalUserId) {
+          const uid = ws.data.canonicalUserId;
+          void business.stopTicket(uid, frame.ticket_id).then(() => {
+            const updated = business.repo.getTicket(frame.ticket_id);
+            if (updated) {
+              this.opts.eventHub.publish(uid, {
+                type: "task.card.upsert",
+                task: toAppTaskCard(updated),
+              });
+            }
+          });
+        }
+        break;
+      }
     }
   }
 
@@ -843,6 +999,12 @@ export class AppServer {
     );
     ws.data.subscription = sub;
 
+    const taskSnap = this.opts.business
+      ? buildActiveTasksSnapshot(this.opts.business.repo, device.canonicalUserId)
+      : { activeTasks: [], pendingConfirmations: [] };
+    const activeTurn = this.turnRunner?.getActiveTurn() ?? null;
+    const status = this.turnRunner?.getPresenceStatus(taskSnap.activeTasks.length > 0) ?? "online";
+
     this.sendWs(ws, {
       type: "auth.welcome",
       protocol_version: PROTOCOL_VERSION,
@@ -857,11 +1019,11 @@ export class AppServer {
       companion: {
         name: this.opts.companionName,
         avatar_media_id: this.opts.avatarMediaId ?? null,
-        status: "online",
+        status,
       },
-      active_turn: null,
-      active_tasks: [],
-      pending_confirmations: [],
+      active_turn: activeTurn,
+      active_tasks: taskSnap.activeTasks,
+      pending_confirmations: taskSnap.pendingConfirmations,
       pending_takeover: this.opts.getPendingTakeover?.() ?? false,
       unread_feed_count: this.opts.appRepo.countUnreadFeed(device.canonicalUserId),
     });

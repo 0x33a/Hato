@@ -705,6 +705,27 @@ async function main(): Promise<void> {
         appRepo: repo.app,
         eventHub: appEventHub,
         serverIdentity,
+        mediaMaxUploadMb: appServerCfg.mediaMaxUploadMb,
+        business: {
+          getConfig: () => hatoConfig,
+          repo,
+          actorLock,
+          getPersonaRuntime: () => personaRuntime,
+          compactionManager,
+          getTicketCoordinator: () => ticketCoordinator,
+          getStickerService: () => stickerService,
+          getNotebookService: () => notebookService,
+          onConfirmActionDetailed: (ticketId, approved, confirmToken, options) =>
+            confirmationService.handleConfirmActionDetailed(ticketId, approved, {
+              confirmToken,
+              requireConfirmToken: options?.requireConfirmToken,
+            }),
+          stopTicket: async (_uid, ticketId) => {
+            const res = await ticketCoordinator.abortTicketDetailed(ticketId);
+            return { outcome: res.outcome, message: res.message };
+          },
+          dataDir: dirname(resolve(hatoConfig.paths.sqlite)),
+        },
         getPendingTakeover: () => browserRuntime.isPendingTakeover(),
         onSecurityAlert: (evt) => {
           logInfo("APP-SECURITY", `${evt.kind} ip=${evt.clientIp}${evt.deviceId ? ` device=${evt.deviceId}` : ""}`);

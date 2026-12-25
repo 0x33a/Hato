@@ -1035,4 +1035,89 @@ export class MessageRepo {
     if (!row) return null;
     return row.channel === "tg" || row.channel === "qq" ? row.channel : null;
   }
+
+  getLastActiveChannel(canonicalUserId: string): ChannelName | null {
+    const row = this.db
+      .select({ channel: rawMessages.channel })
+      .from(rawMessages)
+      .where(
+        and(
+          eq(rawMessages.canonicalUserId, canonicalUserId),
+          eq(rawMessages.role, "user"),
+          inArray(rawMessages.channel, ["tg", "qq", "app"]),
+        ),
+      )
+      .orderBy(desc(rawMessages.createdAt), desc(rawMessages.id))
+      .limit(1)
+      .get();
+    if (!row) return null;
+    return row.channel === "tg" || row.channel === "qq" || row.channel === "app"
+      ? row.channel
+      : null;
+  }
+
+  listUnifiedTimeline(
+    canonicalUserId: string,
+    opts?: { beforeId?: string; limit?: number; channel?: ChannelName },
+  ): { messages: RawMessageRecord[]; hasMore: boolean; nextBeforeId: string | null } {
+    const limit = Math.max(1, Math.min(100, Math.round(opts?.limit ?? 40)));
+    const conditions = [eq(rawMessages.canonicalUserId, canonicalUserId)];
+    if (opts?.channel) {
+      conditions.push(eq(rawMessages.channel, opts.channel));
+    }
+
+    if (opts?.beforeId) {
+      const anchor = this.db
+        .select({ id: rawMessages.id, createdAt: rawMessages.createdAt })
+        .from(rawMessages)
+        .where(
+          and(
+            eq(rawMessages.canonicalUserId, canonicalUserId),
+            eq(rawMessages.id, opts.beforeId),
+          ),
+        )
+        .get();
+      if (!anchor) {
+        return { messages: [], hasMore: false, nextBeforeId: null };
+      }
+      conditions.push(
+        or(
+          lt(rawMessages.createdAt, anchor.createdAt),
+          and(eq(rawMessages.createdAt, anchor.createdAt), lt(rawMessages.id, anchor.id)),
+        )!,
+      );
+    }
+
+    const fetchBatch = Math.min(400, Math.max(limit * 3, limit + 20));
+    const rows = this.db
+      .select()
+      .from(rawMessages)
+      .where(and(...conditions))
+      .orderBy(desc(rawMessages.createdAt), desc(rawMessages.id))
+      .limit(fetchBatch)
+      .all();
+
+    const visible: RawMessageRecord[] = [];
+    for (const row of rows) {
+      const rec = toRawMessageRecord(row);
+      if (
+        rec.role === "executed_event" &&
+        /^\[?工单\s/.test(rec.content) &&
+        !rec.content.includes("等待确认执行")
+      ) {
+        continue;
+      }
+      visible.push(rec);
+      if (visible.length > limit) break;
+    }
+
+    const hasMore = visible.length > limit || (rows.length === fetchBatch && visible.length === limit);
+    const pageDesc = visible.slice(0, limit);
+    const chronological = pageDesc.reverse();
+    return {
+      messages: chronological,
+      hasMore,
+      nextBeforeId: hasMore && chronological.length > 0 ? chronological[0]!.id : null,
+    };
+  }
 }
