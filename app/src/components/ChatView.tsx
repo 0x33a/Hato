@@ -80,6 +80,7 @@ export function ChatView() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stuckBottomRef = useRef(true);
+  const didInitialScrollRef = useRef(false);
 
   // Auto-grow composer textarea
   useEffect(() => {
@@ -89,11 +90,16 @@ export function ChatView() {
     el.style.height = `${Math.min(132, Math.max(24, el.scrollHeight))}px`;
   }, [draft]);
 
-  // Keep scrolled to bottom when near bottom
+  // Keep scrolled to bottom when near bottom (snap on mount, glide on new messages)
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !stuckBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
+    if (!didInitialScrollRef.current) {
+      el.scrollTop = el.scrollHeight;
+      didInitialScrollRef.current = true;
+    } else {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }
   }, [messages.length, activeTurn?.streaming_bubble, activeTurn?.committed_bubbles.length]);
 
   const handleUploadFiles = async (files: FileList | File[]) => {
@@ -144,7 +150,7 @@ export function ChatView() {
           <button
             type="button"
             onClick={() => setPanelOpen(true)}
-            className="hato-glass pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-[var(--text)] transition hover:border-[var(--border-strong)]"
+            className="hato-glass hato-anim-popover pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-[var(--text)] transition-all duration-150 hover:border-[var(--border-strong)] active:scale-95"
           >
             {pendingConfirmations.length > 0 && (
               <span className="size-1.5 rounded-full bg-[var(--amber)]" />
@@ -200,20 +206,24 @@ export function ChatView() {
               {activeTurn.committed_bubbles.map((text, idx) => (
                 <div
                   key={`stream-${idx}`}
-                  className="max-w-[82%] rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-[14px] leading-[1.58] text-[var(--text)] sm:max-w-[74%]"
+                  className="hato-anim-msg-assistant max-w-[82%] rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-[14px] leading-[1.58] text-[var(--text)] sm:max-w-[74%]"
                 >
                   <div className="whitespace-pre-wrap break-words">{text}</div>
                 </div>
               ))}
               {activeTurn.streaming_bubble ? (
-                <div className="max-w-[82%] rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-[14px] leading-[1.58] text-[var(--text)] sm:max-w-[74%]">
+                <div className="hato-anim-msg-assistant max-w-[82%] rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-[14px] leading-[1.58] text-[var(--text)] sm:max-w-[74%]">
                   <div className="whitespace-pre-wrap break-words">
                     {activeTurn.streaming_bubble}
                   </div>
                 </div>
               ) : (
-                <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-xs text-[var(--text-secondary)]">
-                  <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
+                <div className="hato-anim-msg-assistant inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-xs text-[var(--text-secondary)]">
+                  <span className="inline-flex items-center gap-1" aria-hidden="true">
+                    <span className="hato-typing-dot size-1.5 rounded-full bg-[var(--accent)]" style={{ animationDelay: "0ms" }} />
+                    <span className="hato-typing-dot size-1.5 rounded-full bg-[var(--accent)]" style={{ animationDelay: "160ms" }} />
+                    <span className="hato-typing-dot size-1.5 rounded-full bg-[var(--accent)]" style={{ animationDelay: "320ms" }} />
+                  </span>
                   <span>{activeTurn.label || "正在思考"}</span>
                 </div>
               )}
@@ -259,7 +269,7 @@ export function ChatView() {
             </div>
           )}
 
-          <div className="hato-glass flex items-end gap-2 rounded-[26px] px-2.5 py-2 shadow-[var(--shadow-float)]">
+          <div className="hato-glass flex items-end gap-2 rounded-[26px] px-2.5 py-2 shadow-[var(--shadow-float)] transition-[border-color,box-shadow] duration-150 focus-within:border-[var(--border-strong)]">
             <input
               ref={fileInputRef}
               type="file"
@@ -275,7 +285,7 @@ export function ChatView() {
               aria-label="添加附件"
               disabled={uploading}
               onClick={() => fileInputRef.current?.click()}
-              className="flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--surface)] hover:text-[var(--text)] disabled:opacity-50"
+              className="flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-all duration-150 hover:bg-[var(--surface)] hover:text-[var(--text)] active:scale-95 disabled:opacity-50"
             >
               {uploading ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
             </button>
@@ -303,7 +313,7 @@ export function ChatView() {
                 setStickerAnchor(e.currentTarget.getBoundingClientRect());
                 setStickerOpen((v) => !v);
               }}
-              className="flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--surface)] hover:text-[var(--text)]"
+              className="flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-all duration-150 hover:bg-[var(--surface)] hover:text-[var(--text)] active:scale-95"
             >
               <Smile className="size-4" />
             </button>
@@ -313,7 +323,7 @@ export function ChatView() {
                 type="button"
                 aria-label="停止回复"
                 onClick={stopActiveTurn}
-                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-elevated)] text-[var(--text)] transition hover:bg-[var(--border-strong)]"
+                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-elevated)] text-[var(--text)] transition-all duration-150 hover:bg-[var(--border-strong)] active:scale-95"
               >
                 <Square className="size-3 fill-current" />
               </button>
@@ -323,7 +333,7 @@ export function ChatView() {
                 aria-label="发送消息"
                 disabled={!canSend}
                 onClick={() => void submitMessage()}
-                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--user-bg)] text-[var(--user-text)] transition hover:bg-[var(--user-bg-hover)] disabled:opacity-40"
+                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--user-bg)] text-[var(--user-text)] transition-all duration-150 hover:bg-[var(--user-bg-hover)] active:scale-95 disabled:opacity-40"
               >
                 <ArrowUp className="size-4" />
               </button>

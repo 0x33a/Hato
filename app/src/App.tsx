@@ -31,7 +31,7 @@ function ToastStrip() {
                   : "1px solid var(--border-strong)",
             boxShadow: "var(--shadow-float)",
           }}
-          className="rounded-full px-4 py-1.5 text-xs text-[var(--text)]"
+          className="hato-anim-toast rounded-full px-4 py-1.5 text-xs text-[var(--text)]"
         >
           {t.title}
         </div>
@@ -80,10 +80,12 @@ function AppShell() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <IconRail />
         <main className="flex h-full min-w-0 flex-1 flex-col">
-          {activeView === "chat" && <ChatView />}
-          {activeView === "library" && <LibraryView />}
-          {activeView === "feed" && <FeedView />}
-          {activeView === "settings" && <SettingsView />}
+          <div key={activeView} className="hato-anim-view flex h-full min-h-0 flex-1 flex-col">
+            {activeView === "chat" && <ChatView />}
+            {activeView === "library" && <LibraryView />}
+            {activeView === "feed" && <FeedView />}
+            {activeView === "settings" && <SettingsView />}
+          </div>
         </main>
         <AgentPanel />
       </div>

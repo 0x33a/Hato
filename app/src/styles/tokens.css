@@ -126,6 +126,127 @@ html[data-theme="light"] {
   transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+@keyframes hato-msg-user-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes hato-msg-assistant-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes hato-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes hato-popover-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes hato-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes hato-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes hato-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes hato-typing-dot {
+  0%,
+  80%,
+  100% {
+    opacity: 0.3;
+    transform: scale(0.82);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.hato-anim-msg-user {
+  animation: hato-msg-user-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: right bottom;
+}
+
+.hato-anim-msg-assistant {
+  animation: hato-msg-assistant-in 230ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.hato-anim-view {
+  animation: hato-view-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.hato-anim-popover {
+  animation: hato-popover-in 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.hato-anim-backdrop {
+  animation: hato-backdrop-in 160ms ease-out both;
+}
+
+.hato-anim-modal {
+  animation: hato-modal-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.hato-anim-toast {
+  animation: hato-toast-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.hato-typing-dot {
+  animation: hato-typing-dot 1.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

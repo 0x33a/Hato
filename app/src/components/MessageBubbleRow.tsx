@@ -76,7 +76,11 @@ export function MessageBubbleRow({ message, showTimestamp }: MessageBubbleRowPro
   };
 
   return (
-    <div className="flex flex-col gap-2">
+    <div
+      className={`flex flex-col gap-2 ${
+        isUser ? "hato-anim-msg-user" : "hato-anim-msg-assistant"
+      }`}
+    >
       {showTimestamp && (
         <div className="my-2 flex items-center justify-center gap-2 text-[11px] text-[var(--text-muted)]">
           <span>{formatMessageTimestamp(message.created_at)}</span>
@@ -163,7 +167,7 @@ export function MessageBubbleRow({ message, showTimestamp }: MessageBubbleRowPro
           </div>
 
           {/* Hover actions (strictly compact within row height) */}
-          <div className="mb-1 hidden shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 md:flex">
+          <div className="mb-1 hidden shrink-0 translate-y-0.5 items-center gap-0.5 opacity-0 transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100 md:flex">
             <button
               type="button"
               title="引用"

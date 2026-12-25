@@ -77,9 +77,10 @@ export function PortalPopover({
         background: "var(--surface-elevated)",
         border: "1px solid var(--border-strong)",
         boxShadow: "var(--shadow-float)",
+        transformOrigin: placement === "top" ? "bottom center" : "top center",
         zIndex: 80,
       }}
-      className="rounded-2xl overflow-hidden"
+      className="hato-anim-popover rounded-2xl overflow-hidden"
     >
       {children}
     </div>,

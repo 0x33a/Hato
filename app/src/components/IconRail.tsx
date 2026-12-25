@@ -50,7 +50,7 @@ export function IconRail() {
           setHoverTip({ label: item.label, top: r.top + r.height / 2, left: r.right + 10 });
         }}
         onMouseLeave={() => setHoverTip(null)}
-        className={`relative flex items-center justify-center rounded-xl transition-colors ${
+        className={`relative flex items-center justify-center rounded-xl transition-all duration-150 active:scale-95 ${
           isMobile ? "h-10 flex-1" : "size-10"
         } ${
           isActive
@@ -117,7 +117,7 @@ export function IconRail() {
             boxShadow: "var(--shadow-float)",
             zIndex: 90,
           }}
-          className="pointer-events-none rounded-lg px-2.5 py-1 text-xs whitespace-nowrap text-[var(--text)]"
+          className="hato-anim-popover pointer-events-none rounded-lg px-2.5 py-1 text-xs whitespace-nowrap text-[var(--text)]"
         >
           {hoverTip.label}
         </div>

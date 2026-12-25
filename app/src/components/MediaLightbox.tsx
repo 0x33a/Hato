@@ -77,7 +77,7 @@ export function MediaLightbox() {
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/82 p-4 backdrop-blur-sm"
+      className="hato-anim-backdrop fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/82 p-4 backdrop-blur-sm"
       onClick={() => setLightboxMedia(null)}
     >
       <div
@@ -117,7 +117,7 @@ export function MediaLightbox() {
           src={src}
           alt={lightboxMedia.filename}
           onClick={(e) => e.stopPropagation()}
-          className="max-h-[84dvh] max-w-[92vw] rounded-2xl object-contain shadow-2xl"
+          className="hato-anim-modal max-h-[84dvh] max-w-[92vw] rounded-2xl object-contain shadow-2xl"
         />
       ) : (
         <div className="text-xs text-white/70">加载中…</div>

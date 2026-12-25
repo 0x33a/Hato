@@ -47,7 +47,7 @@ export function SearchModal() {
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[95] flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-sm"
+      className="hato-anim-backdrop fixed inset-0 z-[95] flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-sm"
       onClick={() => setSearchOpen(false)}
     >
       <div
@@ -57,7 +57,7 @@ export function SearchModal() {
           border: "1px solid var(--border-strong)",
           boxShadow: "var(--shadow-float)",
         }}
-        className="w-full max-w-[540px] overflow-hidden rounded-2xl"
+        className="hato-anim-modal w-full max-w-[540px] overflow-hidden rounded-2xl"
       >
         <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-4 py-3">
           <Search className="size-4 text-[var(--text-muted)]" />
