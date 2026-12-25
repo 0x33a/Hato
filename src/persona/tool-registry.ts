@@ -222,7 +222,7 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
           onSendFile: async (input: {
             path: string;
             caption?: string;
-            channel?: "current" | "tg" | "qq";
+            channel?: "current" | "tg" | "qq" | "app";
             signal?: AbortSignal;
           }) => {
             const explicit = input.channel && input.channel !== "current" ? input.channel : undefined;
@@ -264,7 +264,7 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
               caption: input.caption,
               signal: input.signal,
             });
-            if (res.ok && input.filePath && input.channel !== "web") {
+            if (res.ok && input.filePath && input.channel !== "app") {
               deps.onSentFile({
                 canonicalUserId,
                 channel: input.channel,
@@ -280,7 +280,7 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
     ...(host.sensitiveFileConfirm
       ? {
           onRequestSensitiveFileConfirm: (input: {
-            channel: "current" | "tg" | "qq" | "web";
+            channel: "current" | "tg" | "qq" | "app";
             path: string;
             caption?: string;
             text?: string;

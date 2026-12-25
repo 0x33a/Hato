@@ -70,7 +70,7 @@ test("isolated builtin worker offers workspace editing without host shell or scr
   const { faux, dbHandle, repo, backend } = setupBuiltinPiHarness(dir);
   try {
     const id = "t_tool_surface";
-    repo.createTicket({ id, canonicalUserId: "owner", status: "running", backend: "builtin-pi", briefTitle: "edit", originChannel: "web" });
+    repo.createTicket({ id, canonicalUserId: "owner", status: "running", backend: "builtin-pi", briefTitle: "edit", originChannel: "app" });
     let names: string[] = [];
     faux.setResponses([
       (ctx) => {

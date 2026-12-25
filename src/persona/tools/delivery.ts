@@ -18,16 +18,16 @@ const SendFileParams = obj({
   path: str({ description: "Local file path to send to the user" }),
   caption: opt(str({ description: "Optional short caption for the file" })),
   channel: opt(
-    oneOf(["current", "tg", "qq"], {
+    oneOf(["current", "tg", "qq", "app"], {
       description:
-        "Target platform: 'current' (default, reply in current chat), 'tg' (Telegram), or 'qq' (QQ).",
+        "Target platform: 'current' (default, reply in current chat), 'tg' (Telegram), 'qq' (QQ), or 'app' (Hato App).",
     }),
   ),
 });
 
 const SendMessageParams = obj({
-  channel: oneOf(["tg", "qq", "web"], {
-    description: "Target platform to send the message to: 'tg', 'qq', or 'web'.",
+  channel: oneOf(["tg", "qq", "app"], {
+    description: "Target platform to send the message to: 'tg', 'qq', or 'app'.",
   }),
   text: opt(str({ description: "Optional text message to deliver to the target platform" })),
   file_path: opt(str({ description: "Optional local file or image path to deliver to the target platform" })),
@@ -65,7 +65,7 @@ async function authorizeOutboundFile(
   params: PersonaReadOnlyToolsParams,
   opts: {
     rawPath: string;
-    channel: "current" | "tg" | "qq" | "web";
+    channel: "current" | "tg" | "qq" | "app";
     caption?: string;
     text?: string;
     includeChannelInDeniedDetails?: boolean;
@@ -271,7 +271,7 @@ export function buildDeliveryTools(params: PersonaReadOnlyToolsParams): AgentToo
       name: "send_message",
       label: "Send Cross-Channel Message",
       description:
-        "Send a text message and/or local file (image, attachment) to a target channel (tg, qq, or web), useful for cross-platform delivery.",
+        "Send a text message and/or local file (image, attachment) to a target channel (tg, qq, or app), useful for cross-platform delivery.",
       parameters: SendMessageParams,
       async execute(_toolCallId, input, signal) {
         if (signal?.aborted) {

@@ -127,7 +127,10 @@ export function startSchedulers(deps: SchedulersDeps): SchedulersHandle {
     deliverOpenLoop: async ({ canonicalUserId, notifyChannel, loopId, content }) => {
       const hatoConfig = deps.getConfig();
       const preferred: ChannelName | "last_active" | undefined =
-        notifyChannel === "tg" || notifyChannel === "qq" || notifyChannel === "last_active"
+        notifyChannel === "tg" ||
+        notifyChannel === "qq" ||
+        notifyChannel === "app" ||
+        notifyChannel === "last_active"
           ? notifyChannel
           : undefined;
       const outbound = outboundRouter.resolveOutboundTarget(preferred);
@@ -201,7 +204,10 @@ export function startSchedulers(deps: SchedulersDeps): SchedulersHandle {
     onScriptOutput: async ({ name, notifyChannel, exitCode, stdoutTail, stderrTail, signal }) => {
       const hatoConfig = deps.getConfig();
       const preferred: ChannelName | "last_active" | undefined =
-        notifyChannel === "tg" || notifyChannel === "qq" || notifyChannel === "last_active"
+        notifyChannel === "tg" ||
+        notifyChannel === "qq" ||
+        notifyChannel === "app" ||
+        notifyChannel === "last_active"
           ? notifyChannel
           : undefined;
       const outbound = outboundRouter.resolveOutboundTarget(preferred);

@@ -95,11 +95,10 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
 
   bus.on("ticket_result", async ({ canonicalUserId, originChannel, briefTitle, result }) => {
     const outbound =
-      originChannel === "web" ? null : outboundRouter.resolveOutboundTarget(originChannel);
-    const deliveryChannel: ChannelName = outbound ? outbound.channel : "web";
+      originChannel === "app" ? null : outboundRouter.resolveOutboundTarget(originChannel);
+    const deliveryChannel: ChannelName = outbound ? outbound.channel : "app";
     const personaRuntime = getPersonaRuntime();
     const hatoConfig = getConfig();
-    const webConsoleServer = getWebConsoleServer();
 
     await actorLock.run(canonicalUserId, async () => {
       const normalizedHint = result.narration_hint.trim();
@@ -268,19 +267,15 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
         });
         personaRuntime.refreshTranscriptFromDb();
       }
-      if (!outbound) {
-        webConsoleServer?.notifyChatHistoryUpdated("ticket_result", result.ticket_id);
-      }
     });
   });
 
   bus.on("ticket_needs_input", async ({ canonicalUserId, originChannel, ticketId, briefTitle, question }) => {
     const outbound =
-      originChannel === "web" ? null : outboundRouter.resolveOutboundTarget(originChannel);
-    const deliveryChannel: ChannelName = outbound ? outbound.channel : "web";
+      originChannel === "app" ? null : outboundRouter.resolveOutboundTarget(originChannel);
+    const deliveryChannel: ChannelName = outbound ? outbound.channel : "app";
     const personaRuntime = getPersonaRuntime();
     const hatoConfig = getConfig();
-    const webConsoleServer = getWebConsoleServer();
 
     await actorLock.run(canonicalUserId, async () => {
       const bubbles = await personaRuntime.narrateBackgroundEvent({
@@ -305,18 +300,14 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
         repo,
         label: "ticket_needs_input narration bubbles",
       });
-      if (!outbound) {
-        webConsoleServer?.notifyChatHistoryUpdated("ticket_needs_input", ticketId);
-      }
     });
   });
 
   bus.on("ticket_confirm_required", async ({ canonicalUserId, originChannel, ticketId, briefTitle, promptText }) => {
     const outbound =
-      originChannel === "web" ? null : outboundRouter.resolveOutboundTarget(originChannel);
+      originChannel === "app" ? null : outboundRouter.resolveOutboundTarget(originChannel);
     const confirmMeta = parseConfirmMetaFromResultJson(repo.getTicket(ticketId)?.resultJson);
     const personaRuntime = getPersonaRuntime();
-    const webConsoleServer = getWebConsoleServer();
     const confirmCommand =
       confirmMeta.requireTextToken && confirmMeta.confirmToken
         ? `确认 ${ticketId} ${confirmMeta.confirmToken}`
@@ -360,23 +351,21 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
     await actorLock.run(canonicalUserId, async () => {
       repo.appendRawMessage({
         canonicalUserId,
-        channel: originChannel === "web" || !outbound ? "web" : outbound.channel,
+        channel: originChannel === "app" || !outbound ? "app" : outbound.channel,
         role: "executed_event",
         content: `[工单 ${ticketId} · ${briefTitle}] 等待确认执行：${promptText}`,
         createdAt: Date.now(),
       });
       personaRuntime.refreshTranscriptFromDb();
     });
-    webConsoleServer?.notifyChatHistoryUpdated("ticket_confirm_required", ticketId);
   });
 
   bus.on("external_event", async ({ canonicalUserId, source, title, status, summary, preferredChannel }) => {
     const outbound =
-      preferredChannel === "web" ? null : outboundRouter.resolveOutboundTarget(preferredChannel);
-    const deliveryChannel: ChannelName = outbound ? outbound.channel : "web";
+      preferredChannel === "app" ? null : outboundRouter.resolveOutboundTarget(preferredChannel);
+    const deliveryChannel: ChannelName = outbound ? outbound.channel : "app";
     const personaRuntime = getPersonaRuntime();
     const hatoConfig = getConfig();
-    const webConsoleServer = getWebConsoleServer();
     const statusLabel = status === "done" ? "已完成" : status === "failed" ? "执行失败" : "状态更新";
     const fallbackMessage = `[${title}] (${statusLabel}): ${summary}`;
     const eventSummary = `[外部事件 · ${source} · ${title}] (${status}): ${summary}`;
@@ -404,9 +393,6 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
         repo,
         label: `external_event (${source})`,
       });
-      if (!outbound) {
-        webConsoleServer?.notifyChatHistoryUpdated("external_event", source);
-      }
     });
   });
 
@@ -422,7 +408,7 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
       });
       personaRuntime.refreshTranscriptFromDb();
     });
-    const outbound = channel === "web" ? null : outboundRouter.resolveOutboundTarget(channel);
+    const outbound = channel === "app" ? null : outboundRouter.resolveOutboundTarget(channel);
     if (!silent && outbound) {
       await outbound.adapter.sendText(outbound.targetId, summary).catch((err) => {
         logWarn(

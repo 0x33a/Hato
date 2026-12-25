@@ -114,7 +114,12 @@ export const HatoConfigSchema = Type.Object({
   owner: Type.Object({
     canonical_user_id: Type.String({ minLength: 1 }),
     timezone: Type.String({ minLength: 1 }),
-    proactive_channel: Type.Union([Type.Literal("tg"), Type.Literal("qq"), Type.Literal("last_active")]),
+    proactive_channel: Type.Union([
+      Type.Literal("tg"),
+      Type.Literal("qq"),
+      Type.Literal("app"),
+      Type.Literal("last_active"),
+    ]),
     quiet_hours: Type.Object({
       start: Type.String({ pattern: "^\\d{1,2}:\\d{2}$" }),
       end: Type.String({ pattern: "^\\d{1,2}:\\d{2}$" }),

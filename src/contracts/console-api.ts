@@ -70,7 +70,7 @@ export interface SharedHatoConfig {
   owner: {
     canonical_user_id: string;
     timezone: string;
-    proactive_channel: "tg" | "qq" | "last_active";
+    proactive_channel: "tg" | "qq" | "app" | "last_active";
     quiet_hours: { start: string; end: string };
     channels: {
       tg: { user_ids: Array<number | string> };

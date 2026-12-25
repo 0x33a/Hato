@@ -11,7 +11,7 @@ export interface PersonaReadOnlyToolsParams {
   repo: HatoRepository;
   canonicalUserId: string;
   getTimezone: () => string;
-  getOriginChannel?: () => "tg" | "qq" | "web";
+  getOriginChannel?: () => "tg" | "qq" | "app";
   getHatoConfig: () => HatoConfig;
   proxyRouter: ScopedProxyRouter;
   browserRuntime?: BrowserRuntime;
@@ -58,14 +58,14 @@ export interface PersonaReadOnlyToolsParams {
   onSendFile?: (input: {
     path: string;
     caption?: string;
-    channel?: "current" | "tg" | "qq";
+    channel?: "current" | "tg" | "qq" | "app";
     signal?: AbortSignal;
   }) => Promise<{
     ok: boolean;
     message: string;
   }>;
   onSendMessage?: (input: {
-    channel: "tg" | "qq" | "web";
+    channel: "tg" | "qq" | "app";
     text?: string;
     filePath?: string;
     caption?: string;
@@ -75,7 +75,7 @@ export interface PersonaReadOnlyToolsParams {
     message: string;
   }>;
   onRequestSensitiveFileConfirm?: (input: {
-    channel: "current" | "tg" | "qq" | "web";
+    channel: "current" | "tg" | "qq" | "app";
     path: string;
     caption?: string;
     text?: string;

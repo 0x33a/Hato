@@ -800,7 +800,7 @@ test("Issue P2: abortTicket respects non-cancellable and cancellable generic con
 
     const atomicReq = await confirmationService.requestConfirm({
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       kind: "atomic_op",
       briefTitle: "不可取消操作",
       progressNote: "waiting",
@@ -861,7 +861,7 @@ test("Issue P2: abortTicket respects non-cancellable and cancellable generic con
 
     const cancelReq = await confirmationService.requestConfirm({
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       kind: "cancellable_op",
       briefTitle: "可取消操作",
       progressNote: "waiting",
@@ -987,7 +987,7 @@ test("Round-3 P1: drawer/button confirm requires current token on both approve a
 
     const { ticketId } = coordinator.enqueueDelegation({
       canonicalUserId: "owner",
-      originChannel: "web",
+      originChannel: "app",
       hint: "两轮确认测试",
     });
     await coordinator.waitForIdle();
@@ -1116,13 +1116,13 @@ test("Round-3 P2: bulk abortActiveForUserDetailed excludes non_cancellable gener
       status: "running",
       backend: "builtin-pi",
       briefTitle: "可取消后台任务",
-      originChannel: "web",
+      originChannel: "app",
     });
 
     // 2) Non-cancellable executing generic confirmation ticket
     const atomicReq = await confirmationService.requestConfirm({
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       kind: "atomic_op",
       briefTitle: "不可取消配置变更",
       progressNote: "waiting",

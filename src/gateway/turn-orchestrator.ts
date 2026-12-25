@@ -112,7 +112,7 @@ export class TurnOrchestrator {
           if (drained.length === 0) return;
 
           const mergedBatch = mergeInboundBatches(drained);
-          if (mergedBatch.originChannel === "web") return;
+          if (mergedBatch.originChannel === "app") return;
           const adapter = this.deps.getAdapter(mergedBatch.originChannel);
           if (!adapter) return;
           const targetId = mergedBatch.originPlatformUserId;

@@ -1,4 +1,5 @@
 import {
+  Activity,
   AlertTriangle,
   BookMarked,
   Bot,
@@ -38,8 +39,8 @@ import {
   VALID_SETTINGS_SECTIONS,
 } from "@/components/console/settings/types";
 
-const ChatPanel = lazy(() =>
-  import("@/components/console/ChatPanel").then((m) => ({ default: m.ChatPanel })),
+const TracesSessionsPanel = lazy(() =>
+  import("@/components/console/TracesSessionsPanel").then((m) => ({ default: m.TracesSessionsPanel })),
 );
 const LogsPanel = lazy(() =>
   import("@/components/console/LogsPanel").then((m) => ({ default: m.LogsPanel })),
@@ -87,7 +88,7 @@ import { EASE_OUT, SPRING_LAYOUT } from "@/lib/ease";
 
 type ConsoleTab =
   | "overview"
-  | "chat"
+  | "traces"
   | "stickers"
   | "notebook"
   | "memory"
@@ -103,7 +104,7 @@ const NAV_ITEMS: Array<{
   icon: typeof MessageSquare;
 }> = [
   { id: "overview", label: "概览", icon: LayoutDashboard },
-  { id: "chat", label: "对话", icon: MessageSquare },
+  { id: "traces", label: "轨迹与会话", icon: Activity },
   { id: "stickers", label: "表情包库", icon: Smile },
   { id: "notebook", label: "小本本", icon: BookMarked },
   { id: "memory", label: "记忆库", icon: Brain },
@@ -115,7 +116,7 @@ const NAV_ITEMS: Array<{
 
 const VALID_TABS = new Set<ConsoleTab>([
   "overview",
-  "chat",
+  "traces",
   "stickers",
   "notebook",
   "memory",
@@ -168,6 +169,9 @@ function parseRouteHash(rawHash: string): {
       settingsSection: isValidSettingsSection(sub) ? sub : undefined,
     };
   }
+  if (clean === "chat") {
+    return { tab: "traces" };
+  }
   if (isValidConsoleTab(clean)) {
     return { tab: clean };
   }
@@ -191,6 +195,9 @@ function readInitialRoute(): { tab: ConsoleTab; settingsSection: SettingsSection
     if (storedTab === "secrets") {
       return { tab: "settings", settingsSection: "secrets" };
     }
+    if (storedTab === "chat") {
+      return { tab: "traces", settingsSection: fallbackSection };
+    }
     if (isValidConsoleTab(storedTab)) {
       return { tab: storedTab, settingsSection: fallbackSection };
     }
@@ -204,7 +211,7 @@ function ConsoleShell() {
   const [initialRoute] = useState(readInitialRoute);
   const [activeTab, setActiveTab] = useState<ConsoleTab>(initialRoute.tab);
   const [lastNonSettingsTab, setLastNonSettingsTab] = useState<Exclude<ConsoleTab, "settings">>(
-    initialRoute.tab === "settings" ? "chat" : initialRoute.tab,
+    initialRoute.tab === "settings" ? "overview" : initialRoute.tab,
   );
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(
     initialRoute.settingsSection,
@@ -428,7 +435,7 @@ function ConsoleShell() {
       }
       if (opts && "sessionId" in opts) {
         setSelectedSessionId(opts.sessionId ?? null);
-      } else if (nextTab === "chat") {
+      } else if (nextTab === "traces") {
         setSelectedSessionId(null);
       }
       setActiveTab(nextTab);
@@ -696,7 +703,7 @@ function ConsoleShell() {
                   aria-current={isActive ? "page" : undefined}
                   ref={isActive ? revealActiveTab : undefined}
                   onClick={() => {
-                    navigateToTab(item.id, item.id === "chat" ? { sessionId: null } : undefined);
+                    navigateToTab(item.id, item.id === "traces" ? { sessionId: null } : undefined);
                   }}
                   className={`relative flex h-8 shrink-0 items-center overflow-hidden rounded-md transition-colors ${
                     sidebarCollapsed ? "justify-center px-2.5 lg:px-0" : "px-2.5 text-left"
@@ -742,9 +749,9 @@ function ConsoleShell() {
               <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-0.5">
                 <button
                   type="button"
-                  onClick={() => navigateToTab("chat", { sessionId: null })}
+                  onClick={() => navigateToTab("traces", { sessionId: null })}
                     className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
-                      workspaceTab === "chat" && selectedSessionId === null
+                      workspaceTab === "traces" && selectedSessionId === null
                         ? "bg-muted font-medium text-foreground"
                         : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
                     }`}
@@ -759,7 +766,7 @@ function ConsoleShell() {
                     </p>
                   ) : (
                     sessions.map((sess) => {
-                      const isSel = workspaceTab === "chat" && selectedSessionId === sess.id;
+                      const isSel = workspaceTab === "traces" && selectedSessionId === sess.id;
                       const endedDate = new Date(sess.endedAt);
                       const shortDate = Number.isNaN(endedDate.getTime())
                         ? "--"
@@ -772,7 +779,7 @@ function ConsoleShell() {
                           key={sess.id}
                           type="button"
                           title={`${sess.title} (只读 · ${sess.messageCount} 条消息)`}
-                          onClick={() => navigateToTab("chat", { sessionId: sess.id })}
+                          onClick={() => navigateToTab("traces", { sessionId: sess.id })}
                           className={`flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors ${
                             isSel
                               ? "bg-muted text-foreground"
@@ -813,7 +820,7 @@ function ConsoleShell() {
 
           <main
             className={`min-h-0 min-w-0 max-w-full flex-1 bg-background ${
-              workspaceTab === "chat" ? "overflow-hidden" : "overflow-y-auto overflow-x-hidden"
+              workspaceTab === "traces" ? "overflow-hidden" : "overflow-y-auto overflow-x-hidden"
             }`}
           >
             <AnimatePresence mode="wait" initial={false}>
@@ -832,7 +839,7 @@ function ConsoleShell() {
                 }
                 transition={reduceMotion ? { duration: 0 } : SPRING_LAYOUT}
                 className={
-                  workspaceTab === "chat" || workspaceTab === "browser" || workspaceTab === "prompt"
+                  workspaceTab === "traces" || workspaceTab === "browser" || workspaceTab === "prompt"
                     ? "h-full min-h-0"
                     : "min-h-full"
                 }
@@ -854,18 +861,15 @@ function ConsoleShell() {
                   />
                 )}
 
-                {workspaceTab === "chat" && (
+                {workspaceTab === "traces" && (
                   <div className="flex h-full min-h-0 min-w-0 w-full flex-col">
-                    <ChatPanel
+                    <TracesSessionsPanel
                       onToast={notify}
                       pendingTakeover={pendingTakeover}
-                      onPendingTakeoverChange={setPendingTakeover}
                       onOpenBrowserPanel={() => navigateToTab("browser")}
-                      onAuthError={() => setAuthNeeded(true)}
                       sessions={sessions}
                       selectedSessionId={selectedSessionId}
                       onSelectSession={setSelectedSessionId}
-                      onSessionsChanged={() => void refreshSessions()}
                     />
                   </div>
                 )}
@@ -884,10 +888,10 @@ function ConsoleShell() {
                       onToast={notify}
                       onPendingTakeoverChange={setPendingTakeover}
                       onGoToChatAndResume={() => {
-                        navigateToTab("chat");
+                        navigateToTab("traces");
                         notify({
                           title: "已解除挂起状态",
-                          description: "回到对话后可点击继续任务，或发送下一步指令。",
+                          description: "可在 Hato App 中继续任务，或在此查看运行轨迹。",
                           status: "success",
                         });
                       }}

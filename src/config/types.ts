@@ -1,3 +1,3 @@
-export type ChannelName = "tg" | "qq" | "web";
+export type ChannelName = "tg" | "qq" | "app";
 export type HomeChannelPlatform = "tg" | "qq";
-export type ProactiveChannelOption = "tg" | "qq" | "last_active";
+export type ProactiveChannelOption = "tg" | "qq" | "app" | "last_active";

@@ -109,7 +109,7 @@ const RegisterScriptParams = obj({
     description:
       "Standard 5-field cron expression ('min hour dom month dow') evaluated in the owner's configured timezone (NOT UTC / OS timezone unless owner timezone is UTC), e.g. '0 9 * * *'",
   }),
-  notify_channel: opt(oneOf(["tg", "qq", "last_active"], { description: "Optional notification channel (defaults to owner proactive_channel)" })),
+  notify_channel: opt(oneOf(["tg", "qq", "app", "last_active"], { description: "Optional notification channel (defaults to owner proactive_channel)" })),
   required_secrets: opt(arr(str())),
 });
 

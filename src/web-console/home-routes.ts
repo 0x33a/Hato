@@ -188,13 +188,14 @@ export async function handleSetProactiveChannel(
   const proactiveChannel: ProactiveChannelOption | null =
     body.proactiveChannel === "tg" ||
     body.proactiveChannel === "qq" ||
+    body.proactiveChannel === "app" ||
     body.proactiveChannel === "last_active"
       ? body.proactiveChannel
       : null;
   if (!proactiveChannel) {
     sendJson(res, 400, {
       ok: false,
-      error: "Invalid proactiveChannel (expected 'tg', 'qq', or 'last_active')",
+      error: "Invalid proactiveChannel (expected 'tg', 'qq', 'app', or 'last_active')",
     });
     return;
   }
@@ -422,7 +423,81 @@ export function handleListSessions(
   sendJson(res, 200, { ok: true, sessions });
 }
 
-export function handleChatMedia(
+export function handleGetSessionMessages(
+  deps: Pick<HomeRoutesDeps, "getConfig" | "getRepo">,
+  sessionId: string | null,
+  res: ServerResponse,
+): void {
+  const hato = deps.getConfig();
+  const repo = deps.getRepo();
+  const uid = hato.owner.canonical_user_id;
+
+  let session = null;
+  let summaryText = "";
+  let compactedUntilTs = 0;
+  let rawMessages;
+
+  if (sessionId) {
+    const archived = repo.getSessionMessages(uid, sessionId);
+    if (!archived) {
+      sendJson(res, 404, { ok: false, error: `未找到历史会话 ${sessionId}` });
+      return;
+    }
+    session = archived.session;
+    summaryText = archived.session.summaryText;
+    compactedUntilTs = archived.session.endedAt;
+    rawMessages = archived.messages;
+  } else {
+    const wm = repo.getWorkingMemory(uid);
+    summaryText = wm.summaryText;
+    compactedUntilTs = wm.compactedUntilTs;
+    rawMessages = repo.getHotMessages(uid, wm.compactedUntilTs, wm.compactedUntilMsgId);
+  }
+
+  const visibleMessages = rawMessages.filter(
+    (m) =>
+      !(
+        m.role === "executed_event" &&
+        /^\[?工单\s/.test(m.content) &&
+        !m.content.includes("等待确认执行")
+      ),
+  );
+
+  const messages = visibleMessages.map((m) => {
+    const images: string[] = [];
+    m.attachments.forEach((att, idx) => {
+      if (
+        (att.kind === "image" || att.kind === "sticker") &&
+        typeof att.localPath === "string" &&
+        att.localPath.trim().length > 0 &&
+        existsSync(att.localPath)
+      ) {
+        images.push(`/api/sessions/media?msgId=${encodeURIComponent(m.id)}&index=${idx}`);
+      }
+    });
+    const fallbackBubbles =
+      m.role !== "assistant" && !m.content && images.length === 0 && m.attachments.length > 0
+        ? [m.attachments.map((a) => a.summary || `[${a.kind}]`).join(" ")]
+        : [];
+    return {
+      ...m,
+      images,
+      bubbles: m.content ? [m.content] : fallbackBubbles,
+    };
+  });
+
+  sendJson(res, 200, {
+    ok: true,
+    canonicalUserId: uid,
+    readonly: true,
+    session,
+    summaryText,
+    compactedUntilTs,
+    messages,
+  });
+}
+
+export function handleSessionMedia(
   deps: Pick<HomeRoutesDeps, "getConfig" | "getRepo">,
   parsedUrl: URL,
   res: ServerResponse,

@@ -267,7 +267,7 @@ test("slash /forget uses replyToText fallback and /help filters unavailable comm
 
     const outHelpWebNoMem = await tryExecuteSlashCommand({
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       platformUserId: "owner",
       text: "/help",
       deps: {

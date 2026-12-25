@@ -87,7 +87,7 @@ export interface OverviewResponse {
     outbound: number;
     last24h: number;
     hotCount: number;
-    byChannel: { tg: number; qq: number; web: number };
+    byChannel: { tg: number; qq: number; app: number };
   };
   tickets: {
     total: number;

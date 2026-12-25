@@ -22,13 +22,17 @@ export function resolveImOutboundTarget(params: {
   const allowFallbackFromQq = hatoConfig.gateway.qq.fallback_channel === "tg";
 
   let effectivePreferred: HomeChannelPlatform | undefined;
-  if (preferredChannel === "tg" || preferredChannel === "qq") {
+  if (preferredChannel === "app") {
+    return null;
+  } else if (preferredChannel === "tg" || preferredChannel === "qq") {
     effectivePreferred = preferredChannel;
   } else if (preferredChannel === "last_active") {
     effectivePreferred = lastActiveImChannel ?? undefined;
   } else {
     const configured = hatoConfig.owner.proactive_channel;
-    if (configured === "tg" || configured === "qq") {
+    if (configured === "app") {
+      return null;
+    } else if (configured === "tg" || configured === "qq") {
       effectivePreferred = configured;
     } else {
       effectivePreferred = lastActiveImChannel ?? undefined;

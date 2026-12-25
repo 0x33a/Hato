@@ -73,7 +73,7 @@ export interface GatewaysDeps {
 export interface GatewaysController {
   buildSlashDeps(
     canonicalUserId: string,
-    platformInfo?: { channel: "tg" | "qq" | "web"; platformUserId: string },
+    platformInfo?: { channel: "tg" | "qq" | "app"; platformUserId: string },
   ): SlashCommandDeps;
   ensureTelegramStarted(): Promise<void>;
   ensureQqStarted(): Promise<void>;
@@ -102,7 +102,7 @@ export function createGateways(deps: GatewaysDeps): GatewaysController {
 
   const buildSlashDeps = (
     canonicalUserId: string,
-    platformInfo?: { channel: "tg" | "qq" | "web"; platformUserId: string },
+    platformInfo?: { channel: "tg" | "qq" | "app"; platformUserId: string },
   ): SlashCommandDeps => ({
     repo,
     listModelSlots: () =>

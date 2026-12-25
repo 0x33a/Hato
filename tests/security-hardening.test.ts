@@ -161,15 +161,15 @@ hindsight_llm = "faux-provider/faux-persona-1"
     assert.equal(csrfOriginRes.status, 403);
 
     // 2. Simple POST with text/plain rejected with 403
-    const textPlainRes = await fetch(`${baseUrl}/api/chat/send`, {
+    const textPlainRes = await fetch(`${baseUrl}/api/home/unbind`, {
       method: "POST",
       headers: { ...authHeaders, "Content-Type": "text/plain" },
-      body: JSON.stringify({ text: "pwn" }),
+      body: JSON.stringify({ channel: "qq" }),
     });
     assert.equal(textPlainRes.status, 403);
 
     // 3. Invalid JSON returns 400 (not 500)
-    const badJsonRes = await fetch(`${baseUrl}/api/chat/send`, {
+    const badJsonRes = await fetch(`${baseUrl}/api/home/unbind`, {
       method: "POST",
       headers: { ...authHeaders, "Content-Type": "application/json" },
       body: "{not-json",
@@ -275,13 +275,13 @@ hindsight_llm = "faux-provider/faux-persona-1"
     assert.equal(stickerCookieAuth.status, 404);
 
     // 7. Chat media rejects raw ?token=<master> and accepts session cookie (returns 404 for missing msgId, NOT 401)
-    const chatMediaUnauth = await fetch(`${baseUrl}/api/chat/media?msgId=msg_missing&index=0`);
+    const chatMediaUnauth = await fetch(`${baseUrl}/api/sessions/media?msgId=msg_missing&index=0`);
     assert.equal(chatMediaUnauth.status, 401);
     const chatMediaQueryAuth = await fetch(
-      `${baseUrl}/api/chat/media?msgId=msg_missing&index=0&token=${encodeURIComponent(secretToken)}`,
+      `${baseUrl}/api/sessions/media?msgId=msg_missing&index=0&token=${encodeURIComponent(secretToken)}`,
     );
     assert.equal(chatMediaQueryAuth.status, 401);
-    const chatMediaCookieAuth = await fetch(`${baseUrl}/api/chat/media?msgId=msg_missing&index=0`, {
+    const chatMediaCookieAuth = await fetch(`${baseUrl}/api/sessions/media?msgId=msg_missing&index=0`, {
       headers: { Cookie: cookiePair },
     });
     assert.equal(chatMediaCookieAuth.status, 404);
@@ -473,7 +473,7 @@ test("Home binding requires Console unbind before /sethome, and pairing code loc
     });
     repo.appendRawMessage({
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "user",
       content: "hi from web",
       createdAt: 2000,

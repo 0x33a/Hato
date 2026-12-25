@@ -298,20 +298,25 @@ async function main(): Promise<void> {
     caption?: string;
     text?: string;
   }>("send_env_file", async (canonicalUserId, payload) => {
-    if (payload.channel === "web") {
-      if (payload.text?.trim()) {
-        repo.appendRawMessage({
-          canonicalUserId,
-          channel: "web",
-          role: "assistant",
-          content: payload.text.trim(),
-          createdAt: Date.now(),
-        });
-        personaRuntime.refreshTranscriptFromDb();
-      }
+    if (payload.channel === "app") {
+      repo.appendRawMessage({
+        canonicalUserId,
+        channel: "app",
+        role: "assistant",
+        content: payload.text?.trim() || payload.caption?.trim() || "",
+        attachments: [
+          {
+            kind: "file",
+            localPath: payload.path,
+            summary: payload.caption?.trim() || basename(payload.path),
+          },
+        ],
+        createdAt: Date.now(),
+      });
+      personaRuntime.refreshTranscriptFromDb();
       return {
-        ok: false,
-        message: `Web Console 暂不支持直接发送文件附件，本地路径为: ${payload.path}`,
+        ok: true,
+        message: `已发送敏感文件到 Hato App: ${basename(payload.path)}`,
       };
     }
     const outbound = outboundRouter.resolveStrictOutboundTarget(payload.channel);
