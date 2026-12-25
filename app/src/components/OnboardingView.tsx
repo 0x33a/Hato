@@ -67,7 +67,7 @@ export function OnboardingView() {
   };
 
   return (
-    <div className="flex h-full w-full items-center justify-center bg-[var(--canvas)] p-4">
+    <div className="flex h-dvh w-full items-center justify-center bg-[var(--canvas)] p-4">
       <div className="w-full max-w-[400px] rounded-3xl border border-[var(--border)] bg-[var(--panel)] p-6 shadow-2xl">
         <div className="mb-6 flex items-center gap-3">
           <div className="flex size-10 items-center justify-center rounded-2xl bg-[var(--user-bg)] text-[var(--user-text)]">

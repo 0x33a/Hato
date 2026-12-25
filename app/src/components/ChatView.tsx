@@ -1,6 +1,7 @@
 import {
   ArrowUp,
   Loader2,
+  PanelRight,
   Plus,
   Smile,
   Square,
@@ -11,6 +12,7 @@ import type { AppMediaRef } from "@hato/protocol";
 import { useAppData } from "../state/AppDataContext.js";
 import { useConnection } from "../state/ConnectionContext.js";
 import { useHatoUi } from "../state/UiContext.js";
+import { MediaImage } from "./MediaImage.js";
 import { MessageBubbleRow } from "./MessageBubbleRow.js";
 import { StickerDrawer } from "./StickerDrawer.js";
 
@@ -22,7 +24,7 @@ export function ChatView() {
     setPanelOpen,
     pushToast,
   } = useHatoUi();
-  const { companionName, api } = useConnection();
+  const { companionName, companionAvatarMediaId, connState, api } = useConnection();
   const {
     messages,
     hasMoreMessages,
@@ -142,23 +144,54 @@ export function ChatView() {
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
     >
-      {/* Floating top glass entry (single right-side companion pill when panel is collapsed) */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-end px-4 pt-3.5 sm:px-5">
-        <div data-tauri-drag-region className="pointer-events-auto h-8 flex-1" />
+      {/* Unified 48px header aligned with IconRail traffic-light zone & AgentPanel */}
+      <header
+        data-tauri-drag-region
+        className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--border)]/70 bg-[var(--canvas)]/95 px-4 backdrop-blur-md sm:px-5"
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--border)] bg-[var(--surface)] text-[11px] font-medium text-[var(--accent)]">
+            {companionAvatarMediaId ? (
+              <MediaImage
+                mediaId={companionAvatarMediaId}
+                alt={companionName}
+                className="size-full object-cover"
+              />
+            ) : (
+              <span>鸠</span>
+            )}
+          </div>
+          <span className="truncate text-[14px] font-medium text-[var(--text)]">
+            {companionName}
+          </span>
+          {(activeTurn || connState === "reconnecting" || connState === "connecting") && (
+            <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
+              {connState === "reconnecting"
+                ? "重连中…"
+                : connState === "connecting"
+                  ? "连接中…"
+                  : activeTurn?.label || "思考中…"}
+            </span>
+          )}
+        </div>
+
+        <div data-tauri-drag-region className="h-full flex-1" />
 
         {!panelOpen && (
           <button
             type="button"
+            aria-label="展开状态面板"
+            title="展开状态面板"
             onClick={() => setPanelOpen(true)}
-            className="hato-glass hato-anim-popover pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-[var(--text)] transition-all duration-150 hover:border-[var(--border-strong)] active:scale-95"
+            className="relative flex size-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-all duration-150 hover:bg-[var(--surface)] hover:text-[var(--text)] active:scale-95"
           >
+            <PanelRight className="size-[17px]" strokeWidth={1.7} />
             {pendingConfirmations.length > 0 && (
-              <span className="size-1.5 rounded-full bg-[var(--amber)]" />
+              <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-[var(--amber)]" />
             )}
-            <span>{companionName}</span>
           </button>
         )}
-      </div>
+      </header>
 
       {/* Center timeline */}
       <div
@@ -167,7 +200,7 @@ export function ChatView() {
           const el = e.currentTarget;
           stuckBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
         }}
-        className="hato-scroll flex-1 overflow-y-auto px-4 pt-12 pb-36 md:pb-32"
+        className="hato-scroll flex-1 overflow-y-auto px-4 pt-5 pb-36 md:pb-32"
       >
         <div className="mx-auto flex w-full max-w-[720px] flex-col gap-3">
           {hasMoreMessages && (
@@ -232,8 +265,8 @@ export function ChatView() {
         </div>
       </div>
 
-      {/* Floating bottom pill composer */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-[62px] z-20 px-3 pb-2 md:bottom-0 md:px-5 md:pb-5">
+      {/* Floating bottom pill composer with subtle bottom fade */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-[62px] z-20 bg-gradient-to-t from-[var(--canvas)] via-[var(--canvas)]/88 to-transparent px-3 pt-6 pb-2 md:bottom-0 md:px-5 md:pb-5">
         <div className="pointer-events-auto mx-auto flex w-full max-w-[720px] flex-col gap-2">
           {(replyTo || pendingMedia.length > 0) && (
             <div className="flex flex-wrap items-center gap-2 px-1">

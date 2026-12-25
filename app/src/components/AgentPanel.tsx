@@ -1,4 +1,4 @@
-import { BookMarked, ListTodo, Loader2, Lock, ShieldAlert, X } from "lucide-react";
+import { BookMarked, ListTodo, Loader2, Lock, PanelRightClose, ShieldAlert } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { isInsecureRemoteHttp } from "../lib/identity.js";
 import { useAppData } from "../state/AppDataContext.js";
@@ -90,19 +90,24 @@ export function AgentPanel() {
         }`}
       >
         <div className="flex h-full w-full shrink-0 flex-col md:w-[320px]">
-          <div data-tauri-drag-region className="flex h-12 items-center justify-end px-3">
+          <div
+            data-tauri-drag-region
+            className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--border)]/70 px-4"
+          >
+            <span className="text-[13px] font-medium text-[var(--text-secondary)]">状态</span>
             <button
               type="button"
               aria-label="收起状态面板"
+              title="收起状态面板"
               onClick={() => setPanelOpen(false)}
-              className="flex size-8 items-center justify-center rounded-full text-[var(--text-secondary)] transition-all duration-150 hover:bg-[var(--surface)] hover:text-[var(--text)] active:scale-95"
+              className="flex size-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-all duration-150 hover:bg-[var(--surface)] hover:text-[var(--text)] active:scale-95"
             >
-              <X className="size-4" />
+              <PanelRightClose className="size-[17px]" strokeWidth={1.7} />
             </button>
           </div>
 
-          <div className="flex flex-col items-center px-5 pb-5">
-            <div className="mb-3 flex size-24 items-center justify-center overflow-hidden rounded-full border border-[var(--border)] bg-[var(--surface)] text-2xl font-medium text-[var(--accent)]">
+          <div className="flex flex-col items-center px-5 pt-5 pb-4">
+            <div className="mb-2.5 flex size-20 items-center justify-center overflow-hidden rounded-full border border-[var(--border)] bg-[var(--surface)] text-2xl font-medium text-[var(--accent)]">
               {companionAvatarMediaId ? (
                 <MediaImage
                   mediaId={companionAvatarMediaId}

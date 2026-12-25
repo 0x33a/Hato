@@ -1,7 +1,19 @@
-import { AlertTriangle, BookMarked, Lightbulb, MessageCircle, Search, SlidersHorizontal } from "lucide-react";
+import {
+  AlertTriangle,
+  BookMarked,
+  ExternalLink,
+  Lightbulb,
+  LogOut,
+  MessageCircle,
+  Search,
+  SlidersHorizontal,
+  User,
+} from "lucide-react";
 import { useState } from "react";
 import { useAppData } from "../state/AppDataContext.js";
+import { useConnection } from "../state/ConnectionContext.js";
 import { useHatoUi, type AppView } from "../state/UiContext.js";
+import { PortalPopover } from "./PortalPopover.js";
 
 interface NavItem {
   id: AppView | "search";
@@ -17,11 +29,16 @@ const NAV_ITEMS: NavItem[] = [
 ];
 
 export function IconRail() {
-  const { activeView, setActiveView, setSearchOpen } = useHatoUi();
+  const { activeView, setActiveView, setSearchOpen, pushToast } = useHatoUi();
   const { unreadFeedCount, pendingConfirmations } = useAppData();
+  const { platformKind, pairing, connState, bridge, unpairLocal } = useConnection();
   const [hoverTip, setHoverTip] = useState<{ label: string; top: number; left: number } | null>(
     null,
   );
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuAnchor, setMenuAnchor] = useState<DOMRect | null>(null);
+
+  const isDesktop = platformKind === "tauri-desktop";
 
   const handleSelect = (id: AppView | "search") => {
     if (id === "search") {
@@ -29,6 +46,16 @@ export function IconRail() {
       return;
     }
     setActiveView(id);
+  };
+
+  const handleOpenConsole = () => {
+    setMenuOpen(false);
+    const url = pairing?.serverUrl
+      ? `${pairing.serverUrl.replace(/\/+$/, "")}/console/`
+      : `${window.location.origin}/console/`;
+    void bridge.system.openExternalUrl(url).catch((err) => {
+      pushToast(err instanceof Error ? err.message : "打开控制台失败", "danger");
+    });
   };
 
   const renderBtn = (item: NavItem, isMobile = false) => {
@@ -71,29 +98,143 @@ export function IconRail() {
     );
   };
 
+  let serverHost = "";
+  if (pairing?.serverUrl) {
+    try {
+      serverHost = new URL(pairing.serverUrl).host;
+    } catch {
+      serverHost = pairing.serverUrl;
+    }
+  }
+
   return (
     <>
-      {/* Desktop 58px left icon rail (no panel toggle button per single-entry spec) */}
+      {/* Desktop rail: 76px on Tauri macOS gives traffic lights clean breathing room inside the rail */}
       <aside
-        className="hidden h-full w-[58px] shrink-0 flex-col items-center justify-between border-r border-[var(--border)] bg-[var(--rail)] py-3 md:flex"
+        className={`hidden h-full shrink-0 flex-col items-center justify-between border-r border-[var(--border)] bg-[var(--rail)] pb-3 md:flex ${
+          isDesktop ? "w-[76px]" : "w-[62px] pt-3"
+        }`}
         aria-label="主导航"
       >
-        <div className="flex flex-col items-center gap-2 pt-2">
-          {NAV_ITEMS.map((item) => renderBtn(item))}
+        <div className="flex w-full flex-col items-center">
+          {isDesktop && <div data-tauri-drag-region className="h-12 w-full shrink-0" />}
+          <div className="flex flex-col items-center gap-2 pt-2">
+            {NAV_ITEMS.map((item) => renderBtn(item))}
+          </div>
         </div>
 
         <div className="flex flex-col items-center gap-2">
           {pendingConfirmations.length > 0 && activeView === "chat" && (
-            <span
-              className="sr-only"
-              aria-live="polite"
-            >
+            <span className="sr-only" aria-live="polite">
               <AlertTriangle className="size-3" />
             </span>
           )}
-          {renderBtn({ id: "settings", label: "设置", icon: SlidersHorizontal })}
+          <button
+            type="button"
+            aria-label="账户与设置"
+            aria-expanded={menuOpen}
+            onClick={(e) => {
+              setHoverTip(null);
+              setMenuAnchor(e.currentTarget.getBoundingClientRect());
+              setMenuOpen((prev) => !prev);
+            }}
+            onMouseEnter={(e) => {
+              if (menuOpen) return;
+              const r = e.currentTarget.getBoundingClientRect();
+              setHoverTip({ label: "设置", top: r.top + r.height / 2, left: r.right + 10 });
+            }}
+            onMouseLeave={() => setHoverTip(null)}
+            className={`relative flex size-9 items-center justify-center rounded-full border transition-all duration-150 active:scale-95 ${
+              activeView === "settings" || menuOpen
+                ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                : "border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--text)]"
+            }`}
+          >
+            <User className="size-4" strokeWidth={1.7} />
+            <span
+              aria-hidden="true"
+              className={`absolute right-0 bottom-0 size-2.5 rounded-full border-2 border-[var(--rail)] ${
+                connState === "connected"
+                  ? "bg-[var(--ok)]"
+                  : connState === "connecting" || connState === "reconnecting"
+                    ? "bg-[var(--amber)]"
+                    : "bg-[var(--danger)]"
+              }`}
+            />
+          </button>
         </div>
       </aside>
+
+      {/* Cue-style account & quick actions popover */}
+      <PortalPopover
+        open={menuOpen}
+        anchorRect={menuAnchor}
+        onClose={() => setMenuOpen(false)}
+        align="left"
+        placement="top"
+        offset={10}
+        width={236}
+      >
+        <div className="p-2">
+          <div className="mb-1.5 rounded-xl border border-[var(--border)] bg-[var(--panel)] px-3 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-xs font-medium text-[var(--text)]">
+                {pairing?.deviceName || "Hato"}
+              </span>
+              <span
+                className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                  connState === "connected"
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "bg-[var(--amber-soft)] text-[var(--amber)]"
+                }`}
+              >
+                {connState === "connected" ? "已连接" : connState === "reconnecting" ? "重连中" : "离线"}
+              </span>
+            </div>
+            {serverHost && (
+              <div className="mt-1 truncate font-mono text-[10px] text-[var(--text-muted)]">
+                {serverHost} · hybrid-pqc-v1
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMenuOpen(false);
+              setActiveView("settings");
+            }}
+            className="flex h-9 w-full items-center gap-2.5 rounded-xl px-2.5 text-xs text-[var(--text)] transition hover:bg-[var(--surface)]"
+          >
+            <SlidersHorizontal className="size-3.5 text-[var(--text-secondary)]" />
+            <span className="flex-1 text-left">外观与设置</span>
+            <span className="font-mono text-[10px] text-[var(--text-muted)]">⌘,</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenConsole}
+            className="flex h-9 w-full items-center gap-2.5 rounded-xl px-2.5 text-xs text-[var(--text)] transition hover:bg-[var(--surface)]"
+          >
+            <ExternalLink className="size-3.5 text-[var(--text-secondary)]" />
+            <span className="flex-1 text-left">打开运维控制台</span>
+          </button>
+
+          <div className="my-1 border-t border-[var(--border)]" />
+
+          <button
+            type="button"
+            onClick={() => {
+              setMenuOpen(false);
+              void unpairLocal();
+            }}
+            className="flex h-9 w-full items-center gap-2.5 rounded-xl px-2.5 text-xs text-[var(--danger)] transition hover:bg-[var(--danger-soft)]"
+          >
+            <LogOut className="size-3.5" />
+            <span className="flex-1 text-left">断开连接</span>
+          </button>
+        </div>
+      </PortalPopover>
 
       {/* Mobile < 768px evenly distributed 5-icon bottom bar */}
       <nav
@@ -105,7 +246,7 @@ export function IconRail() {
       </nav>
 
       {/* Fixed tooltip for desktop rail */}
-      {hoverTip && (
+      {hoverTip && !menuOpen && (
         <div
           style={{
             position: "fixed",
