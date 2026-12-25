@@ -1,13 +1,13 @@
 # Hato App 架构与通信协议设计文档（v1.3）
 
-> **状态**：已拍板架构基线（等待 UI/UX 细化与分阶段实施）  
+> **状态**：架构与 UI/UX 均已定稿（UI/UX 详见 `docs/app-uiux.md`），可进入 Phase 0 实施  
 > **修订说明（v1.3）**：在 v1.2 基础上正式合入已拍板的 4 项关键决策：  
 > 1. **分域双监听（Split Listener）**：`Bun.serve` 物理隔离为 **App Listener**（默认 `127.0.0.1:3820`，仅挂载 `/`、`/api/app/v1/*`、`WSS /api/app/v1/ws`）与 **Console Listener**（默认 `127.0.0.1:3821`，仅绑可信内网/回环，挂载 `/console`、`/api/*`、`/api/app-pairing/*`、完整 `/api/health`）。  
 > 2. **公网 HTTPS 与反向代理彻底解耦**：Hato 不内置、不耦合 Caddy 或任何特定反代；公网 HTTPS/WSS 由部署者自行处理（Nginx / Lucky / Caddy / Traefik / Cloudflare Tunnel / Tailscale / FRP 等），Hato 仅提供标准反代友好配置（`app_listen`、`console_listen`、`public_url`、`trusted_proxies`、25s WS 心跳）。  
 > 3. **`hybrid-pqc-v1` 混合后量子双向握手**：基于 NIST FIPS 203（`ML-KEM-768`）与 FIPS 204（`ML-DSA-65`），采用 `Ed25519 + ML-DSA-65` 双向验签 + `X25519 + ML-KEM-768` 密钥封装与 `HKDF-SHA256` 派生短效会话密钥 + 配对二维码服务端混合公钥 SHA-256 指纹钉扎（TOFU + Pinning）；设备长期私钥仅占 64 字节（`32B Ed25519 seed + 32B ML-DSA-65 seed`），Tauri 端锁在 Rust 层永不进 WebView JS 内存。  
 > 4. **桌面端工程收口**：v0.1 Web 与桌面端共享 IndexedDB（Dexie）本地缓存（SQLite/FTS5 留作 v0.2+ 可选升级）；macOS 签名包走 Keychain，本地未签名开发构建支持 `0600` 加密凭据文件降级防弹窗；v0.1 标配自定义标题栏、托盘与全局快捷键，Quick Ask 迷你浮窗放入 Phase 2；补充休眠唤醒假连检测（timer drift + focus ping）。  
 > **历次关键修订**：v1.1 正式废弃 `"web"` 渠道并确立 App 全渠道无盲区统一时间线；v1.2 去运行时兼容改独立 Sidecar 迁移（`scripts/migrate-app-v1.ts` + `PRAGMA user_version = 2` Fail-Fast 守卫）；v1.3 物理分域双监听、反代解耦、`hybrid-pqc-v1` 混合后量子握手与桌面端工程收口。  
-> **落库路径**：`docs/app-architecture.md`  
+> **落库路径**：`docs/app-architecture.md`（配套界面规范：`docs/app-uiux.md`）  
 > **适用基线**：Hato `v0.1.14+`（Bun + TypeScript + `bun:sqlite` WAL + Drizzle + React 19 + Vite 8 + Tailwind v4 + Motion）及 `hatod` 不可变版本目录体系
 
 ---
@@ -63,43 +63,36 @@
 
 ### 2.2 Hato App 信息架构（3 主视图 + 极简设置）
 
-桌面端采用**左侧超窄图标导航栏（56–64px）+ 主内容区 + 可选右侧轻量详情抽屉**；移动端（`< 768px`）自动折叠为**底部 Tab 栏 + 全屏抽屉**。
+桌面端采用对标 `muse.ai` 的 **三栏伴侣工作台**（完整视觉 Token、排版与响应式细则见 `docs/app-uiux.md`）：**左侧 `58px` 极简细线图标条 + 中间无框感主画布（默认暖炭黑、青绿胶囊用户气泡、虚线选项确认气泡、底部悬浮胶囊输入框）+ 右侧 `320px` 可收起「小鸠状态与活动面板」（居中 `96px` 头像 + 实时状态 + 4 格胶囊 Tab）**。`< 1024px` 右栏浮层化，`< 768px` 左栏自动折叠为底部 Tab 栏。
 
 ```mermaid
 flowchart LR
   subgraph Shell["Hato App Shell (Web '/' + Tauri Desktop/Mobile)"]
-    Nav["极简导航: 桌面左侧图标栏 / 移动底部 Tab"]
-    Chat["1. 对话 (Chat)\n全渠道唯一连续主时间线\n聚合 App / QQ / TG 全量消息与附件\n多气泡/流式/表情包抽屉/任务与审批卡"]
-    Library["2. 作品与小本本 (Library)\n画廊 + 资料墙\n插画/三视图/笔记/文件\n本地+语义搜索/保存本机"]
-    Feed["3. 动态与事项 (Feed)\n早报/定时关心/外部通知\n后台长任务交付成果 (全渠道汇聚)\n已读/归档管理"]
-    Settings["4. 极简设置 (Settings)\n配对连接/多设备管理\n外观/通知/快捷键与托盘\n本地缓存"]
-    DeepLink["底部低调入口:\n开发者运维控制台"]
+    Rail["左栏 (58px 极简图标条)\n对话 / 搜索(⌘K) / 小本本 / 动态 / 面板开关 / 设置"]
+    Center["中栏 (主工作画布)\n1. 对话: 全渠道主时间线 + 青绿胶囊气泡 + 虚线选项 + 悬浮胶囊输入\n2. 小本本 (Library): 画廊 / 列表 / 编辑\n3. 动态 (Feed): 早报 / 提醒 / 任务交付\n4. 设置 (Settings): 设备 / 外观 / 通知 / 缓存"]
+    Panel["右栏 (320px 小鸠状态与活动面板，可收起)\n居中大头像 + 诚实实时状态\n4 格胶囊 Tab: 活动与任务 / 待确认审批 / 小本本速览 / 连接与安全"]
+    DeepLink["设置底部低调入口:\n运维控制台"]
   end
 
   Console["Hato Console (内网 console_listen /console)\n纯运维与诊断后台（无聊天渠道）\n模型/Prompt/MCP/Worker/记忆/Traces/日志/hatod"]
 
-  Nav --> Chat
-  Nav --> Library
-  Nav --> Feed
-  Nav --> Settings
-  Settings --> DeepLink
+  Rail --> Center
+  Center <--> Panel
+  Center --> DeepLink
   DeepLink -. "外部浏览器打开内网 Console 地址" .-> Console
 ```
 
 #### 核心交互细节约束
 
 1. **主对话（Chat）——全渠道统一视图**：
-   - **顶部轻状态栏**：仅展示小鸠头像、名字与自然语言状态指示（如 `在线` / `正在想…` / `正在画图…` / `正在查资料…` / `后台处理中 (1)`），不展示模型名、TTFT、Token 或 TPS。
+   - **极简浮动顶栏**：桌面端无沉重横贯底边线；左上浮动半透明胶囊 `≡ 对话`（点击弹出 `全部 / App / QQ / TG` 渠道筛选），右上仅在右栏收起时显示 `小鸠` 胶囊一键唤回。小鸠实时自然语言状态（`正在思考` / `正在回复` / 后台任务名 / `有 N 项待确认` / `待命中`）统一由右侧状态面板呈现，不展示模型名、TTFT、Token 或 TPS。
    - **全渠道聚合展示与来源角标**：
      - 唯一主时间线**默认全量显示来自 `app`、`qq`、`tg` 所有渠道的消息与事件**，绝不按渠道割裂成多个房间；
-     - 对来自 `qq` 或 `tg` 的消息在时间簇/气泡角落展示克制的轻量来源徽标（如 `QQ` / `TG`），来自 `app` 的消息保持极简不额外堆噪点；跨平台定向投递（如 `send_message` 发往 QQ/TG）可标注轻量去向提示（如 `→ QQ`）；
+     - 对来自 `qq` 或 `tg` 的消息在居中时间戳旁展示克制的轻量来源徽标（`QQ` / `TG`），来自 `app` 的消息保持零角标；跨平台定向投递（如 `send_message` 发往 QQ/TG）可标注轻量去向提示（`→ QQ` / `→ TG`）；
      - 无论消息由 QQ、TG 还是 App 发出，其附带的图片、GIF、贴纸、文件、语音、代码/Diff 块全部可在 App 内直接预览、播放或保存到本机，并支持直接**跨渠道引用回复**；
-     - 即使当前轮次是从 QQ 或 TG 发起的，在线的 Hato App 也能实时看到用户输入、思考阶段状态、流式气泡与最终回复；
-     - 聊天气泡内搜索面板可提供可选的轻量渠道筛选（`全部 / App / QQ / TG`）方便检索历史，但主对话流本身始终保持全渠道统一连续呈现。
-   - **消息渲染**：支持自然多气泡分组（共享时间簇与头像合并）、流式平滑输出、Markdown（代码高亮、一键复制、表格横向滚动）、图片/GIF 瀑布与灯箱预览（支持缩放与一键保存）、引用回复（`reply_to_msg_id`）、文件附件下载卡片。
-   - **输入体验**：支持 `Ctrl+V` / `Cmd+V` 直接粘贴剪贴板图片/文件、拖拽文件直传、桌面端一键截屏发图（Phase 2）、内嵌 **GIF / 表情包抽屉**（直连服务端 `stickers` 表，按最近使用 + 情绪/关键词搜索，点击即发）、语音/文件扩展槽位。
-   - **轻量任务进度卡片（Inline Task Card）**：所有渠道（`app` / `qq` / `tg`）触发的后台工单（含画图、深度调研、编码任务）统一以紧凑卡片内嵌在对话流或顶部轻条中，展示「任务标题 + 来源渠道标签 + 阶段文案（如 `正在绘制参考图…` / `正在运行测试…`）+ 耗时 + 中止按钮」，**绝不展开原始终端日志**（仅在需要排错时提供极小图标跳转内网 `/console`）。
-   - **轻量审批卡片（Inline Confirm Card）**：承接 `ConfirmationService` 的 Tier 1 与 Tier 2（含 5 分钟倒计时与一次性 `confirm_token`）审批请求；**即便由 QQ 或 TG 触发，审批卡也会同步浮现在 App 中**，在 App 点按「允许这次 / 拒绝」即全局完成审批并同步结果（反之在 QQ/TG 完成确认后 App 卡片立即转为已处理状态），无需手动输入 `确认 t_xxxx deadbeef`。
+     - 即使当前轮次是从 QQ 或 TG 发起的，在线的 Hato App 也能实时看到用户输入、思考阶段状态、流式气泡与最终回复。
+   - **消息与输入渲染**：柔炭灰 AI 气泡 + 青绿全圆角胶囊用户气泡（Dark `#26645F` / Light `#2B6E68`），自然多气泡分组、流式平滑输出、Markdown（代码高亮、一键复制）、无边框大圆角（`16px`）插画（点击放大灯箱预览与保存本机）、**虚线选项确认气泡**、悬停无边框行内操作（`引用` / `复制` / `存入小本本`）。底部为悬浮单行大圆角胶囊输入框（`+` 附件、`⌘V`/拖拽直传、自适应 `消息` 文本域、Portal 表情包抽屉、圆形发送/停止钮）。
+   - **任务与审批同步（右栏聚合 + 对话内闭环）**：所有渠道（`app` / `qq` / `tg`）触发的后台工单统一投影到右栏「活动与任务」Tab（按日期折叠、进行中带实时计时与 `中止`，绝不展开原始终端日志）；`ConfirmationService` 的 Tier 1 / Tier 2 审批同步亮起右栏「待确认审批」Tab 琥珀小点（支持倒计时、变更对比、`拒绝 / 允许这次`），任意渠道处理后全局实时消隐。
 2. **小本本与作品（Library）**：
    - 视图模式切换：**画廊瀑布流**（图片/图文优先）与 **资料列表**（纯文本笔记与文档）。
    - 顶部统一搜索框（服务端自动融合本地分词与语义检索）+ 筛选胶囊（`全部 / 图片 / 图文 / 笔记` + 热门标签）。
@@ -167,7 +160,8 @@ flowchart TD
 Hato/                                  # 主仓库根（0x33a/Hato）
 ├── package.json                       # Bun workspaces + build:app / build:console / typecheck
 ├── docs/
-│   └── app-architecture.md            # 本文档（v1.3 架构与协议 SSOT）
+│   ├── app-architecture.md            # 本文档（v1.3 架构与协议 SSOT）
+│   └── app-uiux.md                    # 桌面端与响应式 UI/UX 设计规范（v1.0）
 ├── src/                               # Hato 后端（Bun + TS）
 │   ├── server/                        # [新增/重构] 分域双监听 Bun.serve 入口与路由分发
 │   │   ├── http-server.ts             # 独立创建 App Listener 与 Console Listener + trusted_proxies 中间件
