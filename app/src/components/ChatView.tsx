@@ -174,6 +174,8 @@ export function ChatView() {
           <span>{channelFilter === "all" ? "对话" : activeFilterLabel}</span>
         </button>
 
+        <div data-tauri-drag-region className="pointer-events-auto flex-1 self-stretch" />
+
         {!panelOpen && (
           <button
             type="button"

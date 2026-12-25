@@ -78,7 +78,7 @@ export function AgentPanel() {
       aria-label="小鸠状态面板"
       className="fixed inset-0 z-50 flex flex-col border-l border-[var(--border)] bg-[var(--panel)] md:inset-y-0 md:left-auto md:w-[320px] md:shadow-2xl lg:static lg:z-auto lg:w-[320px] lg:shrink-0 lg:shadow-none"
     >
-      <div className="flex h-12 items-center justify-end px-3">
+      <div data-tauri-drag-region className="flex h-12 items-center justify-end px-3">
         <button
           type="button"
           aria-label="收起状态面板"

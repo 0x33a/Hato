@@ -14,7 +14,10 @@ export function ViewHeader({ title, children }: ViewHeaderProps) {
   const { pendingConfirmations } = useAppData();
 
   return (
-    <header className="sticky top-0 z-20 flex h-[56px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--canvas)]/90 px-4 backdrop-blur-md sm:px-6">
+    <header
+      data-tauri-drag-region
+      className="sticky top-0 z-20 flex h-[56px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--canvas)]/90 px-4 backdrop-blur-md sm:px-6"
+    >
       <div className="flex min-w-0 items-center gap-3">
         <h1 className="shrink-0 whitespace-nowrap text-[15px] font-medium text-[var(--text)]">
           {title}

@@ -41,29 +41,52 @@ function ToastStrip() {
   );
 }
 
+function DesktopTitlebar() {
+  return (
+    <div
+      data-tauri-drag-region
+      className="flex h-9 w-full shrink-0 select-none items-center justify-center border-b border-[var(--border)]/60 bg-[var(--rail)]"
+    >
+      <span
+        data-tauri-drag-region
+        className="pointer-events-none text-[11px] font-medium tracking-wide text-[var(--text-muted)]"
+      >
+        Hato
+      </span>
+    </div>
+  );
+}
+
 function AppShell() {
-  const { pairing } = useConnection();
+  const { pairing, platformKind } = useConnection();
   const { activeView } = useHatoUi();
+  const isDesktop = platformKind === "tauri-desktop";
 
   if (!pairing) {
     return (
-      <>
-        <OnboardingView />
+      <div className="flex h-dvh w-full flex-col overflow-hidden bg-[var(--canvas)]">
+        {isDesktop && <DesktopTitlebar />}
+        <div className="min-h-0 flex-1">
+          <OnboardingView />
+        </div>
         <ToastStrip />
-      </>
+      </div>
     );
   }
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-[var(--canvas)] text-[var(--text)]">
-      <IconRail />
-      <main className="flex h-full min-w-0 flex-1 flex-col">
-        {activeView === "chat" && <ChatView />}
-        {activeView === "library" && <LibraryView />}
-        {activeView === "feed" && <FeedView />}
-        {activeView === "settings" && <SettingsView />}
-      </main>
-      <AgentPanel />
+    <div className="flex h-dvh w-full flex-col overflow-hidden bg-[var(--canvas)] text-[var(--text)]">
+      {isDesktop && <DesktopTitlebar />}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <IconRail />
+        <main className="flex h-full min-w-0 flex-1 flex-col">
+          {activeView === "chat" && <ChatView />}
+          {activeView === "library" && <LibraryView />}
+          {activeView === "feed" && <FeedView />}
+          {activeView === "settings" && <SettingsView />}
+        </main>
+        <AgentPanel />
+      </div>
       <SearchModal />
       <MediaLightbox />
       <ToastStrip />

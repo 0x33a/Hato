@@ -11,6 +11,8 @@
     "core:window:allow-unminimize",
     "core:window:allow-is-visible",
     "core:window:allow-is-focused",
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize",
     "opener:default",
     "notification:default",
     "dialog:default",
