@@ -6,12 +6,16 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
   },
   "dependencies": {
     "@noble/curves": "^2.5.2",
     "@noble/hashes": "^2.5.1",
     "@noble/post-quantum": "^0.8.1",
+    "@tauri-apps/api": "^2.5.0",
     "dexie": "^4.0.11",
     "lucide-react": "^0.542.0",
     "react": "^19.1.1",
@@ -19,6 +23,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.12",
+    "@tauri-apps/cli": "^2.5.0",
     "@types/react": "^19.1.10",
     "@types/react-dom": "^19.1.7",
     "@vitejs/plugin-react": "^5.2.0",

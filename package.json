@@ -19,6 +19,8 @@
     "dev:web": "bun run --cwd web dev",
     "build:app": "bun run --cwd app build",
     "dev:app": "bun run --cwd app dev",
+    "tauri:dev": "bun run --cwd app tauri:dev",
+    "tauri:build": "bun run --cwd app tauri:build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "typecheck:protocol": "tsc --noEmit -p packages/protocol/tsconfig.json",
     "typecheck:tests": "tsc --noEmit -p tsconfig.tests.json",

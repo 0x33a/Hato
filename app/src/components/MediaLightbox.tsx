@@ -7,7 +7,7 @@ import { useHatoUi } from "../state/UiContext.js";
 
 export function MediaLightbox() {
   const { lightboxMedia, setLightboxMedia, pushToast } = useHatoUi();
-  const { api } = useConnection();
+  const { api, bridge } = useConnection();
   const { refreshLibrary } = useAppData();
   const [src, setSrc] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -31,11 +31,28 @@ export function MediaLightbox() {
 
   if (!lightboxMedia) return null;
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
+    const filename = lightboxMedia.filename || "hato-media";
+    try {
+      const saved = await bridge.media.saveToDisk(
+        lightboxMedia.media_id,
+        filename,
+        src ?? undefined,
+      );
+      if (saved) {
+        if (bridge.kind === "tauri-desktop") {
+          pushToast("已保存到本机", "success");
+        }
+        return;
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "保存失败", "danger");
+      return;
+    }
     if (!src) return;
     const a = document.createElement("a");
     a.href = src;
-    a.download = lightboxMedia.filename || "hato-media";
+    a.download = filename;
     a.click();
   };
 
@@ -78,7 +95,7 @@ export function MediaLightbox() {
         </button>
         <button
           type="button"
-          onClick={handleDownload}
+          onClick={() => void handleDownload()}
           disabled={!src}
           className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/12 px-3.5 text-xs text-white transition hover:bg-white/20 disabled:opacity-50"
         >
