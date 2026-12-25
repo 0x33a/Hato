@@ -80,11 +80,6 @@ export function MessageBubbleRow({ message, showTimestamp }: MessageBubbleRowPro
       {showTimestamp && (
         <div className="my-2 flex items-center justify-center gap-2 text-[11px] text-[var(--text-muted)]">
           <span>{formatMessageTimestamp(message.created_at)}</span>
-          {channelBadge && (
-            <span className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-              {channelBadge}
-            </span>
-          )}
         </div>
       )}
 
@@ -158,6 +153,15 @@ export function MessageBubbleRow({ message, showTimestamp }: MessageBubbleRowPro
               </div>
             )}
           </div>
+
+          {isUser && channelBadge && (
+            <span
+              title={`来自 ${channelBadge}`}
+              className="mb-1 shrink-0 rounded-md border border-[var(--border)] bg-[var(--surface)]/80 px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--text-muted)]"
+            >
+              {channelBadge}
+            </span>
+          )}
 
           {/* Hover actions (strictly compact within row height) */}
           <div className="mb-1 hidden shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 md:flex">
