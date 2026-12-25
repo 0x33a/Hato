@@ -231,12 +231,12 @@ export function SettingsView() {
                 </div>
                 <div className="space-y-1.5 rounded-xl bg-[var(--canvas)]/80 p-3">
                   <div className="flex justify-end">
-                    <span className="rounded-[16px] bg-[var(--user-bg)] px-3 py-1.5 text-[var(--hato-chat-font-size)] leading-[1.54] text-[var(--user-text)]">
+                    <span className="rounded-[16px] bg-[var(--user-bg)] px-3 py-1.5 text-[length:var(--hato-chat-font-size)] leading-[1.54] text-[var(--user-text)]">
                       晚上好，看看今天的排版效果～
                     </span>
                   </div>
                   <div className="flex justify-start">
-                    <span className="rounded-[16px] border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[var(--hato-chat-font-size)] leading-[1.58] text-[var(--text)]">
+                    <span className="rounded-[16px] border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[length:var(--hato-chat-font-size)] leading-[1.58] text-[var(--text)]">
                       看起来挺舒服的，字号与字体都会实时生效。
                     </span>
                   </div>
