@@ -77,6 +77,20 @@ export interface NativeNotificationPayload {
   body: string;
 }
 
+export interface CapturedScreenImage {
+  bytes: Uint8Array;
+  mimeType: string;
+  filename: string;
+}
+
+export interface DesktopUpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  notes?: string;
+}
+
 export interface PlatformBridge {
   readonly kind: PlatformKind;
   readonly clientPlatform: ClientPlatform;
@@ -94,7 +108,7 @@ export interface PlatformBridge {
     getBearerToken(): Promise<string | null>;
   };
   readonly media: {
-    resolveMediaUrl(mediaId: string): string | null;
+    resolveMediaUrl(mediaId: string, opts?: { variant?: "thumb" | "orig" }): string | null;
     saveToDisk(mediaId: string, suggestedFilename: string, fallbackSrc?: string): Promise<boolean>;
     clearCache(): Promise<{ freedBytes: number }>;
   };
@@ -104,5 +118,11 @@ export interface PlatformBridge {
     setZoom?(scale: number): Promise<void>;
     setCloseToTray?(enabled: boolean): Promise<void>;
     setGlobalShortcut?(accelerator: string | null): Promise<void>;
+    setBadgeCount?(count: number): Promise<void>;
+    captureScreen?(): Promise<CapturedScreenImage | null>;
+    setQuickAskShortcut?(accelerator: string | null): Promise<void>;
+    hideQuickAsk?(): Promise<void>;
+    sendQuickAsk?(text: string, focusMain?: boolean): Promise<void>;
+    checkUpdate?(): Promise<DesktopUpdateCheckResult>;
   };
 }

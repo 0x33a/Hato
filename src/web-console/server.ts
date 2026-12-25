@@ -29,6 +29,7 @@ import {
   handleListAppDevices,
   handleRevokeAppDevice,
 } from "./app-pairing-routes.js";
+import { tryHandleHatodOpsRoute } from "./hatod-ops-routes.js";
 import {
   handleBrowserAction,
   handleBrowserInput,
@@ -415,6 +416,9 @@ export class WebConsoleServer {
         if (pathname.startsWith("/api/app-pairing/devices/") && method === "DELETE") {
           const deviceId = decodeURIComponent(pathname.slice("/api/app-pairing/devices/".length));
           handleRevokeAppDevice(this.deps, deviceId, res);
+          return;
+        }
+        if (await tryHandleHatodOpsRoute(req, res, pathname, method)) {
           return;
         }
         if (pathname === "/api/home/unbind" && method === "POST") {

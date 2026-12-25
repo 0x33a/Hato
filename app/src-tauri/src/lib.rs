@@ -1,3 +1,4 @@
+mod capture;
 mod commands;
 mod media_protocol;
 mod pqc;
@@ -57,6 +58,13 @@ pub fn run() {
             commands::system_open_external_url,
             commands::system_set_close_to_tray,
             commands::system_set_global_shortcut,
+            commands::system_set_badge_count,
+            commands::system_capture_screen,
+            commands::system_toggle_quick_ask,
+            commands::system_hide_quick_ask,
+            commands::system_send_quick_ask,
+            commands::system_set_quick_ask_shortcut,
+            commands::system_check_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hato Tauri application");

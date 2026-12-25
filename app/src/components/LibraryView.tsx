@@ -296,6 +296,7 @@ export function LibraryView() {
                   <MediaImage
                     mediaId={item.media.media_id}
                     alt={item.title}
+                    variant={item.media.has_thumb ? "thumb" : undefined}
                     className="aspect-square w-full object-cover"
                   />
                 )}
@@ -323,6 +324,7 @@ export function LibraryView() {
                   <MediaImage
                     mediaId={item.media.media_id}
                     alt={item.title}
+                    variant={item.media.has_thumb ? "thumb" : undefined}
                     className="size-11 shrink-0 rounded-xl object-cover"
                   />
                 )}

@@ -18,7 +18,7 @@ REPO_DIR=""
 OUT_DIR=""
 VERSION_ARG=""
 CHANNEL="stable"
-DB_SCHEMA_VERSION="1"
+DB_SCHEMA_VERSION="2"
 SKIP_CHECKS=0
 SKIP_WEB_BUILD=0
 WITH_CONTEXT_SERVER=0
@@ -34,7 +34,7 @@ Options:
   --out <dir>               Output directory for tarball + SHA256SUMS (default: <repo>/release)
   --version <ver|tag>       Release version or tag (default: package.json version)
   --channel <stable|nightly> Release channel metadata (default: stable)
-  --db-schema-version <int> Database schema version written to manifest.json (default: 1)
+  --db-schema-version <int> Database schema version written to manifest.json (default: 2)
   --target <bun-target>     Optional Bun compile target (e.g. bun-linux-x64, bun-linux-arm64)
   --skip-checks             Skip typecheck and bun test
   --skip-web-build          Reuse existing web/dist without running build:web
@@ -123,19 +123,23 @@ else
 fi
 
 if [[ "$SKIP_WEB_BUILD" != "1" ]]; then
-  echo "[pack-binary] 2/5 building Web Console..."
-  (cd "$REPO_DIR" && bun --bun run build:web)
+  echo "[pack-binary] 2/5 building Web Console & Hato App..."
+  (cd "$REPO_DIR" && bun --bun run build:web && bun --bun run build:app)
 else
-  echo "[pack-binary] 2/5 reusing existing web/dist (--skip-web-build)"
+  echo "[pack-binary] 2/5 reusing existing web/dist & app/dist (--skip-web-build)"
 fi
 
 if [[ ! -s "${REPO_DIR}/web/dist/index.html" ]]; then
   echo "[pack-binary] ERROR: missing ${REPO_DIR}/web/dist/index.html" >&2
   exit 1
 fi
+if [[ ! -s "${REPO_DIR}/app/dist/index.html" ]]; then
+  echo "[pack-binary] ERROR: missing ${REPO_DIR}/app/dist/index.html" >&2
+  exit 1
+fi
 
 PKG_DIR="${STAGE_DIR}/${BUNDLE_NAME}"
-mkdir -p "${PKG_DIR}/bin" "${PKG_DIR}/web" "${PKG_DIR}/config" "${PKG_DIR}/scripts" "${PKG_DIR}/node_modules"
+mkdir -p "${PKG_DIR}/bin" "${PKG_DIR}/web" "${PKG_DIR}/app" "${PKG_DIR}/config" "${PKG_DIR}/scripts" "${PKG_DIR}/node_modules"
 
 echo "[pack-binary] 3/5 compiling Hato binary (external: playwright-core)..."
 COMPILE_ARGS=(
@@ -159,7 +163,12 @@ fi
 
 echo "[pack-binary] 4/5 assembling runtime assets & manifest.json..."
 cp -R "${REPO_DIR}/web/dist" "${PKG_DIR}/web/dist"
+cp -R "${REPO_DIR}/app/dist" "${PKG_DIR}/app/dist"
 cp -R "${REPO_DIR}/prompts" "${PKG_DIR}/prompts"
+if [[ -f "${REPO_DIR}/scripts/migrate-app-v1.ts" ]]; then
+  cp "${REPO_DIR}/scripts/migrate-app-v1.ts" "${PKG_DIR}/scripts/migrate-app-v1.ts"
+  chmod +x "${PKG_DIR}/scripts/migrate-app-v1.ts"
+fi
 cp "${REPO_DIR}/package.json" "${PKG_DIR}/package.json"
 if [[ -f "${REPO_DIR}/config/mcp.example.toml" ]]; then
   cp "${REPO_DIR}/config/mcp.example.toml" "${PKG_DIR}/config/mcp.example.toml"
@@ -184,6 +193,7 @@ cat > "${PKG_DIR}/manifest.json" <<EOF
   "channel": "${CHANNEL}",
   "commit": "${COMMIT_SHA}",
   "db_schema_version": ${DB_SCHEMA_VERSION},
+  "app_protocol_version": 1,
   "entrypoint": "bin/hato",
   "args": ["start"],
   "version_args": ["--version"],

@@ -171,11 +171,12 @@ export class TauriPlatformAdapter implements PlatformBridge {
   };
 
   readonly media: PlatformBridge["media"] = {
-    resolveMediaUrl: (mediaId: string): string => {
+    resolveMediaUrl: (mediaId: string, opts?: { variant?: "thumb" | "orig" }): string => {
       const encoded = encodeURIComponent(mediaId);
+      const query = opts?.variant === "thumb" ? "?variant=thumb" : "";
       return isWindowsWebView()
-        ? `http://hato-media.localhost/${encoded}`
-        : `hato-media://localhost/${encoded}`;
+        ? `http://hato-media.localhost/${encoded}${query}`
+        : `hato-media://localhost/${encoded}${query}`;
     },
 
     saveToDisk: async (mediaId: string, suggestedFilename: string): Promise<boolean> => {
@@ -225,6 +226,64 @@ export class TauriPlatformAdapter implements PlatformBridge {
       await invoke<null>("system_set_global_shortcut", {
         input: { accelerator },
       });
+    },
+
+    setBadgeCount: async (count: number): Promise<void> => {
+      await invoke<null>("system_set_badge_count", {
+        input: { count: Math.max(0, Math.floor(count)) },
+      });
+    },
+
+    captureScreen: async () => {
+      const res = await invoke<{
+        bytes_base64: string;
+        mime_type: string;
+        filename: string;
+      } | null>("system_capture_screen");
+      if (!res) return null;
+      const bin = atob(res.bytes_base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return {
+        bytes,
+        mimeType: res.mime_type,
+        filename: res.filename,
+      };
+    },
+
+    setQuickAskShortcut: async (accelerator: string | null): Promise<void> => {
+      await invoke<null>("system_set_quick_ask_shortcut", {
+        input: { accelerator },
+      });
+    },
+
+    hideQuickAsk: async (): Promise<void> => {
+      await invoke<null>("system_hide_quick_ask");
+    },
+
+    sendQuickAsk: async (text: string, focusMain = false): Promise<void> => {
+      await invoke<null>("system_send_quick_ask", {
+        input: { text, focus_main: focusMain },
+      });
+    },
+
+    checkUpdate: async () => {
+      const res = await invoke<{
+        current_version: string;
+        latest_version: string;
+        has_update: boolean;
+        release_url: string;
+        notes: string | null;
+      }>("system_check_update");
+      return {
+        currentVersion: res.current_version,
+        latestVersion: res.latest_version,
+        hasUpdate: res.has_update,
+        releaseUrl: res.release_url,
+        ...(res.notes ? { notes: res.notes } : {}),
+      };
     },
   };
 }

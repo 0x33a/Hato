@@ -1,5 +1,5 @@
 import { BookmarkPlus, Check, Copy, CornerUpLeft } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AppMessage } from "@hato/protocol";
 import { formatMessageTimestamp, splitMarkdownCodeBlocks } from "../lib/format.js";
 import { useAppData } from "../state/AppDataContext.js";
@@ -10,6 +10,38 @@ import { MediaImage } from "./MediaImage.js";
 interface MessageBubbleRowProps {
   message: AppMessage;
   showTimestamp: boolean;
+}
+
+function AudioAttachmentPlayer({ mediaId, filename }: { mediaId: string; filename: string }) {
+  const { api } = useConnection();
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!api) return;
+    void api
+      .resolveMediaUrl(mediaId)
+      .then((url) => {
+        if (active) setSrc(url);
+      })
+      .catch(() => {
+        if (active) setSrc(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [api, mediaId]);
+
+  return (
+    <div className="flex max-w-[280px] flex-col gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
+      {src ? (
+        <audio controls preload="metadata" src={src} className="h-8 w-full max-w-[250px]" />
+      ) : (
+        <div className="h-8 w-[200px] animate-pulse rounded-lg bg-[var(--panel)]" />
+      )}
+      <span className="truncate text-[11px] text-[var(--text-secondary)]">{filename}</span>
+    </div>
+  );
 }
 
 function CodeCard({ lang, content }: { lang?: string; content: string }) {
@@ -148,10 +180,17 @@ export function MessageBubbleRow({ message, showTimestamp }: MessageBubbleRowPro
                       key={att.media_id}
                       mediaId={att.media_id}
                       alt={att.filename}
+                      variant={att.kind === "image" && att.has_thumb ? "thumb" : undefined}
                       onClick={() => setLightboxMedia(att)}
                       className={`cursor-pointer rounded-2xl object-cover transition hover:opacity-92 ${
                         att.kind === "sticker" ? "max-h-36 max-w-36" : "max-h-72 max-w-[300px]"
                       }`}
+                    />
+                  ) : att.kind === "audio" ? (
+                    <AudioAttachmentPlayer
+                      key={att.media_id}
+                      mediaId={att.media_id}
+                      filename={att.filename}
                     />
                   ) : (
                     <div

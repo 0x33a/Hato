@@ -17,7 +17,9 @@ import { ViewHeader } from "./ViewHeader.js";
 
 const CLOSE_TO_TRAY_KEY = "hato.app.desktop.closeToTray";
 const GLOBAL_SHORTCUT_KEY = "hato.app.desktop.globalShortcut";
+const QUICK_ASK_SHORTCUT_KEY = "hato.app.desktop.quickAskShortcut";
 const DEFAULT_GLOBAL_SHORTCUT = "CmdOrCtrl+Shift+H";
+const DEFAULT_QUICK_ASK_SHORTCUT = "CmdOrCtrl+Shift+Space";
 
 function readBoolPref(key: string, fallback: boolean): boolean {
   try {
@@ -51,6 +53,16 @@ export function SettingsView() {
   const [globalShortcutEnabled, setGlobalShortcutEnabled] = useState(() =>
     readBoolPref(GLOBAL_SHORTCUT_KEY, false),
   );
+  const [quickAskShortcutEnabled, setQuickAskShortcutEnabled] = useState(() =>
+    readBoolPref(QUICK_ASK_SHORTCUT_KEY, false),
+  );
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<{
+    currentVersion: string;
+    latestVersion: string;
+    hasUpdate: boolean;
+    releaseUrl: string;
+  } | null>(null);
 
   useEffect(() => {
     void refreshDevices();
@@ -80,6 +92,35 @@ export function SettingsView() {
     } catch (err) {
       setGlobalShortcutEnabled(!next);
       pushToast(err instanceof Error ? err.message : "设置全局快捷键失败", "danger");
+    }
+  };
+
+  const handleToggleQuickAskShortcut = async () => {
+    const next = !quickAskShortcutEnabled;
+    setQuickAskShortcutEnabled(next);
+    try {
+      localStorage.setItem(QUICK_ASK_SHORTCUT_KEY, String(next));
+      await bridge.system.setQuickAskShortcut?.(next ? DEFAULT_QUICK_ASK_SHORTCUT : null);
+    } catch (err) {
+      setQuickAskShortcutEnabled(!next);
+      pushToast(err instanceof Error ? err.message : "设置快速提问快捷键失败", "danger");
+    }
+  };
+
+  const handleCheckUpdate = async () => {
+    if (!bridge.system.checkUpdate || checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const res = await bridge.system.checkUpdate();
+      setUpdateStatus(res);
+      pushToast(
+        res.hasUpdate ? `发现新版本 v${res.latestVersion}` : `已是最新版本 v${res.currentVersion}`,
+        res.hasUpdate ? "info" : "success",
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "检查更新失败", "danger");
+    } finally {
+      setCheckingUpdate(false);
     }
   };
 
@@ -474,6 +515,64 @@ export function SettingsView() {
                     />
                   </button>
                 </div>
+
+                <div className="flex items-center justify-between gap-3 px-4 py-3">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm text-[var(--text)]">快速提问浮窗</span>
+                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                      Cmd+Shift+Space
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={quickAskShortcutEnabled}
+                    onClick={() => void handleToggleQuickAskShortcut()}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition ${
+                      quickAskShortcutEnabled
+                        ? "bg-[var(--accent)]"
+                        : "bg-[var(--panel)] border border-[var(--border)]"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block size-4 rounded-full bg-white shadow transition ${
+                        quickAskShortcutEnabled ? "translate-x-6" : "translate-x-1"
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {bridge.system.checkUpdate && (
+                  <div className="flex items-center justify-between gap-3 px-4 py-3">
+                    <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                      <span className="text-sm text-[var(--text)]">软件更新</span>
+                      {updateStatus && (
+                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                          v{updateStatus.currentVersion}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {updateStatus?.hasUpdate && (
+                        <button
+                          type="button"
+                          onClick={() => void bridge.system.openExternalUrl(updateStatus.releaseUrl)}
+                          className="h-8 rounded-full bg-[var(--user-bg)] px-3 text-xs font-medium text-[var(--user-text)] transition hover:bg-[var(--user-bg-hover)]"
+                        >
+                          下载 v{updateStatus.latestVersion}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={checkingUpdate}
+                        onClick={() => void handleCheckUpdate()}
+                        className="h-8 rounded-full border border-[var(--border)] px-3 text-xs text-[var(--text)] transition hover:bg-[var(--panel)] disabled:opacity-50"
+                      >
+                        {checkingUpdate ? "检查中…" : "检查更新"}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </section>
           )}

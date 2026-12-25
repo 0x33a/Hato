@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { Component, useEffect, type ErrorInfo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AgentPanel } from "./components/AgentPanel.js";
 import { ChatView } from "./components/ChatView.js";
@@ -7,9 +7,11 @@ import { IconRail } from "./components/IconRail.js";
 import { LibraryView } from "./components/LibraryView.js";
 import { MediaLightbox } from "./components/MediaLightbox.js";
 import { OnboardingView } from "./components/OnboardingView.js";
+import { QuickAskView } from "./components/QuickAskView.js";
 import { SearchModal } from "./components/SearchModal.js";
 import { SettingsView } from "./components/SettingsView.js";
-import { AppDataProvider } from "./state/AppDataContext.js";
+import { isTauriRuntime } from "./platform/index.js";
+import { AppDataProvider, useAppData } from "./state/AppDataContext.js";
 import { ConnectionProvider, useConnection } from "./state/ConnectionContext.js";
 import { UiProvider, useHatoUi } from "./state/UiContext.js";
 
@@ -43,9 +45,39 @@ function ToastStrip() {
 }
 
 function AppShell() {
-  const { pairing, platformKind } = useConnection();
-  const { activeView } = useHatoUi();
+  const { pairing, platformKind, bridge } = useConnection();
+  const { activeView, setActiveView } = useHatoUi();
+  const { unreadFeedCount, pendingConfirmations, sendMessage } = useAppData();
   const isDesktop = platformKind === "tauri-desktop";
+
+  // Sync unread feed + pending approvals to native Dock badge & tray tooltip
+  useEffect(() => {
+    const badgeCount = pairing ? unreadFeedCount + pendingConfirmations.length : 0;
+    void bridge.system.setBadgeCount?.(badgeCount).catch(() => undefined);
+  }, [bridge, pairing, unreadFeedCount, pendingConfirmations.length]);
+
+  // Listen for Quick Ask mini-window submissions on the single WS connection
+  useEffect(() => {
+    if (!isTauriRuntime() || !pairing) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event").then(({ listen }) => {
+      if (!active) return;
+      void listen<{ text: string }>("hato://quick-ask-submit", (event) => {
+        const text = event.payload?.text?.trim();
+        if (!text) return;
+        setActiveView("chat");
+        void sendMessage({ text });
+      }).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [pairing, sendMessage, setActiveView]);
 
   if (!pairing) {
     return (
@@ -113,6 +145,18 @@ class AppErrorBoundary extends Component<
 }
 
 export function App() {
+  const isQuickAskMode =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("mode") === "quick-ask";
+
+  if (isQuickAskMode) {
+    return (
+      <AppErrorBoundary>
+        <QuickAskView />
+      </AppErrorBoundary>
+    );
+  }
+
   return (
     <AppErrorBoundary>
       <UiProvider>

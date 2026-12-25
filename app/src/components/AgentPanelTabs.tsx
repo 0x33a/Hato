@@ -220,6 +220,7 @@ export function LibraryQuickTab({
                 <MediaImage
                   mediaId={item.media.media_id}
                   alt={item.title}
+                  variant={item.media.has_thumb ? "thumb" : undefined}
                   className="size-full object-cover"
                 />
               )}

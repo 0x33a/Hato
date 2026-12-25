@@ -4,11 +4,12 @@ import { useConnection } from "../state/ConnectionContext.js";
 interface MediaImageProps {
   mediaId: string;
   alt: string;
+  variant?: "thumb" | "orig";
   className?: string;
   onClick?: () => void;
 }
 
-export function MediaImage({ mediaId, alt, className = "", onClick }: MediaImageProps) {
+export function MediaImage({ mediaId, alt, variant, className = "", onClick }: MediaImageProps) {
   const { api } = useConnection();
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -18,7 +19,7 @@ export function MediaImage({ mediaId, alt, className = "", onClick }: MediaImage
     setFailed(false);
     if (!api) return;
     void api
-      .resolveMediaUrl(mediaId)
+      .resolveMediaUrl(mediaId, variant ? { variant } : undefined)
       .then((url) => {
         if (active) setSrc(url);
       })
@@ -28,7 +29,7 @@ export function MediaImage({ mediaId, alt, className = "", onClick }: MediaImage
     return () => {
       active = false;
     };
-  }, [api, mediaId]);
+  }, [api, mediaId, variant]);
 
   if (failed) {
     return (

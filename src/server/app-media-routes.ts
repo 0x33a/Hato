@@ -5,6 +5,7 @@ import { inferExtFromMime, inferMediaKind, inferMimeFromFilename, toAppMediaRef 
 import { detectSafeRasterImageMime } from "../web-console/http-utils.js";
 import type { AppBusinessRouteContext } from "./app-business-routes.js";
 import { appError, appJson, sanitizeUploadFilename } from "./app-http-utils.js";
+import { getOrCreateMediaThumbnail, isThumbnailableRaster } from "./app-media-thumb.js";
 
 export function handleAppMediaDownload(
   ctx: AppBusinessRouteContext,
@@ -21,7 +22,26 @@ export function handleAppMediaDownload(
     return appError("NOT_FOUND", "Media not found", 404, cors);
   }
 
-  const etag = `"sha256-${rec.sha256}"`;
+  const baseMime = rec.mimeType || inferMimeFromFilename(rec.filename);
+  const reqUrl = new URL(req.url);
+  const wantsThumb =
+    reqUrl.searchParams.get("variant") === "thumb" || reqUrl.searchParams.get("thumb") === "1";
+
+  let servePath = rec.localPath;
+  let mimeType = baseMime;
+  let etag = `"sha256-${rec.sha256}"`;
+  if (wantsThumb && isThumbnailableRaster(baseMime)) {
+    const thumbPath =
+      rec.thumbPath && existsSync(rec.thumbPath)
+        ? rec.thumbPath
+        : getOrCreateMediaThumbnail(rec.localPath, rec.sha256, business.dataDir ?? resolve("data"));
+    if (thumbPath) {
+      servePath = thumbPath;
+      mimeType = "image/jpeg";
+      etag = `"thumb-sha256-${rec.sha256}"`;
+    }
+  }
+
   const baseHeaders: Record<string, string> = {
     ...cors,
     ETag: etag,
@@ -36,8 +56,7 @@ export function handleAppMediaDownload(
     return new Response(null, { status: 304, headers: baseHeaders });
   }
 
-  const totalSize = statSync(rec.localPath).size;
-  const mimeType = rec.mimeType || inferMimeFromFilename(rec.filename);
+  const totalSize = statSync(servePath).size;
   const rangeHeader = req.headers.get("range");
 
   if (rangeHeader && rangeHeader.startsWith("bytes=")) {
@@ -56,7 +75,7 @@ export function handleAppMediaDownload(
         headers: { ...baseHeaders, "Content-Range": `bytes */${totalSize}` },
       });
     }
-    const slice = readFileSync(rec.localPath).subarray(start, end + 1);
+    const slice = readFileSync(servePath).subarray(start, end + 1);
     return new Response(slice, {
       status: 206,
       headers: {
@@ -68,7 +87,7 @@ export function handleAppMediaDownload(
     });
   }
 
-  return new Response(Bun.file(rec.localPath), {
+  return new Response(Bun.file(servePath), {
     status: 200,
     headers: {
       ...baseHeaders,

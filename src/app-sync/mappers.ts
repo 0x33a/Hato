@@ -29,6 +29,7 @@ export type AppMediaSourceType = "message" | "notebook" | "sticker" | "ticket_ar
 import { parseConfirmMetaFromResultJson } from "../gateway/confirmation.js";
 import type { NotebookEntryRecord } from "../notebook/store.js";
 import { splitIntoBubbles } from "../persona/bubbles.js";
+import { isThumbnailableRaster } from "../server/app-media-thumb.js";
 import type { StickerRecord } from "../stickers/store.js";
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -153,7 +154,7 @@ export function toAppMediaRef(rec: AppMediaRecord, stickerId?: string): AppMedia
     ...(rec.height !== null ? { height: rec.height } : {}),
     ...(rec.durationMs !== null ? { duration_ms: rec.durationMs } : {}),
     sha256: rec.sha256,
-    has_thumb: rec.thumbPath !== null,
+    has_thumb: rec.thumbPath !== null || isThumbnailableRaster(rec.mimeType),
     ...(stickerId ? { sticker_id: stickerId } : {}),
   };
 }

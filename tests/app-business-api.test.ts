@@ -658,7 +658,8 @@ describe("Phase 1.1 App business REST & WS API", () => {
       thumbPath: null as string | null,
       createdAt: 1000,
     };
-    expect(toAppMediaRef(base).has_thumb).toBe(false);
+    expect(toAppMediaRef(base).has_thumb).toBe(true);
+    expect(toAppMediaRef({ ...base, mimeType: "image/gif" }).has_thumb).toBe(false);
     expect(toAppMediaRef({ ...base, thumbPath: "/tmp/pic.thumb.png" }).has_thumb).toBe(true);
   });
 });

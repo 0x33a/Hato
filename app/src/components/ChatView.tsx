@@ -1,5 +1,6 @@
 import {
   ArrowUp,
+  Camera,
   Loader2,
   PanelRight,
   Plus,
@@ -12,6 +13,7 @@ import type { AppMediaRef } from "@hato/protocol";
 import { useAppData } from "../state/AppDataContext.js";
 import { useConnection } from "../state/ConnectionContext.js";
 import { useHatoUi } from "../state/UiContext.js";
+import { AudioRecorderButton } from "./AudioRecorderButton.js";
 import { MediaImage } from "./MediaImage.js";
 import { MessageBubbleRow } from "./MessageBubbleRow.js";
 import { StickerDrawer } from "./StickerDrawer.js";
@@ -24,7 +26,7 @@ export function ChatView() {
     setPanelOpen,
     pushToast,
   } = useHatoUi();
-  const { companionName, companionAvatarMediaId, connState, api } = useConnection();
+  const { companionName, companionAvatarMediaId, connState, api, bridge } = useConnection();
   const {
     messages,
     hasMoreMessages,
@@ -323,6 +325,32 @@ export function ChatView() {
               {uploading ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
             </button>
 
+            {bridge.system.captureScreen && (
+              <button
+                type="button"
+                aria-label="截图发送"
+                title="交互式截图"
+                disabled={uploading}
+                onClick={() => {
+                  void bridge.system
+                    .captureScreen?.()
+                    .then((shot) => {
+                      if (!shot) return;
+                      const file = new File([shot.bytes as Uint8Array<ArrayBuffer>], shot.filename, {
+                        type: shot.mimeType,
+                      });
+                      return handleUploadFiles([file]);
+                    })
+                    .catch((err) => {
+                      pushToast(err instanceof Error ? err.message : "截图失败", "danger");
+                    });
+                }}
+                className="flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-all duration-150 hover:bg-[var(--surface)] hover:text-[var(--text)] active:scale-95 disabled:opacity-50"
+              >
+                <Camera className="size-4" strokeWidth={1.7} />
+              </button>
+            )}
+
             <textarea
               ref={textareaRef}
               rows={1}
@@ -337,6 +365,12 @@ export function ChatView() {
               }}
               placeholder="消息"
               className="hato-scroll max-h-[132px] min-h-[24px] flex-1 resize-none bg-transparent py-1 text-[length:var(--hato-chat-font-size)] leading-snug text-[var(--text)] outline-none placeholder:text-[var(--text-muted)]"
+            />
+
+            <AudioRecorderButton
+              disabled={uploading}
+              onRecorded={(file) => void handleUploadFiles([file])}
+              onError={(msg) => pushToast(msg, "danger")}
             />
 
             <button

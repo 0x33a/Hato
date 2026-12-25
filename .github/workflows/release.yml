@@ -98,12 +98,20 @@ jobs:
             exit 1
           fi
 
-          for required_file in "package.json" "scripts/install.sh" "web/dist/index.html"; do
+          for required_file in "package.json" "scripts/install.sh" "web/dist/index.html" "app/dist/index.html" "packages/protocol/package.json"; do
             if [ ! -s "${PKG_DIR}/${required_file}" ]; then
               echo "Missing or empty core release artifact: ${PKG_DIR}/${required_file}" >&2
               exit 1
             fi
           done
+
+          if [ -f "scripts/migrate-app-v1.ts" ]; then
+            if [ ! -s "${PKG_DIR}/scripts/migrate-app-v1.ts" ]; then
+              echo "Missing or empty scripts/migrate-app-v1.ts in ${PKG_DIR}" >&2
+              exit 1
+            fi
+            (cd "$PKG_DIR" && bun scripts/migrate-app-v1.ts --help >/dev/null)
+          fi
 
           if [ ! -s "${PKG_DIR}/src/main.ts" ] && [ ! -s "${PKG_DIR}/dist/main.js" ]; then
             echo "Missing or empty application entrypoint (expected src/main.ts or dist/main.js) in ${PKG_DIR}" >&2

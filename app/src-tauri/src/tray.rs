@@ -3,16 +3,20 @@ use std::sync::Mutex;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
+pub const QUICK_ASK_WINDOW_LABEL: &str = "quick-ask";
 const MENU_SHOW_ID: &str = "show_hato";
+const MENU_QUICK_ASK_ID: &str = "quick_ask_hato";
 const MENU_QUIT_ID: &str = "quit_hato";
+const TRAY_ID: &str = "hato-tray";
 
 pub struct TrayState {
     close_to_tray: AtomicBool,
     current_shortcut: Mutex<Option<String>>,
+    quick_ask_shortcut: Mutex<Option<String>>,
 }
 
 impl Default for TrayState {
@@ -20,6 +24,7 @@ impl Default for TrayState {
         Self {
             close_to_tray: AtomicBool::new(true),
             current_shortcut: Mutex::new(None),
+            quick_ask_shortcut: Mutex::new(None),
         }
     }
 }
@@ -54,16 +59,76 @@ pub fn toggle_main_window(app: &AppHandle) {
     }
 }
 
+pub fn hide_quick_ask_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(QUICK_ASK_WINDOW_LABEL) {
+        let _ = win.hide();
+    }
+}
+
+pub fn toggle_quick_ask_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(QUICK_ASK_WINDOW_LABEL) {
+        let visible = win.is_visible().unwrap_or(false);
+        let focused = win.is_focused().unwrap_or(false);
+        if visible && focused {
+            let _ = win.hide();
+        } else {
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+        return Ok(());
+    }
+
+    let win = WebviewWindowBuilder::new(
+        app,
+        QUICK_ASK_WINDOW_LABEL,
+        WebviewUrl::App("index.html?mode=quick-ask".into()),
+    )
+    .title("快速提问")
+    .inner_size(560.0, 82.0)
+    .center()
+    .decorations(false)
+    .always_on_top(true)
+    .resizable(false)
+    .skip_taskbar(true)
+    .focused(true)
+    .build()
+    .map_err(|e| format!("Failed to create Quick Ask window: {e}"))?;
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
+pub fn set_unread_badge(app: &AppHandle, count: u32) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let badge = if count == 0 { None } else { Some(count as i64) };
+        let _ = win.set_badge_count(badge);
+    }
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let tooltip = if count == 0 {
+            "Hato".to_string()
+        } else {
+            format!("Hato（{count} 条未读）")
+        };
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+    Ok(())
+}
+
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, MENU_SHOW_ID, "显示 Hato", true, None::<&str>)?;
+    let quick_ask_item = MenuItem::with_id(app, MENU_QUICK_ASK_ID, "快速提问", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, "退出 Hato", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+    let menu = Menu::with_items(app, &[&show_item, &quick_ask_item, &quit_item])?;
 
-    let mut builder = TrayIconBuilder::with_id("hato-tray")
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
+        .tooltip("Hato")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_SHOW_ID => show_main_window(app),
+            MENU_QUICK_ASK_ID => {
+                let _ = toggle_quick_ask_window(app);
+            }
             MENU_QUIT_ID => app.exit(0),
             _ => {}
         })
@@ -125,6 +190,34 @@ pub fn set_global_shortcut(
                 }
             })
             .map_err(|e| format!("Failed to register global shortcut '{accel}': {e}"))?;
+        *current = Some(accel);
+    }
+
+    Ok(())
+}
+
+pub fn set_quick_ask_shortcut(
+    app: &AppHandle,
+    state: &TrayState,
+    accelerator: Option<String>,
+) -> Result<(), String> {
+    let mut current = state
+        .quick_ask_shortcut
+        .lock()
+        .map_err(|_| "Quick Ask shortcut state lock poisoned".to_string())?;
+
+    if let Some(prev) = current.take() {
+        let _ = app.global_shortcut().unregister(prev.as_str());
+    }
+
+    if let Some(accel) = accelerator.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        app.global_shortcut()
+            .on_shortcut(accel.as_str(), |app, _shortcut, event| {
+                if event.state() == ShortcutState::Pressed {
+                    let _ = toggle_quick_ask_window(app);
+                }
+            })
+            .map_err(|e| format!("Failed to register Quick Ask shortcut '{accel}': {e}"))?;
         *current = Some(accel);
     }
 

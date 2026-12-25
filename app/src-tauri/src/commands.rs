@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
+use crate::capture::{self, CapturedImage};
 use crate::media_protocol;
 use crate::tray::{self, TrayState};
 use crate::vault::{
@@ -41,6 +42,51 @@ pub struct CloseToTrayInput {
 #[derive(Debug, Deserialize)]
 pub struct GlobalShortcutInput {
     pub accelerator: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BadgeCountInput {
+    pub count: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct QuickAskSubmitInput {
+    pub text: String,
+    #[serde(default)]
+    pub focus_main: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct QuickAskSubmitEvent {
+    text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+    pub notes: Option<String>,
+}
+
+fn parse_semver(raw: &str) -> (u64, u64, u64) {
+    let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+    let mut parts = cleaned
+        .split(['-', '+'])
+        .next()
+        .unwrap_or("")
+        .split('.')
+        .map(|s| s.parse::<u64>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn is_newer_semver(current: &str, latest: &str) -> bool {
+    parse_semver(latest) > parse_semver(current)
 }
 
 // 1. pqc_get_pairing_record () -> TauriPairingRecord | null
@@ -174,4 +220,126 @@ pub fn system_set_global_shortcut(
     input: GlobalShortcutInput,
 ) -> Result<(), String> {
     tray::set_global_shortcut(&app, state.inner(), input.accelerator)
+}
+
+// 16. system_set_badge_count (input) -> null
+#[tauri::command]
+pub fn system_set_badge_count(app: AppHandle, input: BadgeCountInput) -> Result<(), String> {
+    tray::set_unread_badge(&app, input.count)
+}
+
+// 17. system_capture_screen () -> CapturedImage | null
+#[tauri::command]
+pub async fn system_capture_screen() -> Result<Option<CapturedImage>, String> {
+    tauri::async_runtime::spawn_blocking(capture::capture_screen_interactive)
+        .await
+        .map_err(|e| format!("截图任务异常: {e}"))?
+}
+
+// 18. system_toggle_quick_ask () -> null
+#[tauri::command]
+pub fn system_toggle_quick_ask(app: AppHandle) -> Result<(), String> {
+    tray::toggle_quick_ask_window(&app)
+}
+
+// 19. system_hide_quick_ask () -> null
+#[tauri::command]
+pub fn system_hide_quick_ask(app: AppHandle) -> Result<(), String> {
+    tray::hide_quick_ask_window(&app);
+    Ok(())
+}
+
+// 20. system_send_quick_ask (input) -> null
+#[tauri::command]
+pub fn system_send_quick_ask(app: AppHandle, input: QuickAskSubmitInput) -> Result<(), String> {
+    let text = input.text.trim().to_string();
+    if text.is_empty() {
+        return Ok(());
+    }
+    app.emit_to(
+        tray::MAIN_WINDOW_LABEL,
+        "hato://quick-ask-submit",
+        QuickAskSubmitEvent { text },
+    )
+    .map_err(|e| format!("发送快速提问失败: {e}"))?;
+    tray::hide_quick_ask_window(&app);
+    if input.focus_main {
+        tray::show_main_window(&app);
+    }
+    Ok(())
+}
+
+// 21. system_set_quick_ask_shortcut (input) -> null
+#[tauri::command]
+pub fn system_set_quick_ask_shortcut(
+    app: AppHandle,
+    state: State<'_, TrayState>,
+    input: GlobalShortcutInput,
+) -> Result<(), String> {
+    tray::set_quick_ask_shortcut(&app, state.inner(), input.accelerator)
+}
+
+// 22. system_check_update () -> UpdateCheckResult
+#[tauri::command]
+pub async fn system_check_update(app: AppHandle) -> Result<UpdateCheckResult, String> {
+    let current = app.package_info().version.to_string();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .user_agent(format!("Hato-Desktop/{current}"))
+        .build()
+        .map_err(|e| format!("创建更新检查客户端失败: {e}"))?;
+
+    let resp = client
+        .get("https://api.github.com/repos/peach0x33a/hato/releases/latest")
+        .send()
+        .await
+        .map_err(|e| format!("检查更新失败: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("检查更新返回 HTTP {}", resp.status().as_u16()));
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取更新信息失败: {e}"))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("解析更新信息失败: {e}"))?;
+
+    let tag = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&current);
+    let latest = tag.trim_start_matches(['v', 'V']).to_string();
+    let release_url = json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/peach0x33a/hato/releases/latest")
+        .to_string();
+    let notes = json
+        .get("body")
+        .and_then(|v| v.as_str())
+        .map(|s| s.chars().take(600).collect::<String>());
+
+    Ok(UpdateCheckResult {
+        has_update: is_newer_semver(&current, &latest),
+        current_version: current,
+        latest_version: latest,
+        release_url,
+        notes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_newer_semver;
+
+    #[test]
+    fn semver_comparison_handles_prefixes_and_prerelease() {
+        assert!(is_newer_semver("0.2.0", "v0.2.1"));
+        assert!(is_newer_semver("0.2.0", "0.3.0"));
+        assert!(is_newer_semver("0.2.0", "1.0.0"));
+        assert!(!is_newer_semver("0.2.0", "v0.2.0"));
+        assert!(!is_newer_semver("0.2.1", "0.2.0"));
+        assert!(!is_newer_semver("0.2.0", "v0.2.0-beta.1"));
+    }
 }

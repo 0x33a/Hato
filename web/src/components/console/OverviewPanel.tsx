@@ -28,6 +28,7 @@ import {
 } from "@/api";
 import { AgyUsageCard } from "@/components/console/AgyUsageCard";
 import { AppPairingCard } from "@/components/console/AppPairingCard";
+import { HatodOpsCard } from "@/components/console/HatodOpsCard";
 import { AnimatedBadge } from "@/components/motion/animated-badge";
 import { Button } from "@/components/motion/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/motion/card";
@@ -1013,6 +1014,7 @@ export function OverviewPanel({
       {overview?.runtime.agyActive && <AgyUsageCard variant="card" onToast={onToast} />}
 
       <AppPairingCard onToast={onToast} />
+      <HatodOpsCard onToast={onToast} />
       </div>
     </LayoutGroup>
   );

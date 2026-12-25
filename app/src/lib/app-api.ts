@@ -177,21 +177,26 @@ export class HatoAppApi {
     return res.media;
   }
 
-  async resolveMediaUrl(mediaId: string): Promise<string> {
-    const nativeUrl = this.bridge.media.resolveMediaUrl(mediaId);
+  async resolveMediaUrl(mediaId: string, opts?: { variant?: "thumb" | "orig" }): Promise<string> {
+    const nativeUrl = this.bridge.media.resolveMediaUrl(mediaId, opts);
     if (nativeUrl) {
       return nativeUrl;
     }
+    const query = opts?.variant === "thumb" ? "?variant=thumb" : "";
     if (this.isSameOrigin && this.sameOriginCookieReady) {
-      return `${this.baseUrl}/api/app/v1/media/${encodeURIComponent(mediaId)}`;
+      return `${this.baseUrl}/api/app/v1/media/${encodeURIComponent(mediaId)}${query}`;
     }
-    const cached = this.blobCache.get(mediaId);
+    const cacheKey = opts?.variant === "thumb" ? `${mediaId}__thumb` : mediaId;
+    const cached = this.blobCache.get(cacheKey);
     if (cached) return cached;
     const token = this.getToken();
     if (!token) throw new Error("会话未就绪");
-    const res = await fetch(`${this.baseUrl}/api/app/v1/media/${encodeURIComponent(mediaId)}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const res = await fetch(
+      `${this.baseUrl}/api/app/v1/media/${encodeURIComponent(mediaId)}${query}`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      },
+    );
     if (!res.ok) throw new Error(`媒体加载失败（HTTP ${res.status}）`);
     const url = URL.createObjectURL(await res.blob());
     if (this.blobCache.size > 120) {
@@ -201,7 +206,7 @@ export class HatoAppApi {
         this.blobCache.delete(oldest);
       }
     }
-    this.blobCache.set(mediaId, url);
+    this.blobCache.set(cacheKey, url);
     return url;
   }
 

@@ -33,8 +33,9 @@ else
   echo "[release] 2/4 运行自动化测试..."
   bun test --timeout 20000 tests/
 
-  echo "[release] 3/4 构建 Web Console..."
+  echo "[release] 3/4 构建 Web Console 与 Hato App..."
   bun --bun run build:web
+  bun --bun run build:app
 fi
 
 echo "[release] 4/4 组装发行版文件并生成校验..."
@@ -42,11 +43,17 @@ if [[ ! -s "${ROOT_DIR}/web/dist/index.html" ]]; then
   echo "[release] 错误: 缺少 web/dist/index.html 构建产物，请先运行 bun run build:web 或取消 HATO_PACK_SKIP_CHECKS=1" >&2
   exit 1
 fi
+if [[ ! -s "${ROOT_DIR}/app/dist/index.html" ]]; then
+  echo "[release] 错误: 缺少 app/dist/index.html 构建产物，请先运行 bun run build:app 或取消 HATO_PACK_SKIP_CHECKS=1" >&2
+  exit 1
+fi
 PKG_DIR="${STAGE_DIR}/hato-${TAG}"
-mkdir -p "${PKG_DIR}/config" "${PKG_DIR}/scripts" "${PKG_DIR}/web"
+mkdir -p "${PKG_DIR}/config" "${PKG_DIR}/scripts" "${PKG_DIR}/web" "${PKG_DIR}/app" "${PKG_DIR}/packages"
 
 cp -R "${ROOT_DIR}/src" "${PKG_DIR}/src"
 cp -R "${ROOT_DIR}/web/dist" "${PKG_DIR}/web/dist"
+cp -R "${ROOT_DIR}/app/dist" "${PKG_DIR}/app/dist"
+cp -R "${ROOT_DIR}/packages/protocol" "${PKG_DIR}/packages/protocol"
 cp -R "${ROOT_DIR}/prompts" "${PKG_DIR}/prompts"
 
 cp "${ROOT_DIR}/package.json" "${PKG_DIR}/package.json"
@@ -70,13 +77,19 @@ if [[ -f "${ROOT_DIR}/scripts/backfill-memory-endpoints.ts" ]]; then
   cp "${ROOT_DIR}/scripts/backfill-memory-endpoints.ts" "${PKG_DIR}/scripts/backfill-memory-endpoints.ts"
   chmod +x "${PKG_DIR}/scripts/backfill-memory-endpoints.ts"
 fi
+if [[ -f "${ROOT_DIR}/scripts/migrate-app-v1.ts" ]]; then
+  cp "${ROOT_DIR}/scripts/migrate-app-v1.ts" "${PKG_DIR}/scripts/migrate-app-v1.ts"
+  chmod +x "${PKG_DIR}/scripts/migrate-app-v1.ts"
+fi
 cp "${ROOT_DIR}/scripts/memory-maintenance.ts" "${PKG_DIR}/scripts/memory-maintenance.ts"
 chmod +x "${PKG_DIR}/scripts/memory-maintenance.ts" "${PKG_DIR}/src/cli/hato.ts"
 
-if [[ -f "${ROOT_DIR}/docs/architecture.md" ]]; then
-  mkdir -p "${PKG_DIR}/docs"
-  cp "${ROOT_DIR}/docs/architecture.md" "${PKG_DIR}/docs/architecture.md"
-fi
+for doc_file in "docs/architecture.md" "docs/app-architecture.md" "docs/app-deployment.md"; do
+  if [[ -f "${ROOT_DIR}/${doc_file}" ]]; then
+    mkdir -p "${PKG_DIR}/docs"
+    cp "${ROOT_DIR}/${doc_file}" "${PKG_DIR}/${doc_file}"
+  fi
+done
 
 mkdir -p "$RELEASE_DIR"
 COPYFILE_DISABLE=1 tar -czf "${RELEASE_DIR}/${ARCHIVE_NAME}" -C "$STAGE_DIR" "hato-${TAG}"
