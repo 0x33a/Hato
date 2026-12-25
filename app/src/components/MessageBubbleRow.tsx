@@ -96,6 +96,14 @@ export function MessageBubbleRow({ message, showTimestamp }: MessageBubbleRowPro
               isUser ? "items-end" : "items-start"
             }`}
           >
+            {isUser && channelBadge && (
+              <span
+                title={`来自 ${channelBadge}`}
+                className="mr-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)]/80 px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--text-muted)]"
+              >
+                {channelBadge}
+              </span>
+            )}
             {message.reply_to && (
               <div className="max-w-full truncate rounded-xl border border-[var(--border)] bg-[var(--panel)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
                 引用：{message.reply_to.preview}
@@ -153,15 +161,6 @@ export function MessageBubbleRow({ message, showTimestamp }: MessageBubbleRowPro
               </div>
             )}
           </div>
-
-          {isUser && channelBadge && (
-            <span
-              title={`来自 ${channelBadge}`}
-              className="mb-1 shrink-0 rounded-md border border-[var(--border)] bg-[var(--surface)]/80 px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--text-muted)]"
-            >
-              {channelBadge}
-            </span>
-          )}
 
           {/* Hover actions (strictly compact within row height) */}
           <div className="mb-1 hidden shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 md:flex">
