@@ -1,0 +1,138 @@
+@import "tailwindcss";
+
+:root,
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #141415;
+  --rail: #161618;
+  --panel: #19191b;
+  --surface: #202022;
+  --surface-elevated: #252528;
+  --border: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --border-dashed: rgba(255, 255, 255, 0.18);
+  --text: #ecece9;
+  --text-secondary: #9c9ca1;
+  --text-muted: #6e6e75;
+  --user-bg: #26645f;
+  --user-bg-hover: #2e756f;
+  --user-text: #eff7f6;
+  --accent: #5bb5ac;
+  --accent-soft: rgba(91, 181, 172, 0.14);
+  --accent-border: rgba(91, 181, 172, 0.34);
+  --amber: #d9a13b;
+  --amber-soft: rgba(217, 161, 59, 0.12);
+  --amber-border: rgba(217, 161, 59, 0.34);
+  --danger: #e06464;
+  --danger-soft: rgba(224, 100, 100, 0.12);
+  --ok: #78b894;
+  --glass: rgba(26, 26, 28, 0.78);
+  --glass-border: rgba(255, 255, 255, 0.1);
+  --shadow-float: 0 10px 30px rgba(0, 0, 0, 0.38);
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --canvas: #f7f7f5;
+  --rail: #efefed;
+  --panel: #f2f2ef;
+  --surface: #ffffff;
+  --surface-elevated: #ffffff;
+  --border: rgba(20, 20, 18, 0.08);
+  --border-strong: rgba(20, 20, 18, 0.16);
+  --border-dashed: rgba(20, 20, 18, 0.22);
+  --text: #1b1b19;
+  --text-secondary: #5b5b57;
+  --text-muted: #84847f;
+  --user-bg: #2b6e68;
+  --user-bg-hover: #225954;
+  --user-text: #ffffff;
+  --accent: #2b6e68;
+  --accent-soft: rgba(43, 110, 104, 0.1);
+  --accent-border: rgba(43, 110, 104, 0.3);
+  --amber: #a66a12;
+  --amber-soft: rgba(166, 106, 18, 0.1);
+  --amber-border: rgba(166, 106, 18, 0.32);
+  --danger: #c43d3d;
+  --danger-soft: rgba(196, 61, 61, 0.1);
+  --ok: #2d7a56;
+  --glass: rgba(247, 247, 245, 0.82);
+  --glass-border: rgba(20, 20, 18, 0.09);
+  --shadow-float: 0 10px 28px rgba(20, 20, 18, 0.12);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: var(--canvas);
+    color: var(--text);
+    font-family:
+      -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB",
+      "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+    line-height: 1.56;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  ::selection {
+    background: var(--accent-soft);
+    color: var(--text);
+  }
+}
+
+.hato-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.hato-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.hato-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.hato-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+.hato-glass {
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.hato-ease {
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
