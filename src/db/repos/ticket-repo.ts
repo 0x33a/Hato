@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, lt, lte, or, type SQL } from "drizzle-orm";
 import type { ChannelName, InboundAttachment } from "../../gateway/types.js";
+import { logWarn, summarizeError } from "../../utils/logger.js";
 import type { HatoDb } from "../client.js";
 import { rawMessages, runtimeSettings, tickets } from "../schema.js";
 import {
@@ -9,11 +10,36 @@ import {
   type RawMessageRecord,
 } from "./types.js";
 
+export type TicketChangeEvent = {
+  kind: "created" | "updated";
+  ticket: typeof tickets.$inferSelect & { revision: number };
+  previousStatus?: string;
+};
+
 /**
  * Manages background delegation / confirmation tickets and monotonic ticket revision counters.
  */
 export class TicketRepo {
+  private readonly ticketListeners = new Set<(ev: TicketChangeEvent) => void>();
+
   constructor(private readonly db: HatoDb) {}
+
+  subscribeTicketChange(listener: (ev: TicketChangeEvent) => void): () => void {
+    this.ticketListeners.add(listener);
+    return () => {
+      this.ticketListeners.delete(listener);
+    };
+  }
+
+  private notifyTicketChange(ev: TicketChangeEvent): void {
+    for (const listener of this.ticketListeners) {
+      try {
+        listener(ev);
+      } catch (err) {
+        logWarn("DB", `ticket change listener failed: ${summarizeError(err)}`);
+      }
+    }
+  }
 
   private ticketRevisionKey(ticketId: string): string {
     return `ticket_revision:${ticketId}`;
@@ -232,7 +258,9 @@ export class TicketRepo {
         .run();
       this.writeTicketRevision(id, 1, tx);
     });
-    return this.getTicket(id)!;
+    const created = this.getTicket(id)!;
+    this.notifyTicketChange({ kind: "created", ticket: created });
+    return created;
   }
 
   getTicket(ticketId: string) {
@@ -264,6 +292,10 @@ export class TicketRepo {
       workspaceExpiresAt: number | null;
     }>,
   ) {
+    const previousStatus =
+      patch.status !== undefined && this.ticketListeners.size > 0
+        ? this.db.select({ status: tickets.status }).from(tickets).where(eq(tickets.id, ticketId)).get()?.status
+        : undefined;
     this.db.transaction((tx) => {
       const updated = tx
         .update(tickets)
@@ -278,7 +310,11 @@ export class TicketRepo {
         this.bumpTicketRevision(ticketId, tx);
       }
     });
-    return this.getTicket(ticketId);
+    const next = this.getTicket(ticketId);
+    if (next) {
+      this.notifyTicketChange({ kind: "updated", ticket: next, previousStatus });
+    }
+    return next;
   }
 
   updateTicketIfStatus(
@@ -300,7 +336,7 @@ export class TicketRepo {
     }>,
   ) {
     if (expectedStatuses.length === 0) return null;
-    return this.db.transaction((tx) => {
+    const result = this.db.transaction((tx) => {
       const updated =
         tx
           .update(tickets)
@@ -315,6 +351,10 @@ export class TicketRepo {
       const revision = this.bumpTicketRevision(ticketId, tx);
       return { ...updated, revision };
     });
+    if (result) {
+      this.notifyTicketChange({ kind: "updated", ticket: result });
+    }
+    return result;
   }
 
   transitionTicketStatus(
@@ -355,7 +395,11 @@ export class TicketRepo {
           : eq(tickets.resultJson, params.expectedResultJson),
       );
     }
-    return this.db.transaction((tx) => {
+    const previousStatus =
+      this.ticketListeners.size > 0
+        ? this.db.select({ status: tickets.status }).from(tickets).where(eq(tickets.id, ticketId)).get()?.status
+        : undefined;
+    const result = this.db.transaction((tx) => {
       const updated =
         tx
           .update(tickets)
@@ -371,6 +415,10 @@ export class TicketRepo {
       const revision = this.bumpTicketRevision(ticketId, tx);
       return { ...updated, revision };
     });
+    if (result) {
+      this.notifyTicketChange({ kind: "updated", ticket: result, previousStatus });
+    }
+    return result;
   }
 
   claimNeedsInputTicket(params: {

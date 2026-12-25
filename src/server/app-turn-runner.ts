@@ -20,6 +20,8 @@ import type { IPersonaRuntime } from "../persona/runtime-interface.js";
 import type { StickerStore } from "../stickers/store.js";
 import { logWarn, summarizeError } from "../utils/logger.js";
 import type { AppEventHub } from "../app-sync/event-hub.js";
+import type { LiveTurnBridge, LiveTurnHandle } from "../app-sync/live-turn-bridge.js";
+import { createAuditedPhotoSender } from "../app-sync/omnichannel-projector.js";
 import { toAppMediaRef, toAppMessage } from "../app-sync/mappers.js";
 
 import { AppApiError } from "./app-http-utils.js";
@@ -39,6 +41,8 @@ export interface AppTurnRunnerDeps {
     text: string,
   ) => Promise<{ handled: boolean; reply?: string }>;
   eventHub: AppEventHub;
+  liveTurnBridge?: LiveTurnBridge;
+  dataDir?: string;
   broadcastEphemeral: (frame: ServerEphemeralFrame) => void;
 }
 
@@ -54,17 +58,17 @@ const IDEMPOTENCY_MAX_ENTRIES = 500;
 
 export class AppTurnRunner {
   private readonly idempotency = new Map<string, CachedSendResult>();
-  private activeTurn: { snapshot: ActiveTurnSnapshot; controller: AbortController } | null = null;
+  private activeTurn: { turnId: string; controller: AbortController; handle?: LiveTurnHandle } | null = null;
 
   constructor(private readonly deps: AppTurnRunnerDeps) {}
 
   getActiveTurn(): ActiveTurnSnapshot | null {
-    return this.activeTurn ? { ...this.activeTurn.snapshot } : null;
+    return this.deps.liveTurnBridge?.getActiveTurn() ?? null;
   }
 
   getPresenceStatus(hasActiveTasks = false): PresenceStatus {
-    if (this.activeTurn) {
-      return this.activeTurn.snapshot.phase === "thinking" ? "thinking" : "working";
+    if (this.deps.liveTurnBridge) {
+      return this.deps.liveTurnBridge.getPresenceStatus(hasActiveTasks);
     }
     return hasActiveTasks ? "working" : "online";
   }
@@ -144,6 +148,7 @@ export class AppTurnRunner {
       attachments.push({
         kind: attKind,
         localPath: media.localPath,
+        mediaId: media.id,
         mimeType: media.mimeType,
         summary: media.filename,
       });
@@ -272,7 +277,7 @@ export class AppTurnRunner {
             createdAt: batch.firstTimestampMs,
           });
           if (handled.reply?.trim()) {
-            const assistantRec = this.deps.repo.appendRawMessage({
+            this.deps.repo.appendRawMessage({
               canonicalUserId,
               channel: "app",
               role: "assistant",
@@ -280,14 +285,6 @@ export class AppTurnRunner {
               createdAt: Date.now(),
             });
             this.deps.getPersonaRuntime().refreshTranscriptFromDb();
-            this.deps.eventHub.publish(canonicalUserId, {
-              type: "message.created",
-              thread_id: userMessage.thread_id,
-              message: toAppMessage(assistantRec, {
-                appRepo: this.deps.repo.app,
-                bubbleCfg: this.getBubbleCfg(),
-              }),
-            });
           }
           return;
         }
@@ -316,73 +313,92 @@ export class AppTurnRunner {
           this.deps.repo.listRecentMessages(canonicalUserId, 20).map((m) => m.id),
         );
 
-        const snapshot: ActiveTurnSnapshot = {
-          turn_id: turnId,
-          thread_id: userMessage.thread_id,
-          origin_channel: "app",
-          trigger_msg_id: userMessage.id,
-          phase: "thinking",
-          label: "思考中…",
-          committed_bubbles: [],
-          streaming_bubble: "",
-        };
-        this.activeTurn = { snapshot, controller };
+        const liveTurn = this.deps.liveTurnBridge?.beginTurn({
+          turnId,
+          threadId: userMessage.thread_id,
+          originChannel: "app",
+          triggerMsgId: userMessage.id,
+          initialLabel: "思考中…",
+        });
+        this.activeTurn = { turnId, controller, handle: liveTurn };
 
-        this.deps.broadcastEphemeral({
-          type: "presence.state",
-          status: "thinking",
-          detail_text: snapshot.label,
-        });
-        this.deps.broadcastEphemeral({
-          type: "turn.started",
-          turn_id: turnId,
-          thread_id: snapshot.thread_id,
-          origin_channel: "app",
-          trigger_msg_id: userMessage.id,
-        });
-        this.deps.broadcastEphemeral({
-          type: "turn.status",
-          turn_id: turnId,
-          phase: "thinking",
-          label: snapshot.label,
-        });
+        if (!liveTurn) {
+          this.deps.broadcastEphemeral({
+            type: "presence.state",
+            status: "thinking",
+            detail_text: "思考中…",
+          });
+          this.deps.broadcastEphemeral({
+            type: "turn.started",
+            turn_id: turnId,
+            thread_id: userMessage.thread_id,
+            origin_channel: "app",
+            trigger_msg_id: userMessage.id,
+          });
+          this.deps.broadcastEphemeral({
+            type: "turn.status",
+            turn_id: turnId,
+            phase: "thinking",
+            label: "思考中…",
+          });
+        }
 
         try {
+          const committedBubbles: string[] = [];
+          const sendPhotoToUser = this.deps.dataDir
+            ? createAuditedPhotoSender({
+                repo: this.deps.repo,
+                dataDir: this.deps.dataDir,
+                canonicalUserId,
+                channel: "app",
+              })
+            : undefined;
           const output = await this.deps
             .getPersonaRuntime()
             .handleUserBatch(batch, modelImages, {
               signal: controller.signal,
+              ...(sendPhotoToUser ? { sendPhotoToUser } : {}),
+              onTextDelta: (delta) => liveTurn?.pushDelta(delta),
+              onActivityPhase: (phase, label) => liveTurn?.setPhase(phase, label),
               sendBubblesToUser: async (earlyBubbles) => {
                 for (const text of earlyBubbles) {
                   if (!text.trim()) continue;
-                  const idx = snapshot.committed_bubbles.length;
-                  snapshot.committed_bubbles.push(text);
-                  snapshot.phase = "replying";
-                  this.deps.broadcastEphemeral({
-                    type: "turn.bubble_commit",
-                    turn_id: turnId,
-                    bubble_index: idx,
-                    text,
-                  });
+                  const idx = committedBubbles.length;
+                  committedBubbles.push(text);
+                  if (liveTurn) {
+                    liveTurn.commitBubble(text);
+                  } else {
+                    this.deps.broadcastEphemeral({
+                      type: "turn.bubble_commit",
+                      turn_id: turnId,
+                      bubble_index: idx,
+                      text,
+                    });
+                  }
                 }
               },
             });
 
           if (output.abortedByStop || controller.signal.aborted) {
-            this.deps.broadcastEphemeral({ type: "turn.aborted", turn_id: turnId });
+            if (liveTurn) liveTurn.abort();
+            else this.deps.broadcastEphemeral({ type: "turn.aborted", turn_id: turnId });
             return;
           }
 
           const finalBubbles = output.bubbles.filter((b) => b.trim().length > 0);
-          for (let i = snapshot.committed_bubbles.length; i < finalBubbles.length; i++) {
+          for (let i = committedBubbles.length; i < finalBubbles.length; i++) {
             const text = finalBubbles[i]!;
-            snapshot.committed_bubbles.push(text);
-            this.deps.broadcastEphemeral({
-              type: "turn.bubble_commit",
-              turn_id: turnId,
-              bubble_index: i,
-              text,
-            });
+            committedBubbles.push(text);
+            if (liveTurn) {
+              liveTurn.commitBubble(text);
+            } else {
+              this.deps.broadcastEphemeral({
+                type: "turn.bubble_commit",
+                turn_id: turnId,
+                bubble_index: i,
+                text,
+              });
+            }
           }
 
           const afterMessages = this.deps.repo
@@ -391,17 +407,7 @@ export class AppTurnRunner {
 
           let finalMsgId: string | undefined;
           if (afterMessages.length > 0) {
-            for (const msg of afterMessages) {
-              finalMsgId = msg.id;
-              this.deps.eventHub.publish(canonicalUserId, {
-                type: "message.created",
-                thread_id: snapshot.thread_id,
-                message: toAppMessage(msg, {
-                  appRepo: this.deps.repo.app,
-                  bubbleCfg: this.getBubbleCfg(),
-                }),
-              });
-            }
+            finalMsgId = afterMessages[afterMessages.length - 1]!.id;
           } else if (finalBubbles.length > 0 && !output.silent) {
             const saved = this.deps.repo.appendRawMessage({
               canonicalUserId,
@@ -411,40 +417,43 @@ export class AppTurnRunner {
               createdAt: Date.now(),
             });
             finalMsgId = saved.id;
-            this.deps.eventHub.publish(canonicalUserId, {
-              type: "message.created",
-              thread_id: snapshot.thread_id,
-              message: toAppMessage(saved, {
-                appRepo: this.deps.repo.app,
-                bubbleCfg: this.getBubbleCfg(),
-              }),
-            });
           }
 
-          this.deps.broadcastEphemeral({
-            type: "turn.finished",
-            turn_id: turnId,
-            ...(finalMsgId ? { final_msg_id: finalMsgId } : {}),
-          });
-        } catch (err) {
-          if (controller.signal.aborted) {
-            this.deps.broadcastEphemeral({ type: "turn.aborted", turn_id: turnId });
+          if (liveTurn) {
+            liveTurn.finish(finalMsgId);
           } else {
             this.deps.broadcastEphemeral({
-              type: "turn.error",
+              type: "turn.finished",
               turn_id: turnId,
-              message: summarizeError(err),
-              retryable: true,
+              ...(finalMsgId ? { final_msg_id: finalMsgId } : {}),
             });
           }
+        } catch (err) {
+          if (controller.signal.aborted) {
+            if (liveTurn) liveTurn.abort();
+            else this.deps.broadcastEphemeral({ type: "turn.aborted", turn_id: turnId });
+          } else {
+            const msg = summarizeError(err);
+            if (liveTurn) liveTurn.fail(msg, true);
+            else {
+              this.deps.broadcastEphemeral({
+                type: "turn.error",
+                turn_id: turnId,
+                message: msg,
+                retryable: true,
+              });
+            }
+          }
         } finally {
-          if (this.activeTurn?.snapshot.turn_id === turnId) {
+          if (this.activeTurn?.turnId === turnId) {
             this.activeTurn = null;
           }
-          this.deps.broadcastEphemeral({
-            type: "presence.state",
-            status: "online",
-          });
+          if (!liveTurn) {
+            this.deps.broadcastEphemeral({
+              type: "presence.state",
+              status: "online",
+            });
+          }
         }
       });
     } finally {
@@ -456,13 +465,17 @@ export class AppTurnRunner {
     if (!this.activeTurn) {
       return { ok: false, turnId, status: "not_found" };
     }
-    if (turnId !== "active" && this.activeTurn.snapshot.turn_id !== turnId) {
+    if (turnId !== "active" && this.activeTurn.turnId !== turnId) {
       return { ok: false, turnId, status: "not_found" };
     }
-    const stoppedId = this.activeTurn.snapshot.turn_id;
+    const stoppedId = this.activeTurn.turnId;
     this.activeTurn.controller.abort();
     this.deps.getPersonaRuntime().abortActiveTurn(canonicalUserId);
-    this.deps.broadcastEphemeral({ type: "turn.aborted", turn_id: stoppedId });
+    if (this.activeTurn.handle) {
+      this.activeTurn.handle.abort();
+    } else {
+      this.deps.broadcastEphemeral({ type: "turn.aborted", turn_id: stoppedId });
+    }
     return { ok: true, turnId: stoppedId, status: "aborted" };
   }
 

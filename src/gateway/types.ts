@@ -14,6 +14,7 @@ export interface InboundAttachment {
   filename?: string;
   mimeType?: string;
   localPath?: string;
+  mediaId?: string;
   summary?: string;
   tgFileId?: string;
   tgFileUniqueId?: string;

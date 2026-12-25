@@ -126,35 +126,63 @@ export function filterPendingAutoArtifacts(params: {
 export async function deliverTicketFiles(params: {
   ticketId: string;
   canonicalUserId: string;
-  outbound: { channel: "tg" | "qq"; targetId: string; adapter: Pick<ChannelAdapter, "sendFile"> };
+  outbound: { channel: "tg" | "qq"; targetId: string; adapter: Pick<ChannelAdapter, "sendFile"> } | null;
   artifacts: readonly ResultArtifact[];
   confirmationService: Pick<ConfirmationService, "requestConfirm">;
-}): Promise<void> {
-  const { ticketId, canonicalUserId, outbound, artifacts, confirmationService } = params;
-  const channelLabel = outbound.channel.toUpperCase();
+  repo?: Pick<import("../db/repo.js").HatoRepository, "appendRawMessage">;
+}): Promise<number> {
+  const { ticketId, canonicalUserId, outbound, artifacts, confirmationService, repo } = params;
+  const deliveryChannel = outbound ? outbound.channel : "app";
+  const channelLabel = deliveryChannel.toUpperCase();
+  let deliveredCount = 0;
   for (const artifact of artifacts) {
     try {
       if (artifact.sensitive || isSensitiveEnvFilePath(artifact.path) || isSensitiveEnvFilePath(artifact.filename)) {
         await confirmationService.requestConfirm({
           canonicalUserId,
-          channel: outbound.channel,
+          channel: deliveryChannel,
           kind: "send_env_file",
           briefTitle: `确认发送敏感文件: ${artifact.filename}`,
           progressNote: "等待主人确认外发敏感文件",
           promptText: `工单 ${ticketId} 产出敏感文件 ${artifact.filename}（${artifact.path}，目标通道：${channelLabel}）。请确认是否允许发送该敏感文件。`,
           payload: {
             kind: "send_env_file",
-            channel: outbound.channel,
+            channel: deliveryChannel,
             strictChannel: true,
-            targetId: outbound.targetId,
+            ...(outbound ? { targetId: outbound.targetId } : {}),
             path: artifact.path,
           },
         });
       } else {
-        await outbound.adapter.sendFile?.(outbound.targetId, artifact.path, artifact.filename);
+        if (outbound) {
+          await outbound.adapter.sendFile?.(outbound.targetId, artifact.path, artifact.filename);
+        }
+        const lower = artifact.filename.toLowerCase();
+        const kind = /\.(png|jpe?g|webp|gif)$/.test(lower)
+          ? "image"
+          : /\.(mp3|wav|ogg|m4a)$/.test(lower)
+            ? "audio"
+            : "file";
+        repo?.appendRawMessage({
+          canonicalUserId,
+          channel: deliveryChannel,
+          role: "assistant",
+          content: "",
+          attachments: [
+            {
+              kind,
+              localPath: artifact.path,
+              filename: artifact.filename,
+              summary: artifact.filename,
+            },
+          ],
+          createdAt: Date.now(),
+        });
+        deliveredCount += 1;
       }
     } catch (err) {
       logWarn(channelLabel, `failed to deliver artifact ${artifact.filename}: ${summarizeError(err)}`);
     }
   }
+  return deliveredCount;
 }

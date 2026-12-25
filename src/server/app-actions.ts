@@ -58,12 +58,16 @@ export async function executeConfirmRespond(params: {
     requireConfirmToken: true,
   });
   const outcome = mapConfirmOutcome(result.outcome);
-  params.eventHub.publish(params.canonicalUserId, {
-    type: "confirm.resolved",
-    ticket_id: params.ticketId,
-    outcome,
-    summary: result.message,
-  });
+  // Only publish confirm.resolved directly when the ticket didn't transition in DB
+  // (e.g. expired/failed); real status transitions are projected by AppOmnichannelProjector.
+  if (outcome === "expired" || outcome === "failed") {
+    params.eventHub.publish(params.canonicalUserId, {
+      type: "confirm.resolved",
+      ticket_id: params.ticketId,
+      outcome,
+      summary: result.message,
+    });
+  }
   return {
     ok: outcome === "approved" || outcome === "cancelled",
     outcome,
@@ -86,13 +90,6 @@ export async function executeTaskAbort(params: {
     return { ok: false, message: "Ticket stop handler not configured" };
   }
   const result = await handler(params.canonicalUserId, params.ticketId);
-  const updated = params.business.repo.getTicket(params.ticketId);
-  if (updated) {
-    params.eventHub.publish(params.canonicalUserId, {
-      type: "task.card.upsert",
-      task: toAppTaskCard(updated),
-    });
-  }
   return {
     ok: result.outcome !== "not_found" && result.outcome !== "non_cancellable",
     outcome: result.outcome,

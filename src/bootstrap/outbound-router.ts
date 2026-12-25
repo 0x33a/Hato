@@ -62,6 +62,7 @@ export function createOutboundRouter(deps: OutboundRouterDeps): OutboundRouter {
       preferredChannel,
       hatoConfig,
       lastActiveImChannel: deps.repo.getLastActiveImChannel(hatoConfig.owner.canonical_user_id),
+      lastActiveChannel: deps.repo.getLastActiveChannel(hatoConfig.owner.canonical_user_id),
       tg: { adapter: tgAdapter, targetId: resolveTgTarget() },
       qq: {
         adapter: qqAdapter,

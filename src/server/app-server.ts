@@ -16,6 +16,8 @@ import {
   type ServerEphemeralFrame,
 } from "@hato/protocol";
 import type { AppEventHub } from "../app-sync/event-hub.js";
+import { LiveTurnBridge } from "../app-sync/live-turn-bridge.js";
+import { AppOmnichannelProjector } from "../app-sync/omnichannel-projector.js";
 import { toAppDeviceSummary } from "../app-sync/mappers.js";
 import type { AppRepo } from "../db/repos/app-repo.js";
 import { summarizeError } from "../utils/logger.js";
@@ -67,6 +69,7 @@ export interface AppServerOptions {
   getPendingTakeover?: () => boolean;
   business?: AppBusinessDeps;
   mediaMaxUploadMb?: number;
+  liveTurnBridge?: LiveTurnBridge;
 }
 
 export class AppServer {
@@ -76,6 +79,8 @@ export class AppServer {
   private readonly allowedOrigins: readonly string[];
   private readonly sessionTtlMs: number;
   private readonly mediaMaxUploadMb: number;
+  private readonly liveTurnBridge: LiveTurnBridge;
+  private readonly projector: AppOmnichannelProjector | null;
   private readonly turnRunner: AppTurnRunner | null;
   private readonly wsHandler: AppWsHandler;
 
@@ -84,6 +89,24 @@ export class AppServer {
     this.allowedOrigins = opts.allowedOrigins ?? [];
     this.sessionTtlMs = opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
     this.mediaMaxUploadMb = opts.mediaMaxUploadMb ?? 25;
+    this.liveTurnBridge = opts.liveTurnBridge ?? new LiveTurnBridge();
+    this.liveTurnBridge.setBroadcaster((frame) => this.broadcastEphemeral(frame));
+
+    this.projector = opts.business
+      ? new AppOmnichannelProjector({
+          repo: opts.business.repo,
+          eventHub: opts.eventHub,
+          getBubbleCfg: () => {
+            const raw = opts.business!.getConfig().gateway.bubbles;
+            return {
+              enabled: raw.enabled,
+              maxPerTurn: raw.max_per_turn,
+              delimiter: raw.delimiter,
+            };
+          },
+        })
+      : null;
+    this.projector?.start();
 
     this.wsHandler = new AppWsHandler({
       canonicalUserId: opts.canonicalUserId,
@@ -114,9 +137,19 @@ export class AppServer {
           getStickerStore: () => opts.business?.getStickerService?.()?.getStore() ?? null,
           tryHandleConfirmText: opts.business.tryHandleConfirmText,
           eventHub: opts.eventHub,
+          liveTurnBridge: this.liveTurnBridge,
+          dataDir: opts.business.dataDir,
           broadcastEphemeral: (frame) => this.broadcastEphemeral(frame),
         })
       : null;
+  }
+
+  getLiveTurnBridge(): LiveTurnBridge {
+    return this.liveTurnBridge;
+  }
+
+  getProjector(): AppOmnichannelProjector | null {
+    return this.projector;
   }
 
   get port(): number {
@@ -146,6 +179,7 @@ export class AppServer {
 
   stop(closeActiveConnections = true): void {
     this.turnRunner?.stopAll();
+    this.projector?.stop();
     if (!this.server) return;
     this.wsHandler.closeAll();
     this.server.stop(closeActiveConnections);

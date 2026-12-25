@@ -1,12 +1,13 @@
+import { resolveOrRegisterLocalMedia } from "../app-sync/mappers.js";
 import type { ChannelName, HomeChannelPlatform, InboundAttachment } from "../gateway/types.js";
 import type { TraceStepRecord } from "../stats/metrics.js";
 import type { HatoDb } from "./client.js";
 import { AppRepo } from "./repos/app-repo.js";
 import { MemoryRepo } from "./repos/memory-repo.js";
-import { MessageRepo } from "./repos/message-repo.js";
+import { MessageRepo, type RawMessageChangeEvent } from "./repos/message-repo.js";
 import { OpenLoopRepo } from "./repos/open-loop-repo.js";
 import { SettingsRepo } from "./repos/settings-repo.js";
-import { TicketRepo } from "./repos/ticket-repo.js";
+import { TicketRepo, type TicketChangeEvent } from "./repos/ticket-repo.js";
 import { TraceRepo } from "./repos/trace-repo.js";
 import type {
   ActiveTicketsCursor,
@@ -51,10 +52,10 @@ export {
   type ConsumePairingResult,
 } from "./repos/app-repo.js";
 export { MemoryRepo } from "./repos/memory-repo.js";
-export { MessageRepo } from "./repos/message-repo.js";
+export { MessageRepo, type RawMessageChangeEvent } from "./repos/message-repo.js";
 export { OpenLoopRepo } from "./repos/open-loop-repo.js";
 export { SettingsRepo } from "./repos/settings-repo.js";
-export { TicketRepo } from "./repos/ticket-repo.js";
+export { TicketRepo, type TicketChangeEvent } from "./repos/ticket-repo.js";
 export { TraceRepo } from "./repos/trace-repo.js";
 
 /**
@@ -75,11 +76,34 @@ export class HatoRepository {
     this.settings = new SettingsRepo(this.db);
     this.tickets = new TicketRepo(this.db);
     this.openLoops = new OpenLoopRepo(this.db);
-    this.messages = new MessageRepo(this.db, this.settings, (uid) =>
-      this.traces.getLatestTurnTrace(uid),
+    this.messages = new MessageRepo(
+      this.db,
+      this.settings,
+      (uid) => this.traces.getLatestTurnTrace(uid),
+      ({ canonicalUserId, messageId, attachments }) =>
+        attachments.map((att) => {
+          if (att.mediaId || !att.localPath?.trim()) return att;
+          const ref = resolveOrRegisterLocalMedia(this.app, canonicalUserId, {
+            sourceType: "message",
+            sourceId: messageId,
+            localPath: att.localPath,
+            kind: att.kind === "sticker" ? "sticker" : undefined,
+            filename: att.filename,
+            mimeType: att.mimeType,
+          });
+          return ref ? { ...att, mediaId: ref.media_id } : att;
+        }),
     );
     this.traces = new TraceRepo(this.db, this.messages, this.tickets);
     this.memory = new MemoryRepo(this.db, this.settings, this.messages);
+  }
+
+  subscribeMessageChange(listener: (ev: RawMessageChangeEvent) => void): () => void {
+    return this.messages.subscribeMessageChange(listener);
+  }
+
+  subscribeTicketChange(listener: (ev: TicketChangeEvent) => void): () => void {
+    return this.tickets.subscribeTicketChange(listener);
   }
 
   subscribeTurnTrace(listener: (info: TurnTraceInsertedEvent) => void): () => void {

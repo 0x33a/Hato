@@ -86,6 +86,8 @@ export interface SubscribeTurnTelemetryParams {
   onToolStart?: (toolName: string) => void;
   onToolEnd?: (toolName: string, isError: boolean, result: unknown) => void;
   onAssistantMessageEnd?: (msg: AssistantMessage) => void;
+  onTextDelta?: (delta: string) => void;
+  onThinkingDelta?: () => void;
 }
 
 /**
@@ -130,6 +132,11 @@ export function subscribeTurnTelemetry(
         const nowPerf = performance.now();
         if (turnFirstDeltaPerf === null) turnFirstDeltaPerf = nowPerf;
         if (msgFirstDeltaPerf === null) msgFirstDeltaPerf = nowPerf;
+      }
+      if (sub.type === "text_delta" && sub.delta.length > 0) {
+        params.onTextDelta?.(sub.delta);
+      } else if (sub.type === "thinking_delta" && sub.delta.length > 0) {
+        params.onThinkingDelta?.();
       }
       return;
     }

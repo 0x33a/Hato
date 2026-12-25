@@ -217,17 +217,23 @@ export function toAppMessage(
     lookupReplyPreview?: (msgId: string) => string | null;
   },
 ): AppMessage {
+  // Pure read projection: media rows are registered at write time in MessageRepo / migration sidecar.
   const attachments: AppMediaRef[] = [];
+  let sourceMediaList: AppMediaRecord[] | null = null;
   for (const att of msg.attachments ?? []) {
+    if (typeof att.mediaId === "string" && att.mediaId.trim().length > 0) {
+      const rec = deps.appRepo.getMediaById(att.mediaId);
+      if (rec) {
+        attachments.push(toAppMediaRef(rec));
+        continue;
+      }
+    }
     if (typeof att.localPath === "string" && att.localPath.trim().length > 0) {
-      const ref = resolveOrRegisterLocalMedia(deps.appRepo, msg.canonicalUserId, {
-        sourceType: "message",
-        sourceId: msg.id,
-        localPath: att.localPath,
-        kind: att.kind === "sticker" ? "sticker" : undefined,
-        mimeType: att.mimeType,
-      });
-      if (ref) attachments.push(ref);
+      if (sourceMediaList === null) {
+        sourceMediaList = deps.appRepo.listMediaBySource(msg.canonicalUserId, "message", msg.id);
+      }
+      const existing = sourceMediaList.find((m) => m.localPath === att.localPath);
+      if (existing) attachments.push(toAppMediaRef(existing));
     }
   }
 
@@ -245,10 +251,15 @@ export function toAppMessage(
 
   const replyPreview =
     msg.replyToId && deps.lookupReplyPreview ? deps.lookupReplyPreview(msg.replyToId) : null;
+  const effectiveClientMsgId =
+    deps.clientMsgId ??
+    (msg.channel === "app" && msg.role === "user" && msg.platformMsgId
+      ? msg.platformMsgId
+      : undefined);
 
   return {
     id: msg.id,
-    ...(deps.clientMsgId ? { client_msg_id: deps.clientMsgId } : {}),
+    ...(effectiveClientMsgId ? { client_msg_id: effectiveClientMsgId } : {}),
     thread_id: "main",
     role,
     origin_channel: normalizeAppChannel(msg.channel),

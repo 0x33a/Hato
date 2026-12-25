@@ -209,6 +209,8 @@ export interface PersonaHandleUserBatchOptions {
   sendPhotoToUser?: SendPhotoToUserFn;
   sendBubblesToUser?: (bubbles: string[]) => Promise<void>;
   onRetryNotice?: (message: string, notice: LlmRetryNotice) => Promise<void>;
+  onTextDelta?: (delta: string) => void;
+  onActivityPhase?: (phase: "thinking" | "searching" | "drawing" | "working" | "replying", label: string) => void;
   shouldSuppressSend?: () => boolean;
   signal?: AbortSignal;
 }

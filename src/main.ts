@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { AppEventHub } from "./app-sync/event-hub.js";
+import { LiveTurnBridge } from "./app-sync/live-turn-bridge.js";
 import {
   createHotZoneCompaction,
   createTicketStopper,
@@ -145,6 +146,7 @@ async function main(): Promise<void> {
     join(dirname(resolve(hatoConfig.paths.sqlite)), "server-identity.key"),
   );
   const appEventHub = new AppEventHub(repo.app);
+  const liveTurnBridge = new LiveTurnBridge();
   const outboundRouter = createOutboundRouter({
     getConfig: () => hatoConfig,
     getTelegramAdapter: () => tgAdapter,
@@ -341,6 +343,22 @@ async function main(): Promise<void> {
       basename(payload.path),
       payload.caption,
     );
+    repo.appendRawMessage({
+      canonicalUserId,
+      channel: outbound.channel,
+      role: "assistant",
+      content: payload.text?.trim() || payload.caption?.trim() || "",
+      attachments: [
+        {
+          kind: "file",
+          localPath: payload.path,
+          filename: basename(payload.path),
+          summary: payload.caption?.trim() || basename(payload.path),
+        },
+      ],
+      createdAt: Date.now(),
+    });
+    personaRuntime.refreshTranscriptFromDb();
     return {
       ok: true,
       message: `已发送敏感文件到 ${outbound.channel.toUpperCase()}: ${basename(payload.path)}`,
@@ -388,6 +406,8 @@ async function main(): Promise<void> {
     ticketCoordinator,
     stickerService,
     memoryCurator,
+    liveTurnBridge,
+    dataDir: dirname(resolve(hatoConfig.paths.sqlite)),
   });
 
   let gateways: GatewaysController | null = null;
@@ -531,6 +551,10 @@ async function main(): Promise<void> {
     confirmationService,
     outboundRouter,
     narrationSentFilesByTarget,
+    dataDir: dirname(resolve(hatoConfig.paths.sqlite)),
+    publishFeedItem: (input) => {
+      appServer?.getProjector()?.publishFeedItem(input);
+    },
   });
 
   if (hatoConfig.gateway.telegram.enabled) {
@@ -704,6 +728,7 @@ async function main(): Promise<void> {
         appDistDir: resolve("app/dist"),
         appRepo: repo.app,
         eventHub: appEventHub,
+        liveTurnBridge,
         serverIdentity,
         mediaMaxUploadMb: appServerCfg.mediaMaxUploadMb,
         business: {
@@ -745,6 +770,9 @@ async function main(): Promise<void> {
     outboundRouter,
     getPersonaRuntime: () => personaRuntime,
     getTelegramAdapter: () => tgAdapter,
+    publishFeedItem: (input) => {
+      appServer?.getProjector()?.publishFeedItem(input);
+    },
   });
 
   let shuttingDown = false;

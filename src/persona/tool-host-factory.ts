@@ -205,6 +205,21 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
         } else {
           return { ok: false, message: `${outbound.channel.toUpperCase()} 网关不支持发送表情包` };
         }
+        deps.repo.appendRawMessage({
+          canonicalUserId,
+          channel: outbound.channel,
+          role: "assistant",
+          content: "",
+          attachments: [
+            {
+              kind: "sticker",
+              localPath: rec.localPath,
+              mimeType: rec.mimeType,
+              summary: rec.caption || basename(rec.localPath),
+            },
+          ],
+          createdAt: Date.now(),
+        });
         deps.stickerStore.recordUsed(canonicalUserId, rec.id);
         return {
           ok: true,
@@ -428,6 +443,14 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
         };
       }
       await outbound.adapter.sendFile(outbound.targetId, path, basename(path), caption, signal);
+      deps.repo.appendRawMessage({
+        canonicalUserId: deps.getConfig().owner.canonical_user_id,
+        channel: outbound.channel,
+        role: "assistant",
+        content: caption?.trim() || "",
+        attachments: [buildLocalAttachment(path, caption)],
+        createdAt: Date.now(),
+      });
       deps.narrationSentFilesByTarget.get(`${outbound.channel}:${outbound.targetId}`)?.add(resolve(path));
       return {
         ok: true,
@@ -483,6 +506,16 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
           .get(`${outbound.channel}:${outbound.targetId}`)
           ?.add(resolve(filePath));
         sentParts.push(`文件 ${basename(filePath)}`);
+      }
+      if (trimmedText || filePath) {
+        deps.repo.appendRawMessage({
+          canonicalUserId,
+          channel: outbound.channel,
+          role: "assistant",
+          content: trimmedText ?? caption?.trim() ?? "",
+          ...(filePath ? { attachments: [buildLocalAttachment(filePath, caption)] } : {}),
+          createdAt: Date.now(),
+        });
       }
 
       return {

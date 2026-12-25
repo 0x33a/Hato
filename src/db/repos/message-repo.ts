@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, gte, inArray, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import { normalizePlatformMsgIds } from "../../gateway/reply-context.js";
 import type { ChannelName, HomeChannelPlatform, InboundAttachment } from "../../gateway/types.js";
+import { logWarn, summarizeError } from "../../utils/logger.js";
 import type { HatoDb } from "../client.js";
 import { chatSessions, rawMessages, turnTraces, workingMemoryBlocks } from "../schema.js";
 import type { SettingsRepo } from "./settings-repo.js";
@@ -56,14 +57,45 @@ function extractPrimaryQuotedNeedle(quotedText: string): string {
  * Persists raw chat transcripts, working-memory watermarks, compaction states,
  * and archived chat session search.
  */
+export type RawMessageChangeEvent = {
+  kind: "created" | "updated";
+  record: RawMessageRecord;
+};
+
+export type PrepareMessageAttachmentsFn = (params: {
+  canonicalUserId: string;
+  messageId: string;
+  attachments: InboundAttachment[];
+}) => InboundAttachment[];
+
 export class MessageRepo {
+  private readonly messageListeners = new Set<(ev: RawMessageChangeEvent) => void>();
+
   constructor(
     private readonly db: HatoDb,
     private readonly settings: SettingsRepo,
     private readonly getLatestTurnTrace: (
       canonicalUserId: string,
     ) => { createdAt: number } | null,
+    private readonly onPrepareAttachments?: PrepareMessageAttachmentsFn,
   ) {}
+
+  subscribeMessageChange(listener: (ev: RawMessageChangeEvent) => void): () => void {
+    this.messageListeners.add(listener);
+    return () => {
+      this.messageListeners.delete(listener);
+    };
+  }
+
+  private notifyMessageChange(ev: RawMessageChangeEvent): void {
+    for (const listener of this.messageListeners) {
+      try {
+        listener(ev);
+      } catch (err) {
+        logWarn("DB", `message change listener failed: ${summarizeError(err)}`);
+      }
+    }
+  }
 
   appendRawMessage(params: {
     id?: string;
@@ -78,7 +110,15 @@ export class MessageRepo {
   }): RawMessageRecord {
     const id = params.id ?? `msg_${Date.now()}_${randomUUID().slice(0, 8)}`;
     const createdAt = params.createdAt ?? Date.now();
-    const attachments = params.attachments ?? [];
+    const rawAttachments = params.attachments ?? [];
+    const attachments =
+      rawAttachments.length > 0 && this.onPrepareAttachments
+        ? this.onPrepareAttachments({
+            canonicalUserId: params.canonicalUserId,
+            messageId: id,
+            attachments: rawAttachments,
+          })
+        : rawAttachments;
 
     this.db
       .insert(rawMessages)
@@ -95,7 +135,7 @@ export class MessageRepo {
       })
       .run();
 
-    return {
+    const record: RawMessageRecord = {
       id,
       canonicalUserId: params.canonicalUserId,
       channel: params.channel,
@@ -106,6 +146,8 @@ export class MessageRepo {
       attachments,
       createdAt,
     };
+    this.notifyMessageChange({ kind: "created", record });
+    return record;
   }
 
   updateRawMessage(id: string, patch: { content: string; createdAt?: number }): void {
@@ -117,6 +159,13 @@ export class MessageRepo {
       })
       .where(eq(rawMessages.id, id))
       .run();
+
+    if (this.messageListeners.size > 0) {
+      const updated = this.db.select().from(rawMessages).where(eq(rawMessages.id, id)).get();
+      if (updated) {
+        this.notifyMessageChange({ kind: "updated", record: toRawMessageRecord(updated) });
+      }
+    }
   }
 
   findMessageByPlatformId(channel: ChannelName, platformMsgId: string): RawMessageRecord | null {
