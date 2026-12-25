@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg-grad" x1="160" y1="100" x2="880" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1f2827" />
+      <stop offset="55%" stop-color="#151b1b" />
+      <stop offset="100%" stop-color="#0f1313" />
+    </linearGradient>
+
+    <radialGradient id="teal-glow" cx="56%" cy="42%" r="54%" fx="56%" fy="42%">
+      <stop offset="0%" stop-color="#2a7a6e" stop-opacity="0.34" />
+      <stop offset="55%" stop-color="#1b4d46" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#0f1313" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="rim-grad" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6dd4c5" stop-opacity="0.26" />
+      <stop offset="30%" stop-color="#ffffff" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.25" />
+    </linearGradient>
+
+    <linearGradient id="back-wing-grad" x1="360" y1="260" x2="610" y2="540" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2d8c7e" />
+      <stop offset="100%" stop-color="#1a524a" />
+    </linearGradient>
+
+    <linearGradient id="body-grad" x1="280" y1="300" x2="730" y2="730" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f5fbf9" />
+      <stop offset="55%" stop-color="#e3f3ef" />
+      <stop offset="100%" stop-color="#c3e4dc" />
+    </linearGradient>
+
+    <linearGradient id="front-wing-grad" x1="250" y1="310" x2="590" y2="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#63cfbf" />
+      <stop offset="58%" stop-color="#359b8c" />
+      <stop offset="100%" stop-color="#216e63" />
+    </linearGradient>
+
+    <filter id="dove-shadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#050908" flood-opacity="0.48" />
+    </filter>
+  </defs>
+
+  <!-- Subtle outer shadow layer for squircle -->
+  <rect x="100" y="108" width="824" height="824" rx="186" ry="186" fill="#000000" opacity="0.22" />
+
+  <!-- macOS HIG squircle background -->
+  <rect x="100" y="100" width="824" height="824" rx="186" ry="186" fill="url(#bg-grad)" />
+  <rect x="100" y="100" width="824" height="824" rx="186" ry="186" fill="url(#teal-glow)" />
+  <rect
+    x="101.5"
+    y="101.5"
+    width="821"
+    height="821"
+    rx="184.5"
+    ry="184.5"
+    fill="none"
+    stroke="url(#rim-grad)"
+    stroke-width="3"
+  />
+
+  <!-- Stylized flying dove emblem facing upper-right -->
+  <g filter="url(#dove-shadow)">
+    <!-- Back wing -->
+    <path
+      d="M492 492
+         C468 418, 434 326, 396 254
+         C468 286, 536 336, 578 408
+         C554 446, 526 474, 492 492 Z"
+      fill="url(#back-wing-grad)"
+    />
+
+    <!-- Main body, head, beak, and tail -->
+    <path
+      d="M776 352
+         L724 344
+         C706 312, 668 296, 632 308
+         C598 320, 578 352, 560 398
+         C540 448, 514 494, 474 528
+         C420 574, 344 606, 250 618
+         C298 648, 356 670, 420 676
+         C388 708, 356 734, 318 756
+         C438 752, 544 704, 616 616
+         C668 552, 694 474, 718 408
+         C734 396, 758 378, 776 352 Z"
+      fill="url(#body-grad)"
+    />
+
+    <!-- Sweeping foreground wing -->
+    <path
+      d="M522 508
+         C488 412, 412 316, 290 278
+         C296 346, 318 408, 356 458
+         C320 444, 286 426, 256 404
+         C274 476, 326 538, 404 568
+         C446 584, 490 582, 526 566
+         C534 548, 530 526, 522 508 Z"
+      fill="url(#front-wing-grad)"
+    />
+
+    <!-- Minimal crisp eye accent -->
+    <circle cx="672" cy="346" r="10.5" fill="#131919" />
+  </g>
+</svg>
