@@ -37,6 +37,7 @@ export function IconRail() {
   );
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuAnchor, setMenuAnchor] = useState<DOMRect | null>(null);
+  const [confirmUnpair, setConfirmUnpair] = useState(false);
 
   const isDesktop = platformKind === "tauri-desktop";
 
@@ -169,31 +170,38 @@ export function IconRail() {
       <PortalPopover
         open={menuOpen}
         anchorRect={menuAnchor}
-        onClose={() => setMenuOpen(false)}
+        onClose={() => {
+          setMenuOpen(false);
+          setConfirmUnpair(false);
+        }}
         align="left"
         placement="top"
         offset={10}
         width={236}
       >
         <div className="p-2">
-          <div className="mb-1.5 rounded-xl border border-[var(--border)] bg-[var(--panel)] px-3 py-2.5">
+          <div className="mb-1.5 rounded-xl bg-[var(--panel)]/80 px-3 py-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="truncate text-xs font-medium text-[var(--text)]">
                 {pairing?.deviceName || "Hato"}
               </span>
-              <span
-                className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
-                  connState === "connected"
-                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                    : "bg-[var(--amber-soft)] text-[var(--amber)]"
-                }`}
-              >
-                {connState === "connected" ? "已连接" : connState === "reconnecting" ? "重连中" : "离线"}
-              </span>
+              {connState === "connected" ? (
+                <span className="shrink-0 text-[11px] text-[var(--text-muted)]">已连接</span>
+              ) : (
+                <span
+                  className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                    connState === "reconnecting"
+                      ? "bg-[var(--amber-soft)] text-[var(--amber)]"
+                      : "bg-[var(--danger-soft)] text-[var(--danger)]"
+                  }`}
+                >
+                  {connState === "reconnecting" ? "重连中" : "离线"}
+                </span>
+              )}
             </div>
             {serverHost && (
               <div className="mt-1 truncate font-mono text-[10px] text-[var(--text-muted)]">
-                {serverHost} · hybrid-pqc-v1
+                {serverHost}
               </div>
             )}
           </div>
@@ -202,18 +210,22 @@ export function IconRail() {
             type="button"
             onClick={() => {
               setMenuOpen(false);
+              setConfirmUnpair(false);
               setActiveView("settings");
             }}
             className="flex h-9 w-full items-center gap-2.5 rounded-xl px-2.5 text-xs text-[var(--text)] transition hover:bg-[var(--surface)]"
           >
             <SlidersHorizontal className="size-3.5 text-[var(--text-secondary)]" />
-            <span className="flex-1 text-left">外观与设置</span>
+            <span className="flex-1 text-left">设置</span>
             <span className="font-mono text-[10px] text-[var(--text-muted)]">⌘,</span>
           </button>
 
           <button
             type="button"
-            onClick={handleOpenConsole}
+            onClick={() => {
+              setConfirmUnpair(false);
+              handleOpenConsole();
+            }}
             className="flex h-9 w-full items-center gap-2.5 rounded-xl px-2.5 text-xs text-[var(--text)] transition hover:bg-[var(--surface)]"
           >
             <ExternalLink className="size-3.5 text-[var(--text-secondary)]" />
@@ -222,17 +234,40 @@ export function IconRail() {
 
           <div className="my-1 border-t border-[var(--border)]" />
 
-          <button
-            type="button"
-            onClick={() => {
-              setMenuOpen(false);
-              void unpairLocal();
-            }}
-            className="flex h-9 w-full items-center gap-2.5 rounded-xl px-2.5 text-xs text-[var(--danger)] transition hover:bg-[var(--danger-soft)]"
-          >
-            <LogOut className="size-3.5" />
-            <span className="flex-1 text-left">断开连接</span>
-          </button>
+          {confirmUnpair ? (
+            <div className="flex items-center justify-between gap-2 px-2 py-1">
+              <span className="text-[11px] text-[var(--text-secondary)]">确认解除？</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setConfirmUnpair(false)}
+                  className="h-7 rounded-full border border-[var(--border)] px-2.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text)]"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setConfirmUnpair(false);
+                    void unpairLocal();
+                  }}
+                  className="h-7 rounded-full bg-[var(--danger)] px-2.5 text-[11px] font-medium text-white"
+                >
+                  确认解除
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmUnpair(true)}
+              className="flex h-9 w-full items-center gap-2.5 rounded-xl px-2.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+            >
+              <LogOut className="size-3.5" />
+              <span className="flex-1 text-left">解除配对</span>
+            </button>
+          )}
         </div>
       </PortalPopover>
 

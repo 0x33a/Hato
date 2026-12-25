@@ -180,7 +180,7 @@ export function ApprovalsTab({
               onClick={() => onRespond(c.ticket_id, true, c.confirm_token)}
               className="h-8 rounded-full bg-[var(--user-bg)] px-3 text-xs font-medium text-[var(--user-text)] transition hover:bg-[var(--user-bg-hover)]"
             >
-              允许这次
+              允许
             </button>
           </div>
         </div>
@@ -228,7 +228,7 @@ export function LibraryQuickTab({
         </div>
       )}
       {notes.length > 0 && (
-        <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--surface)]/60">
+        <div className="divide-y divide-[var(--border)] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]/60">
           {notes.map((item) => (
             <button
               key={item.id}
@@ -256,30 +256,41 @@ export function SecurityTab({
   serverPubkeyFp,
   deviceCount,
   onOpenSettings,
+  onDismissHttpWarning,
 }: {
   connState: ConnectionState;
   insecureHttp: boolean;
   serverPubkeyFp: string;
   deviceCount: number;
   onOpenSettings: () => void;
+  onDismissHttpWarning: () => void;
 }) {
   return (
     <div className="space-y-3 text-xs">
       {insecureHttp && (
-        <div className="flex items-start gap-2 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-soft)] px-3 py-2 text-[var(--amber)]">
-          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-          <span>当前为明文 HTTP 连接</span>
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-soft)] px-3 py-2 text-[var(--amber)]">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            <span>当前为明文 HTTP 连接</span>
+          </div>
+          <button
+            type="button"
+            onClick={onDismissHttpWarning}
+            className="shrink-0 text-[11px] underline-offset-2 hover:underline"
+          >
+            不再提示
+          </button>
         </div>
       )}
-      <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--surface)]/60">
+      <div className="divide-y divide-[var(--border)] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]/60">
         <div className="flex items-center justify-between px-3 py-2.5">
-          <span className="text-[var(--text-secondary)]">加密套件</span>
+          <span className="text-[var(--text-secondary)]">加密协议</span>
           <span className="font-mono text-[11px] text-[var(--text)]">hybrid-pqc-v1</span>
         </div>
         <div className="flex items-center justify-between px-3 py-2.5">
           <span className="text-[var(--text-secondary)]">连接状态</span>
           <span className="text-[var(--text)]">
-            {connState === "connected" ? "已连接" : connState === "reconnecting" ? "重连中" : "未连接"}
+            {connState === "connected" ? "已连接" : connState === "reconnecting" ? "重连中" : "离线"}
           </span>
         </div>
         <div className="flex items-center justify-between px-3 py-2.5">
@@ -298,7 +309,7 @@ export function SecurityTab({
         onClick={onOpenSettings}
         className="h-9 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text)] transition hover:border-[var(--border-strong)]"
       >
-        管理设备与设置
+        打开设置
       </button>
     </div>
   );

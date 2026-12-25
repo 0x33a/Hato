@@ -40,9 +40,9 @@ export function FeedView() {
               key={f.id}
               type="button"
               onClick={() => setFilter(f.id)}
-              className={`h-7 rounded-lg px-3 text-xs transition ${
+              className={`h-7 rounded-lg px-3 text-xs font-medium transition ${
                 filter === f.id
-                  ? "bg-[var(--surface-elevated)] font-medium text-[var(--text)]"
+                  ? "bg-[var(--surface-elevated)] text-[var(--text)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text)]"
               }`}
             >
@@ -58,7 +58,7 @@ export function FeedView() {
           className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border)] px-3 text-xs text-[var(--text)] transition hover:bg-[var(--surface)] disabled:opacity-40"
         >
           <CheckCheck className="size-3.5" />
-          <span>全部已读</span>
+          <span>全部标为已读</span>
         </button>
       </div>
 
@@ -111,7 +111,7 @@ export function FeedView() {
                           className="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--border)] px-3 text-xs text-[var(--text-secondary)] hover:bg-[var(--panel)] hover:text-[var(--text)]"
                         >
                           <Archive className="size-3.5" />
-                          <span>{item.archived_at ? "取消归档" : "归档"}</span>
+                          <span>{item.archived_at ? "恢复动态" : "归档动态"}</span>
                         </button>
                         <button
                           type="button"

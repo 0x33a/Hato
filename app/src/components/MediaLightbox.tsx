@@ -100,7 +100,7 @@ export function MediaLightbox() {
           className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/12 px-3.5 text-xs text-white transition hover:bg-white/20 disabled:opacity-50"
         >
           <Download className="size-4" />
-          <span>保存本机</span>
+          <span>保存到本机</span>
         </button>
         <button
           type="button"

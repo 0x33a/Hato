@@ -57,9 +57,9 @@ export function StickerDrawer({ open, anchorRect, onClose, onPick }: StickerDraw
               key={tab.id}
               type="button"
               onClick={() => setSort(tab.id)}
-              className={`h-7 flex-1 rounded-lg text-xs transition ${
+              className={`h-7 flex-1 rounded-lg text-xs font-medium transition ${
                 sort === tab.id
-                  ? "bg-[var(--surface-elevated)] font-medium text-[var(--text)]"
+                  ? "bg-[var(--surface-elevated)] text-[var(--text)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text)]"
               }`}
             >

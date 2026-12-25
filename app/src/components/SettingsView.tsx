@@ -1,6 +1,10 @@
 import { AlertTriangle, Check, Copy, ExternalLink, Minus, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { formatMessageTimestamp, formatShortFingerprint } from "../lib/format.js";
+import {
+  formatMessageTimestamp,
+  formatPlatformLabel,
+  formatShortFingerprint,
+} from "../lib/format.js";
 import { isInsecureRemoteHttp } from "../lib/identity.js";
 import { useAppData } from "../state/AppDataContext.js";
 import {
@@ -26,7 +30,16 @@ function readBoolPref(key: string, fallback: boolean): boolean {
 }
 
 export function SettingsView() {
-  const { theme, setTheme, appearance, updateAppearance, resetAppearance, pushToast } = useHatoUi();
+  const {
+    theme,
+    setTheme,
+    appearance,
+    updateAppearance,
+    resetAppearance,
+    pushToast,
+    httpWarningDismissed,
+    dismissHttpWarning,
+  } = useHatoUi();
   const { bridge, platformKind, pairing, unpairLocal, clearCache } = useConnection();
   const { devices, refreshDevices, revokeDevice } = useAppData();
 
@@ -109,7 +122,7 @@ export function SettingsView() {
               )}
             </div>
 
-            <div className="divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+            <div className="divide-y divide-[var(--border)] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
               {/* Theme */}
               <div className="flex items-center justify-between gap-3 px-4 py-3">
                 <span className="text-sm text-[var(--text)]">主题</span>
@@ -125,9 +138,9 @@ export function SettingsView() {
                       key={opt.id}
                       type="button"
                       onClick={() => setTheme(opt.id)}
-                      className={`h-7 rounded-lg px-3 text-xs transition ${
+                      className={`h-7 rounded-lg px-3 text-xs font-medium transition ${
                         theme === opt.id
-                          ? "bg-[var(--surface-elevated)] font-medium text-[var(--text)]"
+                          ? "bg-[var(--surface-elevated)] text-[var(--text)]"
                           : "text-[var(--text-secondary)] hover:text-[var(--text)]"
                       }`}
                     >
@@ -140,10 +153,12 @@ export function SettingsView() {
               {/* UI Scale / Zoom */}
               <div className="space-y-2.5 px-4 py-3">
                 <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm text-[var(--text)]">界面缩放</div>
-                    <div className="text-[11px] text-[var(--text-muted)]">支持 ⌘+ / ⌘- / ⌘0 快捷调整</div>
-                  </div>
+                  <span
+                    className="text-sm text-[var(--text)]"
+                    title="支持 ⌘+ / ⌘- / ⌘0 快捷调整"
+                  >
+                    界面缩放
+                  </span>
                   <span className="font-mono text-xs text-[var(--text)]">
                     {Math.round(appearance.uiScale * 100)}%
                   </span>
@@ -214,7 +229,7 @@ export function SettingsView() {
                   />
                   <span className="text-[15px] text-[var(--text-muted)]">A</span>
                 </div>
-                <div className="space-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--canvas)] p-3">
+                <div className="space-y-1.5 rounded-xl bg-[var(--canvas)]/80 p-3">
                   <div className="flex justify-end">
                     <span className="rounded-[16px] bg-[var(--user-bg)] px-3 py-1.5 text-[var(--hato-chat-font-size)] leading-[1.54] text-[var(--user-text)]">
                       晚上好，看看今天的排版效果～
@@ -246,9 +261,9 @@ export function SettingsView() {
                         key={opt.id}
                         type="button"
                         onClick={() => updateAppearance({ fontPreset: opt.id })}
-                        className={`h-7 rounded-lg px-2.5 text-xs transition ${
+                        className={`h-7 rounded-lg px-2.5 text-xs font-medium transition ${
                           appearance.fontPreset === opt.id
-                            ? "bg-[var(--surface-elevated)] font-medium text-[var(--text)]"
+                            ? "bg-[var(--surface-elevated)] text-[var(--text)]"
                             : "text-[var(--text-secondary)] hover:text-[var(--text)]"
                         }`}
                       >
@@ -273,24 +288,25 @@ export function SettingsView() {
           {/* Connection & Devices */}
           <section className="space-y-2">
             <h2 className="px-1 text-xs font-medium text-[var(--text-secondary)]">连接与设备</h2>
-            {insecureHttp && (
-              <div className="flex items-start gap-2 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-soft)] px-3.5 py-2.5 text-xs text-[var(--amber)]">
-                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-                <span>当前通过明文 HTTP 连接远程地址，建议部署 HTTPS 反向代理。</span>
+            {insecureHttp && !httpWarningDismissed && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--amber-border)] bg-[var(--amber-soft)] px-3.5 py-2.5 text-xs text-[var(--amber)]">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                  <span>当前通过明文 HTTP 连接远程地址，建议部署 HTTPS 反向代理。</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={dismissHttpWarning}
+                  className="shrink-0 text-[11px] text-[var(--amber)] underline-offset-2 hover:underline"
+                >
+                  不再提示
+                </button>
               </div>
             )}
-            <div className="divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+            <div className="divide-y divide-[var(--border)] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
               <div className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
                 <span className="text-[var(--text-secondary)]">运行环境</span>
-                <span
-                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
-                    isDesktop
-                      ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                      : "bg-[var(--panel)] text-[var(--text-secondary)]"
-                  }`}
-                >
-                  {isDesktop ? "Tauri 桌面端 · Rust 私钥托管" : "Web App"}
-                </span>
+                <span className="text-[var(--text)]">{isDesktop ? "桌面端" : "网页版"}</span>
               </div>
               <div className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
                 <span className="text-[var(--text-secondary)]">服务地址</span>
@@ -319,7 +335,7 @@ export function SettingsView() {
             </div>
 
             {/* Paired devices */}
-            <div className="divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+            <div className="divide-y divide-[var(--border)] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
               {devices.length === 0 ? (
                 <div className="px-4 py-4 text-xs text-[var(--text-muted)]">暂无设备记录</div>
               ) : (
@@ -329,13 +345,12 @@ export function SettingsView() {
                       <div className="flex items-center gap-2">
                         <span className="truncate text-sm text-[var(--text)]">{dev.name}</span>
                         {dev.is_current && (
-                          <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
-                            当前设备
-                          </span>
+                          <span className="text-[11px] text-[var(--text-muted)]">当前</span>
                         )}
                       </div>
-                      <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                        {dev.platform} · {formatMessageTimestamp(dev.last_seen_at)}
+                      <div className="mt-0.5 flex items-center gap-3 text-[11px] text-[var(--text-secondary)]">
+                        <span>{formatPlatformLabel(dev.platform)}</span>
+                        <span>{formatMessageTimestamp(dev.last_seen_at)}</span>
                       </div>
                     </div>
                     {!dev.is_current &&
@@ -409,14 +424,14 @@ export function SettingsView() {
           {isDesktop && (
             <section className="space-y-2">
               <h2 className="px-1 text-xs font-medium text-[var(--text-secondary)]">桌面端</h2>
-              <div className="divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+              <div className="divide-y divide-[var(--border)] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
                 <div className="flex items-center justify-between gap-3 px-4 py-3">
-                  <div>
-                    <div className="text-sm text-[var(--text)]">关闭时最小化到托盘</div>
-                    <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                      点击关闭按钮时保持后台连接并驻留系统托盘
-                    </div>
-                  </div>
+                  <span
+                    className="text-sm text-[var(--text)]"
+                    title="点击关闭按钮时保持后台连接并驻留系统托盘"
+                  >
+                    关闭时最小化到托盘
+                  </span>
                   <button
                     type="button"
                     role="switch"
@@ -435,11 +450,11 @@ export function SettingsView() {
                 </div>
 
                 <div className="flex items-center justify-between gap-3 px-4 py-3">
-                  <div>
-                    <div className="text-sm text-[var(--text)]">全局唤出快捷键</div>
-                    <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                      使用 <span className="font-mono">Cmd+Shift+H</span> 快速显示或隐藏主窗口
-                    </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm text-[var(--text)]">全局唤出快捷键</span>
+                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                      Cmd+Shift+H
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -507,7 +522,7 @@ export function SettingsView() {
               onClick={handleOpenConsole}
               className="inline-flex items-center gap-1.5 px-1 text-xs text-[var(--text-muted)] transition hover:text-[var(--text-secondary)]"
             >
-              <span>打开运维控制台（内网）</span>
+              <span>打开运维控制台</span>
               <ExternalLink className="size-3" />
             </button>
           </section>

@@ -16,6 +16,8 @@ export function AgentPanel() {
     setLightboxMedia,
     setActiveView,
     setSelectedLibraryId,
+    httpWarningDismissed,
+    dismissHttpWarning,
   } = useHatoUi();
   const {
     companionName,
@@ -186,10 +188,11 @@ export function AgentPanel() {
               {panelTab === "security" && (
                 <SecurityTab
                   connState={connState}
-                  insecureHttp={insecureHttp}
+                  insecureHttp={insecureHttp && !httpWarningDismissed}
                   serverPubkeyFp={pairing?.serverPubkeyFp ?? ""}
                   deviceCount={devices.length}
                   onOpenSettings={() => setActiveView("settings")}
+                  onDismissHttpWarning={dismissHttpWarning}
                 />
               )}
             </div>

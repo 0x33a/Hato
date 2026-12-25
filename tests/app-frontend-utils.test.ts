@@ -24,6 +24,10 @@ import {
   resolveFontFamily,
 } from "../app/src/state/appearance.js";
 import {
+  formatPlatformLabel,
+  formatUserErrorMessage,
+} from "../app/src/lib/format.js";
+import {
   isInsecureRemoteHttp,
   normalizeServerUrl,
   parsePairingInput,
@@ -299,5 +303,37 @@ describe("Hato App frontend utils", () => {
     expect(resolveFontFamily("serif", "")).toBe(FONT_PRESET_STACKS.serif);
     expect(resolveFontFamily("custom", "")).toBe(FONT_PRESET_STACKS.system);
     expect(resolveFontFamily("custom", "LXGW WenKai, PingFang SC")).toContain('"LXGW WenKai", "PingFang SC"');
+  });
+
+  test("formatPlatformLabel normalizes platform ids and falls back cleanly", () => {
+    expect(formatPlatformLabel("macos")).toBe("macOS");
+    expect(formatPlatformLabel("DARWIN")).toBe("macOS");
+    expect(formatPlatformLabel("windows")).toBe("Windows");
+    expect(formatPlatformLabel("win32")).toBe("Windows");
+    expect(formatPlatformLabel("linux")).toBe("Linux");
+    expect(formatPlatformLabel("web")).toBe("Web");
+    expect(formatPlatformLabel("ios")).toBe("iOS");
+    expect(formatPlatformLabel("android")).toBe("Android");
+    expect(formatPlatformLabel("  CustomOS  ")).toBe("CustomOS");
+    expect(formatPlatformLabel("")).toBe("未知设备");
+  });
+
+  test("formatUserErrorMessage translates raw network/JSON errors and preserves custom messages", () => {
+    expect(formatUserErrorMessage(new Error("Load failed"))).toBe(
+      "无法连接到服务，请检查网络或服务地址",
+    );
+    expect(formatUserErrorMessage(new Error("Failed to fetch"))).toBe(
+      "无法连接到服务，请检查网络或服务地址",
+    );
+    expect(formatUserErrorMessage(new Error("Unexpected end of JSON input"))).toBe(
+      "服务端返回数据异常",
+    );
+    expect(
+      formatUserErrorMessage(new Error("Pairing code is invalid, expired, or already used")),
+    ).toBe("配对码无效、已过期或已被使用");
+    expect(formatUserErrorMessage(new Error("Request timed out"))).toBe("请求超时，请稍后重试");
+    expect(formatUserErrorMessage("自定义报错")).toBe("自定义报错");
+    expect(formatUserErrorMessage("", "操作失败")).toBe("操作失败");
+    expect(formatUserErrorMessage(null, "兜底提示")).toBe("兜底提示");
   });
 });

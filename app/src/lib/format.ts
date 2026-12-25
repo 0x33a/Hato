@@ -67,6 +67,43 @@ export function formatShortFingerprint(fp: string): string {
   return fp.length <= 20 ? fp : `${fp.slice(0, 12)}…${fp.slice(-8)}`;
 }
 
+const PLATFORM_LABELS: Record<string, string> = {
+  macos: "macOS",
+  darwin: "macOS",
+  windows: "Windows",
+  win32: "Windows",
+  linux: "Linux",
+  web: "Web",
+  ios: "iOS",
+  android: "Android",
+};
+
+export function formatPlatformLabel(platform: string): string {
+  const trimmed = platform.trim();
+  if (!trimmed) return "未知设备";
+  return PLATFORM_LABELS[trimmed.toLowerCase()] ?? trimmed;
+}
+
+export function formatUserErrorMessage(input: unknown, fallback = "操作失败"): string {
+  const raw =
+    input instanceof Error ? input.message : typeof input === "string" ? input : "";
+  const msg = raw.trim();
+  if (!msg) return fallback;
+  if (/^(load failed|failed to fetch|networkerror|fetch failed)/i.test(msg)) {
+    return "无法连接到服务，请检查网络或服务地址";
+  }
+  if (/unexpected end of json input|json parse error|unexpected token.*json/i.test(msg)) {
+    return "服务端返回数据异常";
+  }
+  if (/pairing code is invalid, expired, or already used/i.test(msg)) {
+    return "配对码无效、已过期或已被使用";
+  }
+  if (/request timed out|timeout|aborted/i.test(msg)) {
+    return "请求超时，请稍后重试";
+  }
+  return msg;
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.round(bytes || 0))} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;

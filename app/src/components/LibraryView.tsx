@@ -64,7 +64,7 @@ export function LibraryView() {
         await refreshLibrary(query.trim() || undefined, kind);
         setCreating(false);
         setSelectedLibraryId(res.item.id);
-        pushToast("已新建小记", "success");
+        pushToast("已新建笔记", "success");
       } else if (selected) {
         await api.updateLibraryItem(selected.id, {
           title: titleDraft.trim(),
@@ -87,7 +87,7 @@ export function LibraryView() {
       await refreshLibrary(query.trim() || undefined, kind);
       setSelectedLibraryId(null);
       setConfirmDelete(false);
-      pushToast("已删除条目", "success");
+      pushToast("已删除笔记", "success");
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "删除失败", "danger");
     }
@@ -122,9 +122,9 @@ export function LibraryView() {
               key={k.id}
               type="button"
               onClick={() => setKind(k.id)}
-              className={`h-7 rounded-lg px-2.5 text-xs transition ${
+              className={`h-7 rounded-lg px-2.5 text-xs font-medium transition ${
                 kind === k.id
-                  ? "bg-[var(--surface-elevated)] font-medium text-[var(--text)]"
+                  ? "bg-[var(--surface-elevated)] text-[var(--text)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text)]"
               }`}
             >
@@ -162,7 +162,7 @@ export function LibraryView() {
           className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--user-bg)] px-3 text-xs font-medium text-[var(--user-text)] transition hover:bg-[var(--user-bg-hover)]"
         >
           <Plus className="size-3.5" />
-          <span>新建小记</span>
+          <span>新建笔记</span>
         </button>
       </div>
 
@@ -246,7 +246,7 @@ export function LibraryView() {
                   <button
                     type="button"
                     onClick={() => setConfirmDelete(true)}
-                    aria-label="删除条目"
+                    aria-label="删除笔记"
                     className="flex size-8 items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                   >
                     <Trash2 className="size-3.5" />
@@ -311,7 +311,7 @@ export function LibraryView() {
             ))}
           </div>
         ) : (
-          <div className="divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface)]/70">
+          <div className="divide-y divide-[var(--border)] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]/70">
             {libraryItems.map((item) => (
               <button
                 key={item.id}

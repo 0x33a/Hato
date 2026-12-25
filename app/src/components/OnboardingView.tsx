@@ -1,5 +1,6 @@
 import { AlertTriangle, KeyRound, ShieldCheck } from "lucide-react";
 import { useState, type FormEvent } from "react";
+import { formatUserErrorMessage } from "../lib/format.js";
 import {
   isInsecureRemoteHttp,
   normalizeServerUrl,
@@ -60,7 +61,7 @@ export function OnboardingView() {
       });
       completePairing(record);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "配对失败");
+      setError(formatUserErrorMessage(err, "配对失败"));
     } finally {
       setBusy(false);
     }
@@ -75,7 +76,7 @@ export function OnboardingView() {
           </div>
           <div>
             <h1 className="text-base font-medium text-[var(--text)]">连接 Hato 服务</h1>
-            <p className="text-xs text-[var(--text-secondary)]">使用 Console 或 hato pair 生成的配对码</p>
+            <p className="text-xs text-[var(--text-secondary)]">输入配对码或粘贴配对链接</p>
           </div>
         </div>
 

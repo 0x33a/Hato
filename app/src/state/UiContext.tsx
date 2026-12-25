@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { AppMediaRef } from "@hato/protocol";
 import { getPlatformBridge } from "../platform/index.js";
+import { formatUserErrorMessage } from "../lib/format.js";
 import {
   DEFAULT_APPEARANCE,
   applyAppearanceToDocument,
@@ -51,6 +52,8 @@ interface UiContextValue {
   setReplyTo: (r: { msg_id: string; preview: string } | null) => void;
   toasts: ToastItem[];
   pushToast: (title: string, tone?: ToastItem["tone"]) => void;
+  httpWarningDismissed: boolean;
+  dismissHttpWarning: () => void;
 }
 
 const UiContext = createContext<UiContextValue | null>(null);
@@ -78,6 +81,14 @@ function readInitialTheme(): ThemePref {
   return "dark";
 }
 
+function readInitialHttpWarnDismissed(): boolean {
+  try {
+    return localStorage.getItem("hato.app.httpWarnDismissed") === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function UiProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<ThemePref>(readInitialTheme);
   const [appearance, setAppearance] = useState<AppearanceSettings>(() => loadAppearanceSettings());
@@ -89,13 +100,37 @@ export function UiProvider({ children }: { children: ReactNode }) {
   const [selectedLibraryId, setSelectedLibraryId] = useState<string | null>(null);
   const [replyTo, setReplyTo] = useState<{ msg_id: string; preview: string } | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [httpWarningDismissed, setHttpWarningDismissed] = useState<boolean>(
+    readInitialHttpWarnDismissed,
+  );
+
+  const dismissHttpWarning = useCallback(() => {
+    setHttpWarningDismissed(true);
+    try {
+      localStorage.setItem("hato.app.httpWarnDismissed", "1");
+    } catch {
+      // Ignore.
+    }
+  }, []);
 
   const pushToast = useCallback((title: string, tone: ToastItem["tone"] = "info") => {
+    const normalized =
+      tone === "danger" ? formatUserErrorMessage(title, "操作失败") : title.trim();
+    if (!normalized) return;
     const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev.slice(-2), { id, title, tone }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, tone === "danger" ? 4500 : 2600);
+    let added = false;
+    setToasts((prev) => {
+      if (prev.some((item) => item.title === normalized && item.tone === tone)) {
+        return prev;
+      }
+      added = true;
+      return [...prev.slice(-2), { id, title: normalized, tone }];
+    });
+    if (added) {
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, tone === "danger" ? 4500 : 2600);
+    }
   }, []);
 
   const setTheme = useCallback((next: ThemePref) => {
@@ -198,6 +233,8 @@ export function UiProvider({ children }: { children: ReactNode }) {
       setReplyTo,
       toasts,
       pushToast,
+      httpWarningDismissed,
+      dismissHttpWarning,
     }),
     [
       theme,
@@ -215,6 +252,8 @@ export function UiProvider({ children }: { children: ReactNode }) {
       replyTo,
       toasts,
       pushToast,
+      httpWarningDismissed,
+      dismissHttpWarning,
     ],
   );
 
