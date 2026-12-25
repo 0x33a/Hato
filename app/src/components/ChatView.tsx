@@ -206,13 +206,13 @@ export function ChatView() {
               {activeTurn.committed_bubbles.map((text, idx) => (
                 <div
                   key={`stream-${idx}`}
-                  className="hato-anim-msg-assistant max-w-[82%] rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-[14px] leading-[1.58] text-[var(--text)] sm:max-w-[74%]"
+                  className="hato-anim-msg-assistant max-w-[82%] rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-[var(--hato-chat-font-size)] leading-[1.58] text-[var(--text)] sm:max-w-[74%]"
                 >
                   <div className="whitespace-pre-wrap break-words">{text}</div>
                 </div>
               ))}
               {activeTurn.streaming_bubble ? (
-                <div className="hato-anim-msg-assistant max-w-[82%] rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-[14px] leading-[1.58] text-[var(--text)] sm:max-w-[74%]">
+                <div className="hato-anim-msg-assistant max-w-[82%] rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-[var(--hato-chat-font-size)] leading-[1.58] text-[var(--text)] sm:max-w-[74%]">
                   <div className="whitespace-pre-wrap break-words">
                     {activeTurn.streaming_bubble}
                   </div>
@@ -303,7 +303,7 @@ export function ChatView() {
                 }
               }}
               placeholder="消息"
-              className="hato-scroll max-h-[132px] min-h-[24px] flex-1 resize-none bg-transparent py-1 text-[14px] leading-snug text-[var(--text)] outline-none placeholder:text-[var(--text-muted)]"
+              className="hato-scroll max-h-[132px] min-h-[24px] flex-1 resize-none bg-transparent py-1 text-[var(--hato-chat-font-size)] leading-snug text-[var(--text)] outline-none placeholder:text-[var(--text-muted)]"
             />
 
             <button

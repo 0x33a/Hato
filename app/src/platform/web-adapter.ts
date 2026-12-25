@@ -302,5 +302,16 @@ export class WebPlatformAdapter implements PlatformBridge {
       ).window;
       win?.open?.(url, "_blank", "noopener,noreferrer");
     },
+
+    setZoom: async (scale: number): Promise<void> => {
+      const doc = (
+        globalThis as unknown as {
+          document?: { documentElement: { style: { fontSize: string } } };
+        }
+      ).document;
+      if (!doc) return;
+      const clamped = Math.max(0.8, Math.min(1.3, Math.round(scale * 20) / 20));
+      doc.documentElement.style.fontSize = `${Math.round(16 * clamped * 100) / 100}px`;
+    },
   };
 }

@@ -8,6 +8,16 @@ import {
   type ReactNode,
 } from "react";
 import type { AppMediaRef } from "@hato/protocol";
+import { getPlatformBridge } from "../platform/index.js";
+import {
+  DEFAULT_APPEARANCE,
+  applyAppearanceToDocument,
+  clampFontSize,
+  clampUiScale,
+  loadAppearanceSettings,
+  saveAppearanceSettings,
+  type AppearanceSettings,
+} from "./appearance.js";
 
 export type AppView = "chat" | "library" | "feed" | "settings";
 export type ThemePref = "dark" | "light" | "system";
@@ -22,6 +32,9 @@ export interface ToastItem {
 interface UiContextValue {
   theme: ThemePref;
   setTheme: (next: ThemePref) => void;
+  appearance: AppearanceSettings;
+  updateAppearance: (patch: Partial<AppearanceSettings>) => void;
+  resetAppearance: () => void;
   activeView: AppView;
   setActiveView: (v: AppView) => void;
   panelOpen: boolean;
@@ -66,6 +79,7 @@ function readInitialTheme(): ThemePref {
 
 export function UiProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<ThemePref>(readInitialTheme);
+  const [appearance, setAppearance] = useState<AppearanceSettings>(() => loadAppearanceSettings());
   const [activeView, setActiveView] = useState<AppView>("chat");
   const [panelOpen, setPanelOpenState] = useState<boolean>(readInitialPanelOpen);
   const [panelTab, setPanelTab] = useState<PanelTab>("activity");
@@ -110,12 +124,44 @@ export function UiProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Global keyboard shortcuts (Cmd/Ctrl+K, Esc)
+  const updateAppearance = useCallback((patch: Partial<AppearanceSettings>) => {
+    setAppearance((prev) => {
+      const next: AppearanceSettings = {
+        uiScale: patch.uiScale !== undefined ? clampUiScale(patch.uiScale) : prev.uiScale,
+        fontSize: patch.fontSize !== undefined ? clampFontSize(patch.fontSize) : prev.fontSize,
+        fontPreset: patch.fontPreset ?? prev.fontPreset,
+        customFont: patch.customFont !== undefined ? patch.customFont.slice(0, 120) : prev.customFont,
+      };
+      saveAppearanceSettings(next);
+      return next;
+    });
+  }, []);
+
+  const resetAppearance = useCallback(() => {
+    setAppearance(DEFAULT_APPEARANCE);
+    saveAppearanceSettings(DEFAULT_APPEARANCE);
+  }, []);
+
+  // Apply appearance settings (font family, chat font size, WebView/rem zoom)
+  useEffect(() => {
+    applyAppearanceToDocument(appearance, getPlatformBridge());
+  }, [appearance]);
+
+  // Global keyboard shortcuts (Cmd/Ctrl+K, Cmd/Ctrl +/-/0, Esc)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setSearchOpen((prev) => !prev);
+      } else if ((e.metaKey || e.ctrlKey) && (e.key === "=" || e.key === "+")) {
+        e.preventDefault();
+        updateAppearance({ uiScale: appearance.uiScale + 0.05 });
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "-") {
+        e.preventDefault();
+        updateAppearance({ uiScale: appearance.uiScale - 0.05 });
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "0") {
+        e.preventDefault();
+        updateAppearance({ uiScale: 1 });
       } else if (e.key === "Escape") {
         if (lightboxMedia) setLightboxMedia(null);
         else if (searchOpen) setSearchOpen(false);
@@ -123,12 +169,15 @@ export function UiProvider({ children }: { children: ReactNode }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [lightboxMedia, searchOpen]);
+  }, [lightboxMedia, searchOpen, appearance.uiScale, updateAppearance]);
 
   const value = useMemo<UiContextValue>(
     () => ({
       theme,
       setTheme,
+      appearance,
+      updateAppearance,
+      resetAppearance,
       activeView,
       setActiveView,
       panelOpen,
@@ -149,6 +198,9 @@ export function UiProvider({ children }: { children: ReactNode }) {
     [
       theme,
       setTheme,
+      appearance,
+      updateAppearance,
+      resetAppearance,
       activeView,
       panelOpen,
       setPanelOpen,

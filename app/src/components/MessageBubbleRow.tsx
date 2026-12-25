@@ -123,8 +123,8 @@ export function MessageBubbleRow({ message, showTimestamp }: MessageBubbleRowPro
                   key={`${message.id}-b-${idx}`}
                   className={
                     isUser
-                      ? "rounded-[20px] bg-[var(--user-bg)] px-4 py-2 text-[14px] leading-[1.54] text-[var(--user-text)]"
-                      : "rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-[14px] leading-[1.58] text-[var(--text)]"
+                      ? "rounded-[20px] bg-[var(--user-bg)] px-4 py-2 text-[var(--hato-chat-font-size)] leading-[1.54] text-[var(--user-text)]"
+                      : "rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-[var(--hato-chat-font-size)] leading-[1.58] text-[var(--text)]"
                   }
                 >
                   {segments.map((seg, sIdx) =>

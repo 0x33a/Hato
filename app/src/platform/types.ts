@@ -101,6 +101,7 @@ export interface PlatformBridge {
   readonly system: {
     notify(payload: NativeNotificationPayload): Promise<void>;
     openExternalUrl(url: string): Promise<void>;
+    setZoom?(scale: number): Promise<void>;
     setCloseToTray?(enabled: boolean): Promise<void>;
     setGlobalShortcut?(accelerator: string | null): Promise<void>;
   };

@@ -29,6 +29,10 @@ html[data-theme="dark"] {
   --glass: rgba(26, 26, 28, 0.78);
   --glass-border: rgba(255, 255, 255, 0.1);
   --shadow-float: 0 10px 30px rgba(0, 0, 0, 0.38);
+  --hato-font-family:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB",
+    "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --hato-chat-font-size: 14px;
 }
 
 html[data-theme="light"] {
@@ -71,9 +75,7 @@ html[data-theme="light"] {
     overflow: hidden;
     background: var(--canvas);
     color: var(--text);
-    font-family:
-      -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB",
-      "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+    font-family: var(--hato-font-family);
     font-size: 14px;
     line-height: 1.56;
     -webkit-font-smoothing: antialiased;

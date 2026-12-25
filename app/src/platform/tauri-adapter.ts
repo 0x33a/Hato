@@ -209,6 +209,12 @@ export class TauriPlatformAdapter implements PlatformBridge {
       });
     },
 
+    setZoom: async (scale: number): Promise<void> => {
+      const clamped = Math.max(0.8, Math.min(1.3, Math.round(scale * 20) / 20));
+      const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+      await getCurrentWebview().setZoom(clamped);
+    },
+
     setCloseToTray: async (enabled: boolean): Promise<void> => {
       await invoke<null>("system_set_close_to_tray", {
         input: { enabled },

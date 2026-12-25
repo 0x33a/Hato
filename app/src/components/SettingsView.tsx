@@ -1,8 +1,12 @@
-import { AlertTriangle, Check, Copy, ExternalLink, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, Copy, ExternalLink, Minus, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatMessageTimestamp, formatShortFingerprint } from "../lib/format.js";
 import { isInsecureRemoteHttp } from "../lib/identity.js";
 import { useAppData } from "../state/AppDataContext.js";
+import {
+  isDefaultAppearance,
+  type FontPreset,
+} from "../state/appearance.js";
 import { useConnection } from "../state/ConnectionContext.js";
 import { useHatoUi, type ThemePref } from "../state/UiContext.js";
 import { ViewHeader } from "./ViewHeader.js";
@@ -22,7 +26,7 @@ function readBoolPref(key: string, fallback: boolean): boolean {
 }
 
 export function SettingsView() {
-  const { theme, setTheme, pushToast } = useHatoUi();
+  const { theme, setTheme, appearance, updateAppearance, resetAppearance, pushToast } = useHatoUi();
   const { bridge, platformKind, pairing, unpairLocal, clearCache } = useConnection();
   const { devices, refreshDevices, revokeDevice } = useAppData();
 
@@ -91,30 +95,177 @@ export function SettingsView() {
         <div className="mx-auto max-w-[660px] space-y-6">
           {/* Appearance */}
           <section className="space-y-2">
-            <h2 className="px-1 text-xs font-medium text-[var(--text-secondary)]">外观</h2>
-            <div className="flex items-center justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
-              <span className="text-sm text-[var(--text)]">主题</span>
-              <div className="flex items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--panel)] p-0.5">
-                {(
-                  [
-                    { id: "dark", label: "深色" },
-                    { id: "light", label: "浅色" },
-                    { id: "system", label: "跟随系统" },
-                  ] as Array<{ id: ThemePref; label: string }>
-                ).map((opt) => (
+            <div className="flex items-center justify-between px-1">
+              <h2 className="text-xs font-medium text-[var(--text-secondary)]">外观</h2>
+              {!isDefaultAppearance(appearance) && (
+                <button
+                  type="button"
+                  onClick={resetAppearance}
+                  className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] transition hover:text-[var(--text)]"
+                >
+                  <RotateCcw className="size-3" />
+                  <span>恢复默认</span>
+                </button>
+              )}
+            </div>
+
+            <div className="divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+              {/* Theme */}
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-sm text-[var(--text)]">主题</span>
+                <div className="flex items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--panel)] p-0.5">
+                  {(
+                    [
+                      { id: "dark", label: "深色" },
+                      { id: "light", label: "浅色" },
+                      { id: "system", label: "跟随系统" },
+                    ] as Array<{ id: ThemePref; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setTheme(opt.id)}
+                      className={`h-7 rounded-lg px-3 text-xs transition ${
+                        theme === opt.id
+                          ? "bg-[var(--surface-elevated)] font-medium text-[var(--text)]"
+                          : "text-[var(--text-secondary)] hover:text-[var(--text)]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* UI Scale / Zoom */}
+              <div className="space-y-2.5 px-4 py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm text-[var(--text)]">界面缩放</div>
+                    <div className="text-[11px] text-[var(--text-muted)]">支持 ⌘+ / ⌘- / ⌘0 快捷调整</div>
+                  </div>
+                  <span className="font-mono text-xs text-[var(--text)]">
+                    {Math.round(appearance.uiScale * 100)}%
+                  </span>
+                </div>
+                <div className="flex items-center gap-2.5">
                   <button
-                    key={opt.id}
                     type="button"
-                    onClick={() => setTheme(opt.id)}
-                    className={`h-7 rounded-lg px-3 text-xs transition ${
-                      theme === opt.id
-                        ? "bg-[var(--surface-elevated)] font-medium text-[var(--text)]"
-                        : "text-[var(--text-secondary)] hover:text-[var(--text)]"
-                    }`}
+                    aria-label="缩小界面"
+                    onClick={() => updateAppearance({ uiScale: appearance.uiScale - 0.05 })}
+                    className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--panel)] text-[var(--text-secondary)] transition hover:text-[var(--text)] active:scale-95"
                   >
-                    {opt.label}
+                    <Minus className="size-3.5" />
                   </button>
-                ))}
+                  <input
+                    type="range"
+                    min={0.8}
+                    max={1.3}
+                    step={0.05}
+                    aria-label="界面缩放比例"
+                    value={appearance.uiScale}
+                    onChange={(e) => updateAppearance({ uiScale: Number(e.target.value) })}
+                    className="h-1.5 flex-1 cursor-pointer accent-[var(--accent)]"
+                  />
+                  <button
+                    type="button"
+                    aria-label="放大界面"
+                    onClick={() => updateAppearance({ uiScale: appearance.uiScale + 0.05 })}
+                    className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--panel)] text-[var(--text-secondary)] transition hover:text-[var(--text)] active:scale-95"
+                  >
+                    <Plus className="size-3.5" />
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {[0.9, 1, 1.1, 1.2].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => updateAppearance({ uiScale: preset })}
+                      className={`h-6 rounded-lg border px-2.5 font-mono text-[11px] transition ${
+                        Math.abs(appearance.uiScale - preset) < 0.001
+                          ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                          : "border-[var(--border)] bg-[var(--panel)] text-[var(--text-secondary)] hover:text-[var(--text)]"
+                      }`}
+                    >
+                      {Math.round(preset * 100)}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Font Size + live preview */}
+              <div className="space-y-2.5 px-4 py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-sm text-[var(--text)]">正文字号</span>
+                  <span className="font-mono text-xs text-[var(--text)]">{appearance.fontSize}px</span>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <span className="text-[11px] text-[var(--text-muted)]">A</span>
+                  <input
+                    type="range"
+                    min={12}
+                    max={18}
+                    step={1}
+                    aria-label="正文字号"
+                    value={appearance.fontSize}
+                    onChange={(e) => updateAppearance({ fontSize: Number(e.target.value) })}
+                    className="h-1.5 flex-1 cursor-pointer accent-[var(--accent)]"
+                  />
+                  <span className="text-[15px] text-[var(--text-muted)]">A</span>
+                </div>
+                <div className="space-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--canvas)] p-3">
+                  <div className="flex justify-end">
+                    <span className="rounded-[16px] bg-[var(--user-bg)] px-3 py-1.5 text-[var(--hato-chat-font-size)] leading-[1.54] text-[var(--user-text)]">
+                      晚上好，看看今天的排版效果～
+                    </span>
+                  </div>
+                  <div className="flex justify-start">
+                    <span className="rounded-[16px] border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[var(--hato-chat-font-size)] leading-[1.58] text-[var(--text)]">
+                      看起来挺舒服的，字号与字体都会实时生效。
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Font Family */}
+              <div className="space-y-2.5 px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm text-[var(--text)]">字体</span>
+                  <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--panel)] p-0.5">
+                    {(
+                      [
+                        { id: "system", label: "系统默认" },
+                        { id: "sans", label: "无衬线" },
+                        { id: "serif", label: "衬线" },
+                        { id: "mono", label: "等宽" },
+                        { id: "custom", label: "自定义" },
+                      ] as Array<{ id: FontPreset; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateAppearance({ fontPreset: opt.id })}
+                        className={`h-7 rounded-lg px-2.5 text-xs transition ${
+                          appearance.fontPreset === opt.id
+                            ? "bg-[var(--surface-elevated)] font-medium text-[var(--text)]"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text)]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {appearance.fontPreset === "custom" && (
+                  <input
+                    type="text"
+                    value={appearance.customFont}
+                    onChange={(e) => updateAppearance({ customFont: e.target.value })}
+                    placeholder="输入本机字体名，例如：LXGW WenKai, PingFang SC"
+                    className="h-9 w-full rounded-xl border border-[var(--border)] bg-[var(--panel)] px-3 text-xs text-[var(--text)] outline-none transition focus:border-[var(--accent)]"
+                  />
+                )}
               </div>
             </div>
           </section>

@@ -18,6 +18,12 @@ import {
 } from "@hato/protocol";
 import { WebPlatformAdapter, isTauriRuntime } from "../app/src/platform/index.js";
 import {
+  FONT_PRESET_STACKS,
+  clampFontSize,
+  clampUiScale,
+  resolveFontFamily,
+} from "../app/src/state/appearance.js";
+import {
   isInsecureRemoteHttp,
   normalizeServerUrl,
   parsePairingInput,
@@ -278,5 +284,20 @@ describe("Hato App frontend utils", () => {
     } finally {
       (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
     }
+  });
+
+  test("appearance helpers clamp zoom/fontSize and resolve custom fonts safely", () => {
+    expect(clampUiScale(0.5)).toBe(0.8);
+    expect(clampUiScale(2.0)).toBe(1.3);
+    expect(clampUiScale(1.07)).toBe(1.05);
+    expect(clampUiScale(Number.NaN)).toBe(1);
+
+    expect(clampFontSize(8)).toBe(12);
+    expect(clampFontSize(32)).toBe(18);
+    expect(clampFontSize(14.6)).toBe(15);
+
+    expect(resolveFontFamily("serif", "")).toBe(FONT_PRESET_STACKS.serif);
+    expect(resolveFontFamily("custom", "")).toBe(FONT_PRESET_STACKS.system);
+    expect(resolveFontFamily("custom", "LXGW WenKai, PingFang SC")).toContain('"LXGW WenKai", "PingFang SC"');
   });
 });
