@@ -174,7 +174,7 @@ export function AppPairingCard({ onToast }: AppPairingCardProps) {
             <div className="min-w-0 flex-1 space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono text-2xl font-semibold tracking-wider text-foreground">
-                  {pairing.code}
+                  {pairing.formatted_code || pairing.code}
                 </span>
                 <AnimatedBadge
                   status={expired ? "neutral" : "success"}
@@ -187,7 +187,7 @@ export function AppPairingCard({ onToast }: AppPairingCardProps) {
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={() => void handleCopy(pairing.code, "code", "已复制配对码")}
+                  onClick={() => void handleCopy(pairing.formatted_code || pairing.code, "code", "已复制配对码")}
                 >
                   {copiedField === "code" ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                   <span>复制配对码</span>

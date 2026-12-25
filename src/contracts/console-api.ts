@@ -56,6 +56,32 @@ export interface SharedRetryPolicyTomlConfig {
 export type SharedMemorySyncBank = "persona" | "tech" | "notebook";
 export type SharedMemorySyncStatus = "synced" | "degraded" | "denied" | "error" | "erased";
 
+export type SharedProactiveChannelOption = "tg" | "qq" | "app" | "last_active";
+
+export interface SharedAppPairingCodeResponse {
+  ok: boolean;
+  id: string;
+  code: string;
+  formatted_code: string;
+  qr_uri: string;
+  server_pubkey_fp: string;
+  expires_at: number;
+}
+
+export interface SharedAppPairedDeviceRecord {
+  device_id: string;
+  name: string;
+  platform: string;
+  app_version: string;
+  suite: string;
+  key_fingerprint: string;
+  is_current: boolean;
+  online: boolean;
+  last_ack_seq: number;
+  last_seen_at: number;
+  created_at: number;
+}
+
 export interface SharedHatoConfig {
   paths: {
     sqlite: string;
@@ -70,7 +96,7 @@ export interface SharedHatoConfig {
   owner: {
     canonical_user_id: string;
     timezone: string;
-    proactive_channel: "tg" | "qq" | "app" | "last_active";
+    proactive_channel: SharedProactiveChannelOption;
     quiet_hours: { start: string; end: string };
     channels: {
       tg: { user_ids: Array<number | string> };

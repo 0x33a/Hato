@@ -2,17 +2,11 @@ import { BookMarked, Lightbulb, MessageCircle, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useHatoApp } from "../state/AppContext.js";
+import { useHatoUi } from "../state/UiContext.js";
 
 export function SearchModal() {
-  const {
-    searchOpen,
-    setSearchOpen,
-    messages,
-    libraryItems,
-    feedItems,
-    setActiveView,
-    setSelectedLibraryId,
-  } = useHatoApp();
+  const { searchOpen, setSearchOpen, setActiveView, setSelectedLibraryId } = useHatoUi();
+  const { messages, libraryItems, feedItems } = useHatoApp();
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
 

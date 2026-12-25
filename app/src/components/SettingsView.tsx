@@ -2,20 +2,19 @@ import { AlertTriangle, Check, Copy, ExternalLink, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatMessageTimestamp, formatShortFingerprint } from "../lib/format.js";
 import { isInsecureRemoteHttp } from "../lib/identity.js";
-import { useHatoApp, type ThemePref } from "../state/AppContext.js";
+import { useHatoApp } from "../state/AppContext.js";
+import { useHatoUi, type ThemePref } from "../state/UiContext.js";
 import { ViewHeader } from "./ViewHeader.js";
 
 export function SettingsView() {
+  const { theme, setTheme, pushToast } = useHatoUi();
   const {
-    theme,
-    setTheme,
     pairing,
     unpairLocal,
     devices,
     refreshDevices,
     revokeDevice,
     clearCache,
-    pushToast,
   } = useHatoApp();
 
   const [copiedFp, setCopiedFp] = useState(false);

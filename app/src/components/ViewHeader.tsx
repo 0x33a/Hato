@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { useHatoApp } from "../state/AppContext.js";
+import { useHatoUi } from "../state/UiContext.js";
 
 interface ViewHeaderProps {
   title: string;
@@ -7,7 +8,8 @@ interface ViewHeaderProps {
 }
 
 export function ViewHeader({ title, children }: ViewHeaderProps) {
-  const { panelOpen, setPanelOpen, companionName, pendingConfirmations } = useHatoApp();
+  const { panelOpen, setPanelOpen } = useHatoUi();
+  const { companionName, pendingConfirmations } = useHatoApp();
 
   return (
     <header className="sticky top-0 z-20 flex h-[56px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--canvas)]/90 px-4 backdrop-blur-md sm:px-6">

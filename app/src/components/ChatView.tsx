@@ -9,8 +9,9 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
-import type { AppChannel } from "@hato/protocol";
+import type { AppChannel, AppMediaRef } from "@hato/protocol";
 import { useHatoApp } from "../state/AppContext.js";
+import { useHatoUi } from "../state/UiContext.js";
 import { MessageBubbleRow } from "./MessageBubbleRow.js";
 import { PortalPopover } from "./PortalPopover.js";
 import { StickerDrawer } from "./StickerDrawer.js";
@@ -24,29 +25,64 @@ const FILTER_OPTIONS: Array<{ value: AppChannel | "all"; label: string }> = [
 
 export function ChatView() {
   const {
+    channelFilter,
+    setChannelFilter,
+    replyTo,
+    setReplyTo,
+    panelOpen,
+    setPanelOpen,
+    pushToast,
+  } = useHatoUi();
+  const {
     messages,
     hasMoreMessages,
     loadingMore,
     loadOlderMessages,
-    channelFilter,
-    setChannelFilter,
     activeTurn,
-    draft,
-    setDraft,
-    replyTo,
-    setReplyTo,
-    pendingMedia,
-    addPendingMedia,
-    removePendingMedia,
     sendMessage,
     stopActiveTurn,
-    panelOpen,
-    setPanelOpen,
     companionName,
     pendingConfirmations,
     client,
-    pushToast,
   } = useHatoApp();
+
+  const [draft, setDraftState] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem("hato.app.draft") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const setDraft = (next: string) => {
+    setDraftState(next);
+    try {
+      if (next) sessionStorage.setItem("hato.app.draft", next);
+      else sessionStorage.removeItem("hato.app.draft");
+    } catch {
+      // Ignore storage error.
+    }
+  };
+  const [pendingMedia, setPendingMedia] = useState<AppMediaRef[]>([]);
+  const addPendingMedia = (m: AppMediaRef) => setPendingMedia((prev) => [...prev, m]);
+  const removePendingMedia = (mediaId: string) =>
+    setPendingMedia((prev) => prev.filter((m) => m.media_id !== mediaId));
+
+  const submitMessage = async (opts?: { stickerId?: string }) => {
+    const stickerId = opts?.stickerId;
+    const ok = await sendMessage({
+      text: stickerId ? undefined : draft,
+      media: stickerId ? undefined : pendingMedia,
+      stickerId,
+      replyTo,
+    });
+    if (ok) {
+      if (!stickerId) {
+        setDraft("");
+        setPendingMedia([]);
+      }
+      setReplyTo(null);
+    }
+  };
 
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterAnchor, setFilterAnchor] = useState<DOMRect | null>(null);
@@ -89,7 +125,7 @@ export function ChatView() {
     setUploading(true);
     try {
       for (const file of list) {
-        const ref = await client.uploadMedia(file, "chat");
+        const ref = await client.api.uploadMedia(file, "chat");
         addPendingMedia(ref);
       }
     } catch (err) {
@@ -311,7 +347,7 @@ export function ChatView() {
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  if (canSend) void sendMessage();
+                  if (canSend) void submitMessage();
                 }
               }}
               placeholder="消息"
@@ -344,7 +380,7 @@ export function ChatView() {
                 type="button"
                 aria-label="发送消息"
                 disabled={!canSend}
-                onClick={() => void sendMessage()}
+                onClick={() => void submitMessage()}
                 className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--user-bg)] text-[var(--user-text)] transition hover:bg-[var(--user-bg-hover)] disabled:opacity-40"
               >
                 <ArrowUp className="size-4" />
@@ -358,7 +394,7 @@ export function ChatView() {
         open={stickerOpen}
         anchorRect={stickerAnchor}
         onClose={() => setStickerOpen(false)}
-        onPick={(stickerId) => void sendMessage({ stickerId })}
+        onPick={(stickerId) => void submitMessage({ stickerId })}
       />
     </div>
   );

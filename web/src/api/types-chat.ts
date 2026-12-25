@@ -1,4 +1,8 @@
 import type {
+  SharedAppPairedDeviceRecord,
+  SharedAppPairingCodeResponse,
+} from "../../../src/contracts/console-api.js";
+import type {
   ConfirmActionOutcome,
   TicketAbortOutcome,
   TicketSummary,
@@ -79,24 +83,9 @@ export interface SessionMessagesResponse {
   messages: StoredMessageRecord[];
 }
 
-export interface AppPairingCodeResponse {
-  ok: boolean;
-  code: string;
-  qr_uri: string;
-  server_pubkey_fp: string;
-  expires_at: number;
-  label: string;
-}
+export type AppPairingCodeResponse = SharedAppPairingCodeResponse;
 
-export interface AppPairedDeviceRecord {
-  device_id: string;
-  name: string;
-  platform: string;
-  key_fingerprint: string;
-  online: boolean;
-  last_seen_at: number;
-  created_at: number;
-}
+export type AppPairedDeviceRecord = SharedAppPairedDeviceRecord;
 
 export interface BrowserTabInfo {
   index: number;

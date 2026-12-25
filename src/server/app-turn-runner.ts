@@ -22,16 +22,9 @@ import { logWarn, summarizeError } from "../utils/logger.js";
 import type { AppEventHub } from "../app-sync/event-hub.js";
 import { toAppMediaRef, toAppMessage } from "../app-sync/mappers.js";
 
-export class AppApiError extends Error {
-  constructor(
-    public readonly status: number,
-    public readonly code: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = "AppApiError";
-  }
-}
+import { AppApiError } from "./app-http-utils.js";
+
+export { AppApiError };
 
 export interface AppTurnRunnerDeps {
   getConfig: () => HatoConfig;

@@ -1,6 +1,7 @@
 import { AlertTriangle, BookMarked, Lightbulb, MessageCircle, Search, SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
-import { useHatoApp, type AppView } from "../state/AppContext.js";
+import { useHatoApp } from "../state/AppContext.js";
+import { useHatoUi, type AppView } from "../state/UiContext.js";
 
 interface NavItem {
   id: AppView | "search";
@@ -16,8 +17,8 @@ const NAV_ITEMS: NavItem[] = [
 ];
 
 export function IconRail() {
-  const { activeView, setActiveView, setSearchOpen, unreadFeedCount, pendingConfirmations } =
-    useHatoApp();
+  const { activeView, setActiveView, setSearchOpen } = useHatoUi();
+  const { unreadFeedCount, pendingConfirmations } = useHatoApp();
   const [hoverTip, setHoverTip] = useState<{ label: string; top: number; left: number } | null>(
     null,
   );

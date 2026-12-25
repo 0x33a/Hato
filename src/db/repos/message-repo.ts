@@ -8,6 +8,7 @@ import type { SettingsRepo } from "./settings-repo.js";
 import {
   archiveSearchFilter,
   limitedArchiveMatches,
+  isHiddenInternalTicketEvent,
   toRawMessageRecord,
   type ChatSessionRecord,
   type HotzoneKind,
@@ -1100,11 +1101,7 @@ export class MessageRepo {
     const visible: RawMessageRecord[] = [];
     for (const row of rows) {
       const rec = toRawMessageRecord(row);
-      if (
-        rec.role === "executed_event" &&
-        /^\[?工单\s/.test(rec.content) &&
-        !rec.content.includes("等待确认执行")
-      ) {
+      if (isHiddenInternalTicketEvent(rec)) {
         continue;
       }
       visible.push(rec);

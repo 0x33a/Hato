@@ -2,9 +2,11 @@ import { BookmarkPlus, Download, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useHatoApp } from "../state/AppContext.js";
+import { useHatoUi } from "../state/UiContext.js";
 
 export function MediaLightbox() {
-  const { lightboxMedia, setLightboxMedia, client, pushToast, refreshLibrary } = useHatoApp();
+  const { lightboxMedia, setLightboxMedia, pushToast } = useHatoUi();
+  const { client, refreshLibrary } = useHatoApp();
   const [src, setSrc] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -14,7 +16,7 @@ export function MediaLightbox() {
       return;
     }
     let active = true;
-    void client
+    void client.api
       .resolveMediaUrl(lightboxMedia.media_id)
       .then((u) => {
         if (active) setSrc(u);
@@ -39,7 +41,7 @@ export function MediaLightbox() {
     if (!client || saving) return;
     setSaving(true);
     try {
-      await client.createLibraryItem({
+      await client.api.createLibraryItem({
         title: lightboxMedia.filename || "收藏图片",
         summary: `从对话收藏：${lightboxMedia.filename || "图片"}`,
         reason: "用户手动收藏",

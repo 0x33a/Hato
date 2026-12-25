@@ -9,9 +9,10 @@ import { OnboardingView } from "./components/OnboardingView.js";
 import { SearchModal } from "./components/SearchModal.js";
 import { SettingsView } from "./components/SettingsView.js";
 import { AppProvider, useHatoApp } from "./state/AppContext.js";
+import { UiProvider, useHatoUi } from "./state/UiContext.js";
 
 function ToastStrip() {
-  const { toasts } = useHatoApp();
+  const { toasts } = useHatoUi();
   if (toasts.length === 0) return null;
 
   return createPortal(
@@ -40,7 +41,8 @@ function ToastStrip() {
 }
 
 function AppShell() {
-  const { pairing, activeView } = useHatoApp();
+  const { pairing } = useHatoApp();
+  const { activeView } = useHatoUi();
 
   if (!pairing) {
     return (
@@ -70,9 +72,11 @@ function AppShell() {
 
 export function App() {
   return (
-    <AppProvider>
-      <AppShell />
-    </AppProvider>
+    <UiProvider>
+      <AppProvider>
+        <AppShell />
+      </AppProvider>
+    </UiProvider>
   );
 }
 

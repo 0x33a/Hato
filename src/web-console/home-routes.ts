@@ -14,6 +14,7 @@ import {
   type PlatformHomeBinding,
 } from "../config/store.js";
 import type { HatoRepository } from "../db/repo.js";
+import { isHiddenInternalTicketEvent } from "../db/repos/types.js";
 import { QqOpenApiClient } from "../gateway/qq-client.js";
 import type { HomeChannelPlatform, ProactiveChannelOption } from "../gateway/types.js";
 import { fetchTelegramBotAvatar, probeTelegramGateway } from "../setup/probe.js";
@@ -454,14 +455,7 @@ export function handleGetSessionMessages(
     rawMessages = repo.getHotMessages(uid, wm.compactedUntilTs, wm.compactedUntilMsgId);
   }
 
-  const visibleMessages = rawMessages.filter(
-    (m) =>
-      !(
-        m.role === "executed_event" &&
-        /^\[?工单\s/.test(m.content) &&
-        !m.content.includes("等待确认执行")
-      ),
-  );
+  const visibleMessages = rawMessages.filter((m) => !isHiddenInternalTicketEvent(m));
 
   const messages = visibleMessages.map((m) => {
     const images: string[] = [];

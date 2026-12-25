@@ -17,7 +17,7 @@ export function MediaImage({ mediaId, alt, className = "", onClick }: MediaImage
     let active = true;
     setFailed(false);
     if (!client) return;
-    void client
+    void client.api
       .resolveMediaUrl(mediaId)
       .then((url) => {
         if (active) setSrc(url);

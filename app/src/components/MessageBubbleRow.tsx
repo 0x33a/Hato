@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { AppMessage } from "@hato/protocol";
 import { formatMessageTimestamp, splitMarkdownCodeBlocks } from "../lib/format.js";
 import { useHatoApp } from "../state/AppContext.js";
+import { useHatoUi } from "../state/UiContext.js";
 import { MediaImage } from "./MediaImage.js";
 
 interface MessageBubbleRowProps {
@@ -38,7 +39,8 @@ function CodeCard({ lang, content }: { lang?: string; content: string }) {
 }
 
 export function MessageBubbleRow({ message, showTimestamp }: MessageBubbleRowProps) {
-  const { setReplyTo, setLightboxMedia, client, pushToast, refreshLibrary } = useHatoApp();
+  const { setReplyTo, setLightboxMedia, pushToast } = useHatoUi();
+  const { client, refreshLibrary } = useHatoApp();
   const [copied, setCopied] = useState(false);
 
   const isUser = message.role === "user";
@@ -57,7 +59,7 @@ export function MessageBubbleRow({ message, showTimestamp }: MessageBubbleRowPro
   const handleSaveToLibrary = async () => {
     if (!client || (!fullText && message.attachments.length === 0)) return;
     try {
-      await client.createLibraryItem({
+      await client.api.createLibraryItem({
         title: fullText.slice(0, 28) || "对话摘录",
         summary: fullText.slice(0, 120) || "从对话收藏",
         reason: "用户手动收藏",
