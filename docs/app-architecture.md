@@ -5,7 +5,7 @@
 > 1. **分域双监听（Split Listener）**：`Bun.serve` 物理隔离为 **App Listener**（默认 `127.0.0.1:3820`，仅挂载 `/`、`/api/app/v1/*`、`WSS /api/app/v1/ws`）与 **Console Listener**（默认 `127.0.0.1:3821`，仅绑可信内网/回环，挂载 `/console`、`/api/*`、`/api/app-pairing/*`、完整 `/api/health`）。  
 > 2. **公网 HTTPS 与反向代理彻底解耦**：Hato 不内置、不耦合 Caddy 或任何特定反代；公网 HTTPS/WSS 由部署者自行处理（Nginx / Lucky / Caddy / Traefik / Cloudflare Tunnel / Tailscale / FRP 等），Hato 仅提供标准反代友好配置（`app_listen`、`console_listen`、`public_url`、`trusted_proxies`、25s WS 心跳）。  
 > 3. **`hybrid-pqc-v1` 混合后量子双向握手**：基于 NIST FIPS 203（`ML-KEM-768`）与 FIPS 204（`ML-DSA-65`），采用 `Ed25519 + ML-DSA-65` 双向验签 + `X25519 + ML-KEM-768` 密钥封装与 `HKDF-SHA256` 派生短效会话密钥 + 配对二维码服务端混合公钥 SHA-256 指纹钉扎（TOFU + Pinning）；设备长期私钥仅占 64 字节（`32B Ed25519 seed + 32B ML-DSA-65 seed`），Tauri 端锁在 Rust 层永不进 WebView JS 内存。  
-> 4. **桌面端工程收口**：v0.1 Web 与桌面端共享 IndexedDB（Dexie）本地缓存（SQLite/FTS5 留作 v0.2+ 可选升级）；macOS 签名包走 Keychain，本地未签名开发构建支持 `0600` 加密凭据文件降级防弹窗；v0.1 标配自定义标题栏、托盘与全局快捷键，Quick Ask 迷你浮窗放入 Phase 2；补充休眠唤醒假连检测（timer drift + focus ping）。  
+> 4. **桌面端工程收口**：v0.1 Web 与桌面端共享 IndexedDB（Dexie）本地缓存（SQLite/FTS5 留作 v0.2+ 可选升级）；v1.0 桌面端私钥通过 Rust 层独立 `0600` `vault.key` + `vault.v1.json` 认证加密文件保险箱保管（HKDF-SHA256 + Encrypt-then-MAC HMAC-SHA256 + 身份 AAD + `Zeroizing` + 原子替换，绝不暴露给 WebView JS），签名构建接入 OS Keychain / Credential Manager / Secret Service 作为后续加固项；v0.1 标配自定义标题栏、托盘与全局快捷键，Quick Ask 迷你浮窗放入 Phase 2；补充休眠唤醒假连检测（timer drift + focus ping）。  
 > **历次关键修订**：v1.1 正式废弃 `"web"` 渠道并确立 App 全渠道无盲区统一时间线；v1.2 去运行时兼容改独立 Sidecar 迁移（`scripts/migrate-app-v1.ts` + `PRAGMA user_version = 2` Fail-Fast 守卫）；v1.3 物理分域双监听、反代解耦、`hybrid-pqc-v1` 混合后量子握手与桌面端工程收口。  
 > **落库路径**：`docs/app-architecture.md`（配套界面规范：`docs/app-uiux.md`）  
 > **适用基线**：Hato `v0.1.14+`（Bun + TypeScript + `bun:sqlite` WAL + Drizzle + React 19 + Vite 8 + Tailwind v4 + Motion）及 `hatod` 不可变版本目录体系
@@ -397,7 +397,7 @@ Rust 层代码量严格控制在最小必要范围（约 1,000–1,500 行），
 
 | 原生能力 | 适用平台 | 插件 / 实现方案 | 关键工程约束 |
 | --- | --- | --- | --- |
-| **64B 后量子私钥保险箱与握手密码学** | 全平台原生 | RustCrypto（`ml-dsa`、`ml-kem`、`ed25519-dalek`、`x25519-dalek`、`hkdf`、`sha2`）+ `keyring`（签名构建） | 设备长期私钥以 `32B Ed25519 seed + 32B ML-DSA-65 seed = 64B` 存储，**永不暴露给 WebView JS**；签名 Release 包存系统 Keychain / Credential Manager，**macOS 本地未签名开发构建可降级至应用数据目录下 `0600` 加密凭据文件**，避免每次重编弹窗要登录密码。 |
+| **64B 后量子私钥保险箱与握手密码学** | 全平台原生 | RustCrypto（`ml-dsa`、`ml-kem`、`ed25519-dalek`、`x25519-dalek`、`hkdf`、`sha2`） | 设备长期私钥以 `32B Ed25519 seed + 32B ML-DSA-65 seed = 64B` 存储，**永不暴露给 WebView JS**；v1.0 使用单文件原子替换的认证加密保险箱（`vault.v1.json` + 独立 `0600` `vault.key`，HKDF-SHA256 派生加密/MAC 子密钥 + Encrypt-then-MAC HMAC-SHA256 + `device_id\0server_id\0device_pubkey_fp` AAD + 内存 `Zeroizing` 擦除）。签名 Release 包接入系统 Keychain / Credential Manager / Secret Service 作为后续安全加固路线图。 |
 | **本地媒体缓存协议** | 全平台原生 | 自定义 `register_asynchronous_uri_scheme_protocol("hato-media", ...)` | 屏蔽平台 URL 差异（macOS/Linux `hato-media://localhost/<id>`，Windows WebView2 `http://hato-media.localhost/<id>`）；Rust 层先查本地 `sha256` 磁盘缓存（默认上限 500MB LRU），未命中则携带当前短效 `session_token`（`Authorization: Bearer`）拉取并落盘。统一返回 `Content-Type`、`Content-Length`、`Cache-Control: immutable`，并预留 `206 Partial Content` Range 支持兼容 WKWebView 音视频播放。 |
 | **自定义标题栏、系统托盘与全局唤出** | 桌面三端 | macOS `titleBarStyle: "Overlay"` + Windows 自定义极简栏 + `tauri-plugin-tray` + `tauri-plugin-global-shortcut` + `tauri-plugin-window-state` | v0.1 标配：交通灯融入侧边栏、托盘图标显示连接状态与未读红点、关闭窗口默认最小化到托盘、全局快捷键（如 `Cmd+Shift+H` / `Alt+Space`）一键唤出或隐藏主窗口。**Quick Ask 迷你浮窗放入 Phase 2**，避免 v0.1 引入双 WebView 争抢 WS 连接与状态同步复杂度。 |
 | **原生通知与焦点抑制** | 全平台原生 | `tauri-plugin-notification` | 窗口处于前台聚焦且用户正在看 Chat 时不弹通知；点击通知自动唤醒窗口并深链跳转至对应消息 / 审批卡片 / Feed 项；自动尊重 Hato 服务端 `quiet_hours` 与本地勿扰开关。 |
@@ -698,7 +698,7 @@ v0.1 中 **Web App 与 Tauri 桌面端统一使用 IndexedDB（Dexie）** 落库
 - `cached_feed`: `{ id (PK), kind, read_at, archived_at, created_at, raw_json }`
 - `cached_stickers`: `{ id (PK), media_id, caption, emotions_json, use_count, last_used_at, raw_json }`
 
-> **注意**：客户端本地缓存**不存放设备长期私钥**。Tauri 原生端将 64B 种子锁在 OS Keychain / `0600` 加密凭据文件；Web App 因浏览器 Web Crypto 不支持不可导出的 `ML-DSA-65` 密钥，只能将 64B 种子保存在独立的非缓存 IndexedDB 凭据库中，并依赖严格 CSP（`script-src 'self'`、零内联脚本、`object-src 'none'`）与同源隔离缓解 XSS 提取风险。
+> **注意**：客户端本地缓存**不存放设备长期私钥**。Tauri 原生端将 64B 种子保存在 Rust 层加密保险箱（`vault.v1.json` + 独立 `0600` `vault.key`，HKDF-SHA256 + Encrypt-then-MAC HMAC-SHA256，后续加固接入 OS Keychain / Credential Manager）；Web App 因浏览器 Web Crypto 不支持不可导出的 `ML-DSA-65` 密钥，只能将 64B 种子经 WebCrypto `AES-GCM` 封装密钥加密后保存到受保护存储（非缓存 IndexedDB，浏览器不支持时 Fail-Closed 拒绝明文降级），并依赖严格 CSP（`script-src 'self'`、零内联脚本、`object-src 'none'`）与同源隔离缓解 XSS 提取风险。
 
 ### 6.3 外部 Sidecar 迁移规范（`scripts/migrate-app-v1.ts`）
 
@@ -1210,7 +1210,7 @@ Hato 后端存在两种 Persona 运行循环（`src/persona/agent.ts` 的 `built
   - 完成 `/api/app/v1/*` 核心对话、媒体上传/安全下载、表情包抽屉、任务卡与审批卡、以及 `WSS /api/app/v1/ws`（`hybrid-pqc-v1` 握手 + `after_seq` 增量补齐 + 混合流式输出 + `[SPLIT]` 防闪烁）。
   - 补齐 §3.4 中的 5 处全渠道同步盲区。
   - 完成 `app/` 主对话视图（带 `QQ` / `TG` 轻量来源角标）、极简设置视图、扫码/配对码引导页，以及 Web 与桌面端共享的 IndexedDB（Dexie）缓存与休眠唤醒假连检测。
-  - 跑通 Tauri 2.0 桌面三端壳（Rust 64B 私钥保险箱与未签名开发构建 `0600` 降级、`hato-media://` 本地磁盘 LRU 缓存、macOS Overlay / Windows 自定义标题栏、系统托盘 + 未读红点、关闭最小化到托盘、全局快捷键、原生通知与焦点抑制、`tauri-plugin-opener` 跳内网 `/console`）。
+  - 跑通 Tauri 2.0 桌面三端壳（Rust 64B 私钥加密保险箱 `vault.v1.json` + `0600` `vault.key`、`hato-media://` 本地磁盘 LRU 缓存、macOS Overlay / Windows 自定义标题栏、系统托盘 + 未读红点、关闭最小化到托盘、全局快捷键、原生通知与焦点抑制、`tauri-plugin-opener` 跳内网 `/console`）。
 - **验收门禁**：
   - **全渠道无盲区验收**：QQ / TG 收发文本、图片、贴纸、文件、代码 Diff、后台任务与 Tier 2 确认卡 100% 实时投影到 Hato App 并可交互；
   - 断网/合盖休眠期间发 10 条消息后恢复网络，带 `after_seq` 零丢失零重复补齐；

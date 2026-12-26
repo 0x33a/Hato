@@ -270,6 +270,23 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
 }
 
+func isAsyncRequest(r *http.Request) bool {
+	q := strings.TrimSpace(r.URL.Query().Get("async"))
+	return q == "1" || strings.EqualFold(q, "true")
+}
+
+func (s *Server) writeAsyncAccepted(w http.ResponseWriter, opID, action string) {
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":       true,
+		"accepted": true,
+		"operation": map[string]any{
+			"operation_id": opID,
+			"action":       action,
+			"status":       "accepted",
+		},
+	})
+}
+
 func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeMethodNotAllowed(w)
@@ -278,6 +295,21 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	var req updater.UpgradeRequest
 	if err := decodeJSONOptional(r.Body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if isAsyncRequest(r) {
+		opID, err := s.engine.UpgradeAsync(req)
+		if err != nil {
+			code := http.StatusInternalServerError
+			if errors.Is(err, updater.ErrOperationInProgress) {
+				code = http.StatusConflict
+			} else if errors.Is(err, updater.ErrDaemonShuttingDown) {
+				code = http.StatusServiceUnavailable
+			}
+			writeError(w, code, err)
+			return
+		}
+		s.writeAsyncAccepted(w, opID, "upgrade")
 		return
 	}
 	res, err := s.engine.Upgrade(context.WithoutCancel(r.Context()), req)
@@ -311,6 +343,21 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	if isAsyncRequest(r) {
+		opID, err := s.engine.RollbackAsync(req)
+		if err != nil {
+			code := http.StatusInternalServerError
+			if errors.Is(err, updater.ErrOperationInProgress) {
+				code = http.StatusConflict
+			} else if errors.Is(err, updater.ErrDaemonShuttingDown) {
+				code = http.StatusServiceUnavailable
+			}
+			writeError(w, code, err)
+			return
+		}
+		s.writeAsyncAccepted(w, opID, "rollback")
+		return
+	}
 	rec, err := s.engine.Rollback(context.WithoutCancel(r.Context()), req)
 	if err != nil {
 		code := http.StatusInternalServerError
@@ -335,6 +382,21 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeMethodNotAllowed(w)
+		return
+	}
+	if isAsyncRequest(r) {
+		opID, err := s.engine.RestartAsync()
+		if err != nil {
+			code := http.StatusInternalServerError
+			if errors.Is(err, updater.ErrOperationInProgress) {
+				code = http.StatusConflict
+			} else if errors.Is(err, updater.ErrDaemonShuttingDown) {
+				code = http.StatusServiceUnavailable
+			}
+			writeError(w, code, err)
+			return
+		}
+		s.writeAsyncAccepted(w, opID, "restart")
 		return
 	}
 	hr, err := s.engine.Restart(context.WithoutCancel(r.Context()))

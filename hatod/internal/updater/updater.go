@@ -418,6 +418,26 @@ func (e *Engine) Restart(ctx context.Context) (supervisor.HealthResponse, error)
 		return supervisor.HealthResponse{}, err
 	}
 	defer e.endOp()
+	return e.restartLocked(ctx)
+}
+
+// RestartAsync acquires the lifecycle operation lock synchronously, launches Restart
+// in a detached goroutine, and returns the generated operation ID immediately.
+func (e *Engine) RestartAsync() (string, error) {
+	if err := e.tryBeginOp(); err != nil {
+		return "", err
+	}
+	opID := newOpID("rst")
+	go func() {
+		defer e.endOp()
+		if _, err := e.restartLocked(context.Background()); err != nil && e.sup != nil {
+			e.sup.Logs().Append("hatod", fmt.Sprintf("async restart %s failed: %v", opID, err))
+		}
+	}()
+	return opID, nil
+}
+
+func (e *Engine) restartLocked(ctx context.Context) (supervisor.HealthResponse, error) {
 
 	e.sup.EnterMaintenance()
 	defer e.sup.LeaveMaintenance()
@@ -466,6 +486,26 @@ func (e *Engine) Upgrade(ctx context.Context, req UpgradeRequest) (UpgradeResult
 		return UpgradeResult{}, err
 	}
 	defer e.endOp()
+	return e.upgradeLocked(ctx, req)
+}
+
+// UpgradeAsync acquires the lifecycle operation lock synchronously, launches Upgrade
+// in a detached goroutine, and returns the generated operation ID immediately.
+func (e *Engine) UpgradeAsync(req UpgradeRequest) (string, error) {
+	if err := e.tryBeginOp(); err != nil {
+		return "", err
+	}
+	opID := newOpID("upg")
+	go func() {
+		defer e.endOp()
+		if _, err := e.upgradeLocked(context.Background(), req); err != nil && e.sup != nil {
+			e.sup.Logs().Append("hatod", fmt.Sprintf("async upgrade %s failed: %v", opID, err))
+		}
+	}()
+	return opID, nil
+}
+
+func (e *Engine) upgradeLocked(ctx context.Context, req UpgradeRequest) (UpgradeResult, error) {
 
 	opID := newOpID("upg")
 	startedAt := time.Now().UTC()
@@ -950,6 +990,26 @@ func (e *Engine) Rollback(ctx context.Context, req RollbackRequest) (state.Opera
 		return state.OperationRecord{}, err
 	}
 	defer e.endOp()
+	return e.rollbackLocked(ctx, req)
+}
+
+// RollbackAsync acquires the lifecycle operation lock synchronously, launches Rollback
+// in a detached goroutine, and returns the generated operation ID immediately.
+func (e *Engine) RollbackAsync(req RollbackRequest) (string, error) {
+	if err := e.tryBeginOp(); err != nil {
+		return "", err
+	}
+	opID := newOpID("rbk")
+	go func() {
+		defer e.endOp()
+		if _, err := e.rollbackLocked(context.Background(), req); err != nil && e.sup != nil {
+			e.sup.Logs().Append("hatod", fmt.Sprintf("async rollback %s failed: %v", opID, err))
+		}
+	}()
+	return opID, nil
+}
+
+func (e *Engine) rollbackLocked(ctx context.Context, req RollbackRequest) (state.OperationRecord, error) {
 
 	opID := newOpID("rbk")
 	startedAt := time.Now().UTC()

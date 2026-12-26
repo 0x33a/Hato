@@ -120,7 +120,7 @@ Caddy 默认自动处理 TLS、HTTP/2 与 WebSocket 升级头。
 
 ```bash
 bun scripts/migrate-app-v1.ts --db /path/to/hato.db --data-dir /path/to/hato --config /path/to/hato.toml --dry-run
-bun scripts/migrate-app-v1.ts --db /path/to/hato.db --data-dir /path/to/hato --config /path/to/hato
+bun scripts/migrate-app-v1.ts --db /path/to/hato.db --data-dir /path/to/hato --config /path/to/hato.toml
 ```
 
 脚本会在迁移前自动生成 SQLite 快照备份（并在修改 `hato.toml` 前保留备份），完成后再启动新版本 `hato`。
