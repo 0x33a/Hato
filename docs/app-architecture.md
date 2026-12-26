@@ -63,7 +63,7 @@
 
 ### 2.2 Hato App 信息架构（3 主视图 + 极简设置）
 
-桌面端采用对标 `muse.ai` 的 **三栏伴侣工作台**（完整视觉 Token、排版与响应式细则见 `docs/app-uiux.md`）：**左侧 `58px` 极简细线图标条 + 中间无框感主画布（默认暖炭黑、青绿胶囊用户气泡、虚线选项确认气泡、底部悬浮胶囊输入框）+ 右侧 `320px` 可收起「小鸠状态与活动面板」（居中 `96px` 头像 + 实时状态 + 4 格胶囊 Tab）**。`< 1024px` 右栏浮层化，`< 768px` 左栏自动折叠为底部 Tab 栏。
+桌面端采用对标 `muse.ai` 的 **三栏伴侣工作台**（完整视觉 Token、排版与响应式细则见 `docs/app-uiux.md`）：**左侧 `58px` 极简细线图标条 + 中间无框感主画布（默认暖炭黑、青绿胶囊用户气泡、虚线选项确认气泡、底部悬浮胶囊输入框）+ 右侧 `320px` 可收起「小鸠状态与活动面板」（居中 `96px` 头像 + 实时状态 + 4 格胶囊 Tab）**。`≤ 1024px` 右栏浮层化，`< 768px` 左栏自动折叠为底部 Tab 栏。
 
 ```mermaid
 flowchart LR
@@ -184,7 +184,7 @@ Hato/                                  # 主仓库根（0x33a/Hato）
 │   ├── web-console/                   # 现有 Console 运维路由（物理仅挂 Console Listener；移除旧 chat-routes）
 │   ├── gateway/                       # tg.ts / qq.ts / turn-orchestrator.ts（退役旧 web.ts）
 │   ├── db/
-│   │   ├── schema.ts                  # 现行全量表定义（含新增 5 张 App 表）
+│   │   ├── schema.ts                  # 现行全量表定义（含新增 6 张 App 表）
 │   │   ├── client.ts                  # INIT_SQL 建表 + 新库置 PRAGMA user_version = 2 + 旧库版本 Fail-Fast 守卫
 │   │   └── repos/app-repo.ts          # 设备混合公钥、配对码、事件流、媒体索引、Feed 仓储
 │   └── ...                            # 现有 persona / gateway / dispatch / memory / worker
@@ -342,17 +342,29 @@ export interface PlatformBridge {
     verifyServerAndDeriveSession(input: {
       serverId: string;
       kemHandle: string;
-      transcript: Uint8Array;
+      handshakeCore: Uint8Array;
       serverEphX25519Pk: string;
       mlkem768Ct: string;
       serverSigEd25519: string;
       serverSigMldsa65: string;
     }): Promise<{
-      sessionIdRef: string;
+      pendingKeyHandle: string; // 内存态 session_key 句柄，永不跨 IPC 暴露明文密钥
       deviceSigEd25519: string;
       deviceSigMldsa65: string;
     }>;
-    setEphemeralSession(serverId: string, sessionId: string, sessionToken: string, expiresAt: number): Promise<void>;
+    activateSession(
+      serverId: string,
+      pendingKeyHandle: string,
+      sessionId: string,
+      sessionEpoch: number,
+      expiresAt: number,
+    ): Promise<void>;
+    refreshSessionEpoch(
+      serverId: string,
+      sessionId: string,
+      sessionEpoch: number,
+      expiresAt: number,
+    ): Promise<void>;
     getEphemeralSessionToken(serverId: string): Promise<string | null>;
     clearIdentity(serverId: string): Promise<void>;
   };
@@ -433,7 +445,7 @@ Rust 层代码量严格控制在最小必要范围（约 1,000–1,500 行），
 | 保护目标 | 选用算法组合 | 执行位置 | 说明 |
 | --- | --- | --- | --- |
 | **双向身份认证（防假服/防冒充/抗量子伪造）** | **`Ed25519 + ML-DSA-65`**（FIPS 204） | WS 应用层握手 & 配对回执 | 双方各自持有混合签名密钥对，**两个签名必须同时验过（fail-closed）**才放行。 |
-| **端到端前向保密与会话密钥派生** | **`X25519 + ML-KEM-768`**（FIPS 203）→ `HKDF-SHA256` | WS 应用层握手 | 即使外层反代仅提供传统 TLS，App ↔ Hato Server 间的身份认证与会话密钥派生仍具备端到端抗量子安全性。 |
+| **抗量子会话密钥绑定（v1 认证与令牌防伪）** | **`X25519 + ML-KEM-768`**（FIPS 203）→ `HKDF-SHA256` | WS 应用层握手 | v1 中派生密钥用于绑定 `session_token` 与握手防篡改（**HTTP/WS 业务负载机密性在 v1 仍依赖外层 TLS**，建议反代启用 TLS 1.3 `X25519MLKEM768` 防 HNDL 窃听；应用层 AEAD 帧加密预留 `hybrid-pqc-v2`）。 |
 
 - **零 C/C++ 编译依赖**：
   - **Bun 服务端 & Web App**：`@noble/post-quantum`（纯 TS FIPS 203 `ml_kem768` + FIPS 204 `ml_dsa65`）+ `@noble/curves`（`ed25519` / `x25519`），`bun build --compile` 无痛单二进制打包。
@@ -459,9 +471,9 @@ sequenceDiagram
   Owner->>App: 扫码或粘贴地址/配对码/指纹
   App->>App: 生成设备 64B 混合种子 -> (device_ed25519_pk, device_mldsa65_pk)
   App->>Server: POST /api/app/v1/auth/pair (App Listener, 5次/分钟/IP 限流)
-  Note over Server: 常量时间校验 SHA-256(code) + 原子单次消费<br/>对 (code_hash || device_key_fp || server_id || ts) 双签名
-  Server-->>App: 201 Created (device_id, server_id, server_ed25519_pk, server_mldsa65_pk, pairing_sig_*)
-  App->>App: 校验 SHA-256(server_ed25519_pk || server_mldsa65_pk) === qr.fp<br/>同时验证双签名通过后永久钉死服务端公钥
+  Note over Server: 常量时间校验 SHA-256(code) + 原子单次消费<br/>对 length-prefixed ("hato-pair-v1" || code_hash || device_id || device_key_fp || server_id || paired_at) 双签名
+  Server-->>App: 201 Created (device_id, server_id, paired_at, server_ed25519_pk, server_mldsa65_pk, pairing_sig_*)
+  App->>App: 校验 SHA-256(server_ed25519_pk || server_mldsa65_pk) === qr.fp<br/>同时用 paired_at 与 device_id 验证双签名通过后永久钉死服务端公钥
   Server--)Owner: 主动安全告警 (QQ/TG + 已在线 App): 新设备已配对 (名称/平台/IP)
 ```
 
@@ -485,8 +497,15 @@ sequenceDiagram
   Srv-->>App: auth.welcome { session_id, session_expires_at, current_seq, sync_mode, active_turn, ... }
 ```
 
-- **Transcript 绑定**：`SHA-256("hato-hybrid-pqc-v1" || host || server_id || device_id || client_nonce || server_nonce || client_eph_x25519_pk || client_eph_mlkem768_ek || server_eph_x25519_pk || mlkem768_ct)`（长度前缀编码，防字段拼接歧义、防降级、防中间人转发、防重放）。
-- **密钥派生**：`session_key = HKDF-SHA256(ikm = x25519_ss || mlkem768_ss, salt = client_nonce || server_nonce, info = "hato-app-session-v1" || transcript_hash)`；短效 HTTP/媒体 Bearer Token 为 `HMAC-SHA256(session_key, "http-bearer" || epoch)`（仅保存在客户端内存与服务端会话表中，随在线 WS 的 `auth.session_refresh` 静默滚转，不写入磁盘、不进数据库）。
+- **Transcript 绑定与字节级确定性序列化（Normative）**：
+  - 编码原语：`LP(b) = uint32_be(len(b)) || b`（字符串先按 UTF-8 编码再套 `LP`）；`u64be(n)` 为大端 8 字节无符号整数；所有 JSON 字段均使用无填充 RFC 4648 base64url，并在验签/解封装前严格校验解码后字节长度（`Ed25519 pk=32B / sig=64B`、`X25519 pk=32B / ss=32B`、`ML-DSA-65 pk=1952B / sig=3309B`、`ML-KEM-768 ek=1184B / ct=1088B / ss=32B`、`nonce=32B`）。
+  - `canonical_origin`：由服务端 `[app].public_url` 与客户端钉扎地址各自规范化得到小写 `scheme://host[:port]`（省略默认端口 `:443`/`:80`，移除尾部 `/`、path 与 query），不采信反代改写后的 `Host` 头。
+  - 配对签名原文：`pairing_transcript = SHA-256(LP("hato-pair-v1") || LP(code_hash_32B) || LP(device_id) || LP(device_key_fp_32B) || LP(server_id) || u64be(paired_at))`。
+  - 握手核心域：`handshake_core = LP(canonical_origin) || LP(server_id) || LP(device_id) || LP(client_nonce_32B) || LP(server_nonce_32B) || LP(client_eph_x25519_pk_32B) || LP(client_eph_mlkem768_ek_1184B) || LP(server_eph_x25519_pk_32B) || LP(mlkem768_ct_1088B)`。
+  - 双向分离签名摘要（防反射与跨消息混淆）：
+    - `transcript_srv = SHA-256(LP("hato-hybrid-pqc-v1/server-challenge") || handshake_core)`（服务端双私钥签名，`auth.challenge` 携带）
+    - `transcript_cli = SHA-256(LP("hato-hybrid-pqc-v1/client-prove") || handshake_core || LP(server_sig_ed25519_64B) || LP(server_sig_mldsa65_3309B))`（设备双私钥签名，`auth.prove` 携带）
+- **密钥派生与 Bearer 格式**：`session_key = HKDF-SHA256(ikm = x25519_ss_32B || mlkem768_ss_32B, salt = client_nonce_32B || server_nonce_32B, info = LP("hato-app-session-v1") || transcript_cli)`；短效 HTTP/媒体 Bearer Token 格式统一为 **`<session_id>.<epoch>.<hmac_b64url>`**（其中 `hmac = HMAC-SHA256(session_key, LP("hato-http-bearer-v1") || LP(session_id) || u64be(epoch))`），仅保存在 Rust/Web 内存态保险箱与服务端会话表中，不跨 IPC 传明文 `session_key`、不写入磁盘、不进数据库。服务端每 15 分钟经在线 WS 发送 `auth.session_refresh` 递增 `epoch` 并提供 **5 分钟双代际宽限窗**（同时接受 `epoch` 与 `epoch - 1`，直至 20 分钟 TTL 到期）；`POST /api/app/v1/messages` 等 HTTP 降级接口必须持有尚未过期的短效 Bearer Token，过期后须先重连 WS 完成握手刷新。
 - **主动安全告警**：新设备配对完成、设备被吊销、或公网触发限流冷却时，服务端立即向 QQ/TG 及其他在线 App 推送安全提醒（设备名、平台、经 `trusted_proxies` 解析的真实来源 IP）。
 
 ### 5.3 媒体鉴权：彻底消除 `?token=` URL 泄露
@@ -537,6 +556,8 @@ expose_minimal_health = false
 listen = "127.0.0.1:3821"
 ```
 
+- **三端口规划（避免与 `hatod` 冲突）**：`app_listen = 127.0.0.1:3820`、`console_listen = 127.0.0.1:3821`（完整 `/api/health`，供 `hatod` 探活）、`hatod` 优先使用 Unix Socket（`<root>/state/hatod.sock`），若启用可选回环 TCP 管理接口则固定使用 **`127.0.0.1:3822`**。
+
 - **客户端传输策略**：桌面端与移动端默认强制要求 `https://` / `wss://` 并校验系统受信任 CA 证书；仅 `localhost` / `127.0.0.1` 或用户在引导页显式勾选「局域网开发模式」时才允许明文 `http://`（并在设置页显示未加密连接提示）。
 - **反向代理兼容性**：WS 默认 25 秒 `ping/pong` 心跳，天然兼容 Nginx 默认 60s 超时与 Cloudflare 100s 超时；SSE/流式下载不依赖特定反代私有头（附录中后续可提供 Nginx / Lucky / Caddy / Tailscale 通用参考片段，但代码层零绑定）。
 
@@ -548,12 +569,12 @@ listen = "127.0.0.1:3821"
 
 严格遵守 `AGENTS.md` 中的 *Migration & Version Compatibility Rule*（不在主程序运行时内嵌历史数据/Schema/配置迁移代码，也不保留历史渠道兼容分支），`src/db/schema.ts` 与 `src/db/client.ts` 仅定义当前版本（`CURRENT_SCHEMA_VERSION = 2`，对应 `v0.1.x` 的基线 `0`）的最终状态：
 
-- **空库初始化**：目标数据库为全新空库时，`openDatabase()` 执行全量 `INIT_SQL`（既有 15 张表 + 下述 5 张 App 表）并立即写入 `PRAGMA user_version = 2;`。
+- **空库初始化**：目标数据库为全新空库时，`openDatabase()` 执行全量 `INIT_SQL`（既有 15 张表 + 下述 6 张 App 表）并立即写入 `PRAGMA user_version = 2;`。
 - **已有非空库启动守卫（Fail-Fast）**：先读取 `PRAGMA user_version`：
   - `user_version === 2`：正常放行启动（幂等 `CREATE TABLE IF NOT EXISTS` 确保索引完整）；
   - `user_version !== 2`：**直接抛出致命错误并拒绝启动**（提示 `Database schema version <actual> does not match required version 2. Run external migration script: bun scripts/migrate-app-v1.ts --db <path> --config <hato.toml>`）。
 
-新增的 5 张 App 核心表定义如下：
+新增的 6 张 App 核心表与唯一幂等索引定义如下：
 
 ```sql
 -- 1. 已配对客户端设备表（只存混合公钥，零静态 Bearer Token / 零私钥）
@@ -641,11 +662,28 @@ CREATE TABLE IF NOT EXISTS app_feed_items (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_app_feed_user_time ON app_feed_items (canonical_user_id, archived_at, created_at DESC);
+
+-- 6. App 入站消息严格幂等键表（与 raw_messages + app_events 同一事务提交）
+CREATE TABLE IF NOT EXISTS app_idempotency_keys (
+  canonical_user_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  client_msg_id TEXT NOT NULL,
+  msg_id TEXT NOT NULL,
+  turn_id TEXT,
+  event_seq INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (canonical_user_id, device_id, client_msg_id)
+);
+
+-- 数据库级局部唯一索引，防止同一 App 消息经 WS/HTTP 重放重复落库
+CREATE UNIQUE INDEX IF NOT EXISTS idx_raw_messages_app_idempotency
+  ON raw_messages (canonical_user_id, channel, platform_msg_id)
+  WHERE channel = 'app' AND platform_msg_id IS NOT NULL;
 ```
 
 **存储与 GC 策略**：
 - **短效会话态仅存内存**：`hybrid-pqc-v1` 派生的 `session_id` / `session_key` / `session_token`（TTL 20 分钟，随在线 WS 每 15 分钟滚转）仅驻留内存，服务端重启后客户端自动重走 1.5 RTT 握手无感恢复。
-- **客户端发消息幂等去重**：沿用 `raw_messages` 现有字段 `platform_msg_id` 存储 `app:<device_id>:<client_msg_id>`（已有索引 `idx_raw_messages_platform_msg (channel, platform_msg_id)`），无需改动 `raw_messages` 表结构即可实现数据库级幂等查重。
+- **客户端发消息数据库级强幂等**：既有普通索引 `idx_raw_messages_platform_msg (channel, platform_msg_id)` **不具备唯一性**；App v1 在 `raw_messages`（`platform_msg_id = app:<device_id>:<client_msg_id>`）上建立局部唯一索引 `idx_raw_messages_app_idempotency`，并配套 `app_idempotency_keys` 表。规范强制：`raw_messages` 写入、`app_events`（`message.created`）写入与 `app_idempotency_keys` 写入**必须在单个 `BEGIN IMMEDIATE ... COMMIT` 事务内原子提交后**才可触发生成轮次/副作用；重复 `client_msg_id`（无论来自 WS 重连重放还是 HTTP 降级通道）一律直接返回已存 `{ msg_id, turn_id, seq, duplicate: true }`，禁止重复执行轮次。
 - **`app_events` 保留窗口**：纳入 `cleanupExpiredRuntimeStorage`（`src/bootstrap/schedulers.ts`）定期清理，保留最近 **30 天或最近 50,000 条** 事件。清理后记下当前最小存活 `min_retained_seq`，客户端若 `after_seq < min_retained_seq - 1` 则收到 `sync.reset_required` 走全量分页重水合。
 - **不写流式碎片进 SQLite**：`turn.delta` 与 `turn.status` 属于瞬态内存事件，仅走 WS 实时推流，不入 `app_events`。
 
@@ -660,7 +698,7 @@ v0.1 中 **Web App 与 Tauri 桌面端统一使用 IndexedDB（Dexie）** 落库
 - `cached_feed`: `{ id (PK), kind, read_at, archived_at, created_at, raw_json }`
 - `cached_stickers`: `{ id (PK), media_id, caption, emotions_json, use_count, last_used_at, raw_json }`
 
-> **注意**：客户端本地缓存**不存放设备长期私钥**（Tauri 端 64B 种子锁在 Rust Keychain / `0600` 加密凭据文件；Web 端采用独立非缓存安全存储）。
+> **注意**：客户端本地缓存**不存放设备长期私钥**。Tauri 原生端将 64B 种子锁在 OS Keychain / `0600` 加密凭据文件；Web App 因浏览器 Web Crypto 不支持不可导出的 `ML-DSA-65` 密钥，只能将 64B 种子保存在独立的非缓存 IndexedDB 凭据库中，并依赖严格 CSP（`script-src 'self'`、零内联脚本、`object-src 'none'`）与同源隔离缓解 XSS 提取风险。
 
 ### 6.3 外部 Sidecar 迁移规范（`scripts/migrate-app-v1.ts`）
 
@@ -699,15 +737,15 @@ v0.1 中 **Web App 与 Tauri 桌面端统一使用 IndexedDB（Dexie）** 落库
 
 | 迁移步骤 | 作用对象（真实表/字段/文件） | 精确迁移动作与不变量约束 |
 | --- | --- | --- |
-| **Step 1：建新表** | `app_devices`, `app_pairing_tokens`, `app_events`, `app_media`, `app_feed_items` 及索引 | 执行幂等 `CREATE TABLE IF NOT EXISTS` 与 `CREATE INDEX IF NOT EXISTS`，为后续 `app_media` 历史回填准备目标表。 |
-| **Step 2：主消息表迁移** | `raw_messages.channel` | `UPDATE raw_messages SET channel = 'app' WHERE channel = 'web'`。**严格保留原 `id`、`platform_msg_id` 与 `reply_to_id`**，确保引用链 100% 不断链。 |
+| **Step 1：建新表** | `app_devices`, `app_pairing_tokens`, `app_events`, `app_media`, `app_feed_items`, `app_idempotency_keys` 及索引 | 执行幂等 `CREATE TABLE IF NOT EXISTS` 与 `CREATE INDEX IF NOT EXISTS`，为后续 `app_media` 历史回填与消息幂等记录准备目标表。 |
+| **Step 2：主消息表迁移与幂等索引** | `raw_messages.channel` & `idx_raw_messages_app_idempotency` | `UPDATE raw_messages SET channel = 'app' WHERE channel = 'web'`。**严格保留原 `id`、`platform_msg_id` 与 `reply_to_id`**，确保引用链 100% 不断链；随后检查 `(canonical_user_id, 'app', platform_msg_id)` 无重复并创建局部唯一索引 `idx_raw_messages_app_idempotency`（若存在重复则显式告警并保留最新一条关联幂等或中止待人工处理）。 |
 | **Step 3：工单与待确认迁移** | `tickets.origin_channel` & `tickets.result_json` | `UPDATE tickets SET origin_channel = 'app' WHERE origin_channel = 'web'`；同时扫描 `status = 'awaiting_confirm'` 且 `result_json` 非空的记录，若其确认载荷 JSON 内包含 `payload.channel === 'web'`（如 `send_env_file` / `self_config`），同步更新为 `'app'`。 |
 | **Step 4：常驻脚本与主动跟进** | `script_registry.notify_channel` & `open_loops.notify_channel` | `UPDATE script_registry SET notify_channel = 'app' WHERE notify_channel = 'web'`；`UPDATE open_loops SET notify_channel = 'app' WHERE notify_channel = 'web'`。 |
 | **Step 5：审计日志与 Owner 兜底** | `config_audit_logs.channel` & `owners.proactive_channel` | `UPDATE config_audit_logs SET channel = 'app' WHERE channel = 'web'`；`UPDATE owners SET proactive_channel = 'app' WHERE proactive_channel = 'web'`。 |
 | **Step 6：零残留提交前断言** | 上述全部 6 张表 | 事务内逐表执行 `SELECT COUNT(*) ... WHERE <col> = 'web'`，任一表计数 `> 0` 立即 `ROLLBACK` 并返回非零退出码。 |
 | **Step 7：历史媒体索引回填** | `raw_messages.attachments_json`、`stickers.local_path`、`notebook_entries.image_path` → `app_media` | ① 全渠道历史附件若文件存在则计算 `sha256`/`byte_size`/`mime_type`，幂等插入 `app_media` 并回写 `media_id`（已删文件记入 `missingMediaFiles` 跳过）；② `stickers` 幂等回填 `app_media`（`source_type='sticker'`）；③ `notebook_entries` 非空 `image_path` 幂等回填 `app_media`（`source_type='notebook'`）。 |
 | **Step 8：推进版本号与校验** | `PRAGMA user_version` | 事务末尾执行 `PRAGMA user_version = 2;`；`COMMIT` 后运行 `PRAGMA quick_check;`。 |
-| **Step 9：配置与外部脚本审计** | `hato.toml` & 外部定时脚本 | 若 `[owner].proactive_channel = "web"`，原子写回为 `"app"`；只读扫描 `script_registry.script_path` 与 `--scan-scripts` 目录，列出仍使用 `"channel": "web"` 的脚本路径与行号。 |
+| **Step 9：配置归一化与外部脚本审计** | `hato.toml` & 外部定时脚本 | 若 `[owner].proactive_channel = "web"`，原子写回为 `"app"`；**同步检查并归一化相对 `./data/*` 路径**（将 `paths.sqlite`、`paths.workspaces_dir`、`paths.skills_dir`、`web.browser.profile_dir` 转为持久数据目录下的绝对路径，满足 `hatod` 对不可变版本目录的强校验）；只读扫描 `script_registry.script_path` 与 `--scan-scripts` 目录，列出仍使用 `"channel": "web"` 的脚本路径与行号。 |
 
 #### 3. 幂等性与结构化报告
 
@@ -716,13 +754,14 @@ v0.1 中 **Web App 与 Tauri 桌面端统一使用 IndexedDB（Dexie）** 落库
 
 #### 4. 与 `hatod` 升级及回滚机制的协同剧本
 
-1. **现行 `hatod` 标准操作流（无需改动 `hatod` 立即可用）**：
-   - `hatod backup`（保存升级前 `user_version=0` 权威快照，记下 `backup_id`）；
-   - 停止旧版 Hato 进程（进入维护窗口）；
-   - 运行 `bun scripts/migrate-app-v1.ts --db ~/.hato/hato.db --config ~/.hato/hato.toml --dry-run`；
-   - 运行 `bun scripts/migrate-app-v1.ts --db ~/.hato/hato.db --config ~/.hato/hato.toml --skip-backup`（`user_version` 由 `0` 推进至 `2`）；
-   - 通过 `hatod upgrade --archive ...` 切换并拉起新版 Hato（`hatod` 探测 **Console Listener** `/api/health`，返回 `schemaVersion: 2`）；
-   - **若升级后需要回滚旧版 `v0.1.x`**：执行 `hatod rollback --target v0.1.x --restore-db always --backup-id <pre-migrate-backup>`，原子恢复旧版二进制与升级前 SQLite 快照，并将已迁移库移入 `backups/quarantine-*` 留存。
+1. **现行 `hatod` 可执行维护操作流（依赖 `maintenance` + `--backup-id` + `--health-url`）**：
+   - `hatod maintenance on --reason "app-v1 migration"`（优雅停止旧版 Hato，并持久化暂停 `watchLoop`，防止迁移期间自动拉起且跨 daemon 重启生效）；
+   - `hatod backup`（在写入完全静止后生成权威 `user_version=0` 快照，记录 `<pre-migrate-backup>`）；
+   - 运行 `bun scripts/migrate-app-v1.ts --db <abs_db> --config <hato.toml> --dry-run` 预演审查；
+   - 运行 `bun scripts/migrate-app-v1.ts --db <abs_db> --config <hato.toml> --skip-backup`（`user_version` 由 `0` 推进至 `2`，并归一化 `hato.toml` 中的相对 `./data/*` 路径为绝对路径）；
+   - 执行 `hatod upgrade --archive <v0.2.0> --backup-id <pre-migrate-backup> --health-url http://127.0.0.1:3821/api/health`（Step 2 复用并只读校验 `<pre-migrate-backup>` 而非拍迁移后快照；Step 4 仅针对候选 v0.2.0 探测 Console Listener `:3821/api/health`；**若 v0.2.0 验收失败**，Step 5 自动回滚会停候选、还原旧软链、恢复 `<pre-migrate-backup>` Schema 0 快照并在旧 `health_url` `:3820/api/health` 验收旧版 v0.1.x；**若成功**，自动退出维护模式）；
+   - 升级成功后立即将 `hatod.toml` 的 `health_url` 永久更新为 `http://127.0.0.1:3821/api/health`（若启用 `http_listen`，须改为 `127.0.0.1:3822`）并重载/重启 `hatod`；
+   - **若升级后需要人工回滚旧版 `v0.1.x`**：执行 `hatod rollback --target v0.1.x --restore-db always --backup-id <pre-migrate-backup>`（并同步将 `hatod.toml` 的 `health_url` 恢复为 `:3820/api/health`），原子恢复旧版二进制与升级前 SQLite 快照，并将已迁移库移入 `backups/quarantine-*` 留存。
 2. **`hatod` 后续可选自动化演进（Pre-Start Migration Hook）**：
    - 复用 `hatod` 的 `manifest.json` 既有字段 `db_schema_version: 2`，并可选补充声明 `migration_script: "scripts/migrate-app-v1.ts"`；在 Step 2 快照、Step 3 切软链后、启新进程前按显式授权自动执行，失败时依赖 `SchemaFingerprint` 变更自动回滚。
 
@@ -798,6 +837,11 @@ v0.1 中 **Web App 与 Tauri 桌面端统一使用 IndexedDB（Dexie）** 落库
       msg_id: string;
       preview: string;
     };
+    interactive_options?: {
+      group_id: string;
+      options: Array<{ id: string; label: string }>;
+      selected_option_id?: string | null;
+    };
     created_at: number;
   }
 
@@ -859,11 +903,11 @@ v0.1 中 **Web App 与 Tauri 桌面端统一使用 IndexedDB（Dexie）** 落库
 | Listener | Method | Path | 鉴权 | 请求 / 响应要点 |
 | --- | --- | --- | --- | --- |
 | Console Listener | `POST` | `/api/app-pairing/codes` | **Console Master Token** | 请求 `{ label?, ttl_sec?: 300 }`；响应 `{ code, qr_uri, server_pubkey_fp, expires_at }`（`qr_uri` 形如 `hato://pair?v=2&s=<public_url>&c=<code>&fp=<server_pubkey_fp>`）。 |
-| App Listener | `POST` | `/api/app/v1/auth/pair` | 免凭据（限流 5次/分/IP） | 请求 `{ code, device_name, platform, app_version, suite: "hybrid-pqc-v1", device_ed25519_pk, device_mldsa65_pk }`；响应 `201 { device_id, server_id, server_ed25519_pk, server_mldsa65_pk, pairing_sig_ed25519, pairing_sig_mldsa65 }`。 |
+| App Listener | `POST` | `/api/app/v1/auth/pair` | 免凭据（限流 5次/分/IP） | 请求 `{ code, device_name, platform, app_version, suite: "hybrid-pqc-v1", device_ed25519_pk, device_mldsa65_pk }`；响应 `201 { device_id, server_id, paired_at, server_ed25519_pk, server_mldsa65_pk, pairing_sig_ed25519, pairing_sig_mldsa65 }`（`paired_at` 为 Unix ms，与 `device_id` 一并纳入双签名原文）。 |
 | App Listener | `POST` | `/api/app/v1/auth/session-cookie` | 短效 `session_token` | 为浏览器 Web App `/` 下发 `HttpOnly; SameSite=Strict; Path=/api/app/v1/media/` 的媒体会话 Cookie；响应 `{ ok: true, expires_at }`。 |
 | App / Console | `GET` | `/api/app/v1/devices`（Console 为 `/api/app-pairing/devices`） | 短效 `session_token` 或 Console Token | 列出已配对设备（含 `device_id`, `name`, `platform`, `key_fingerprint`, `is_current`, `online`, `last_seen_at`）。 |
 | App / Console | `PATCH` | `/api/app/v1/devices/:deviceId` | 短效 `session_token` 或 Console Token | 修改设备名称或更新 `push_token`（预留）。 |
-| App / Console | `DELETE` | `/api/app/v1/devices/:deviceId` | 短效 `session_token` 或 Console Token | 立即吊销该设备（置 `revoked_at`），清空其内存态会话并向其全部活跃 WS 发送 `device.revoked` 后关闭连接。 |
+| App / Console | `DELETE` | `/api/app/v1/devices/:deviceId` | 短效 `session_token` 或 Console Token | 立即吊销该设备（置 `revoked_at`），清空其内存态会话并向其全部活跃 WS 发送 `device.revoked` 后关闭连接。**权限边界**：App 端仅可直接吊销当前设备自身（self-revoke）；吊销**其他**设备须经 Console Listener（Master Token）或通过一次新鲜的 Tier 2 确认 / 重新签名授权。 |
 
 #### C. 主对话时间线、消息发送与任务/审批交互
 
@@ -871,12 +915,13 @@ v0.1 中 **Web App 与 Tauri 桌面端统一使用 IndexedDB（Dexie）** 落库
 | --- | --- | --- | --- |
 | `GET` | `/api/app/v1/profile` | 短效 `session_token` | 返回陪伴体基础资料（名称、头像 `media_id`、当前状态）、`pending_takeover`（布尔）、`unread_feed_count`。 |
 | `GET` | `/api/app/v1/timeline` | 短效 `session_token` | 游标分页拉取**全渠道统一主时间线**（默认返回 `app` + `qq` + `tg` 所有渠道消息，跨归档会话无缝向上回溯，不暴露 `sessionId`）：Query `thread_id=main&before_id=<msg_id>&limit=40`（默认 40，上限 100；可选 `channel=app\|qq\|tg` 仅用于搜索/筛选视图）；响应 `{ messages: AppMessage[], has_more, next_before_id, current_seq }`。 |
-| `POST` | `/api/app/v1/messages` | 短效 `session_token` | **HTTP 幂等发送通道**（WS 短暂不可用时降级）：请求 `{ client_msg_id, thread_id?: "main", text?, media_ids?: string[], sticker_id?, reply_to_msg_id? }`；返回 `202 { accepted: true, message: AppMessage, turn_id, seq }`。 |
+| `POST` | `/api/app/v1/messages` | 短效 `session_token` | **HTTP 幂等发送通道**（WS 短暂不可用时降级）：请求 `{ client_msg_id, thread_id?: "main", text?, media_ids?: string[], sticker_id?, reply_to_msg_id? }`；单事务提交 `raw_messages` + `app_events` + `app_idempotency_keys`，返回 `202 { accepted: true, message: AppMessage, turn_id, seq, duplicate?: boolean }`（重复 `client_msg_id` 零副作用幂等回放）。 |
 | `POST` | `/api/app/v1/turns/:turnId/stop` | 短效 `session_token` | 取消进行中的生成轮次（支持中止由 App、QQ 或 TG 触发的当前活跃轮次），返回 `{ ok, turn_id, status }`。 |
 | `GET` | `/api/app/v1/tasks/active` | 短效 `session_token` | 拉取当前进行中的任务卡片 `AppTaskCard[]` 与待处理审批卡片 `AppConfirmCard[]`。 |
 | `POST` | `/api/app/v1/confirmations/:ticketId/respond` | 短效 `session_token` | 请求 `{ approved: boolean, confirm_token: string }`；调用 `ConfirmationService.handleConfirmActionDetailed`，自动广播 `confirm.resolved`；响应 `{ ok, outcome, message }`。 |
 | `POST` | `/api/app/v1/tasks/:ticketId/abort` | 短效 `session_token` | 请求中止指定后台任务；响应 `{ ok, outcome, message }`。 |
 | `POST` | `/api/app/v1/sync/ack` | 短效 `session_token` | 上报设备已消费的 `last_ack_seq`。 |
+| `GET` | `/api/app/v1/search` | 短效 `session_token` | 支撑 `⌘K` 全局搜索：Query `q`, `scope=all\|messages\|library\|feed`, `channel?`, `limit=20`；返回 `{ messages: AppMessage[], library: AppLibraryItem[], feed: AppFeedItem[] }`。 |
 
 #### D. 媒体、表情包抽屉、Library（小本本）与 Feed（动态）
 
@@ -917,11 +962,11 @@ sequenceDiagram
   Client->>WS: auth.prove { sig_ed25519, sig_mldsa65, after_seq: 1042, client: {...} }
   WS->>Hub: 验设备双签名 -> 激活短效 session -> 查询 min_retained_seq, current_seq (假设=1048)
 
-  alt after_seq == 0 或 after_seq < min_retained_seq - 1
+  alt after_seq == null 或 (min_retained_seq > 0 且 after_seq < min_retained_seq - 1) 或 after_seq > current_seq
     WS-->>Client: auth.welcome { session_id, session_expires_at, current_seq: 1048, min_retained_seq: 500, sync_mode: "reset_required", ... }
     Client->>WS: 并行通过 HTTP GET /api/app/v1/timeline & /tasks/active & /feed 全量水合
     Client->>Client: 本地 sync_state.last_seq = 1048
-  else min_retained_seq - 1 <= after_seq <= current_seq
+  else min_retained_seq == 0 或 (min_retained_seq - 1 <= after_seq <= current_seq)
     WS-->>Client: auth.welcome { session_id, session_expires_at, current_seq: 1048, min_retained_seq: 500, sync_mode: "delta", active_turn, active_tasks, pending_confirmations, unread_feed_count }
     Note over WS: 服务端先将此连接挂入 live 缓冲队列，再查询 (1042, 1048] 历史事件
     WS-->>Client: sync.batch { events: [seq 1043..1048] }
@@ -959,7 +1004,7 @@ export type ClientWsFrame =
       type: "auth.prove";
       sig_ed25519: string;       // base64url (64B)
       sig_mldsa65: string;       // base64url (3309B)
-      after_seq: number;         // 首次连接传 0
+      after_seq: number | null;  // 首次水合传 null；已完成空库水合后传 0
       client: {
         app_version: string;
         platform: "web" | "windows" | "macos" | "linux" | "android" | "ios";
@@ -977,6 +1022,7 @@ export type ClientWsFrame =
       reply_to_msg_id?: string;
     }
   | { type: "chat.stop"; turn_id: string }
+  | { type: "chat.select_option"; msg_id: string; group_id: string; option_id: string; client_msg_id: string }
   | { type: "confirm.respond"; ticket_id: string; confirm_token: string; approved: boolean }
   | { type: "task.abort"; ticket_id: string }
   | { type: "sync.ack"; seq: number }
@@ -1108,7 +1154,7 @@ Hato 后端存在两种 Persona 运行循环（`src/persona/agent.ts` 的 `built
 | 模块路径 | 现状问题 | 改造内容 |
 | --- | --- | --- |
 | `src/config/types.ts` & `src/config/app.ts` | `ChannelName` 为 `"tg" \| "qq" \| "web"`；无分域双监听与反代配置。 | 收敛为 `ChannelName = "tg" \| "qq" \| "app"`（**正式移除 `"web"`**）；`ProactiveChannelOption` 改为 `"tg" \| "qq" \| "app" \| "last_active"`；新增 `[app]`（`listen`, `public_url`, `trusted_proxies`, `media_max_upload_mb`, `event_retention_days`, `allowed_origins`, `expose_minimal_health`）与 `[console]`（`listen`）配置节。 |
-| `src/db/schema.ts` & `src/db/client.ts` | 仅有控制台与 IM 表，未启用 `PRAGMA user_version`。 | 定义 5 张 App 现行表（`app_devices` 存储 `ed25519_pk`/`mldsa65_pk`/`key_fingerprint`）与 `CURRENT_SCHEMA_VERSION = 2`；空库建表写入 `user_version = 2`，已有非空库 Fail-Fast 守卫。 |
+| `src/db/schema.ts` & `src/db/client.ts` | 仅有控制台与 IM 表，未启用 `PRAGMA user_version`。 | 定义 6 张 App 现行表（含 `app_idempotency_keys` 与局部唯一索引 `idx_raw_messages_app_idempotency`）与 `CURRENT_SCHEMA_VERSION = 2`；空库建表写入 `user_version = 2`，已有非空库 Fail-Fast 守卫。 |
 | `scripts/migrate-app-v1.ts`（新增） | 尚无 App v1 跨版本外部迁移脚本。 | **独立外部 Sidecar 迁移脚本**（零第三方依赖）：停服窗口内原子完成 6 张表 `'web' -> 'app'` 转换、待确认 JSON 修正、历史附件/贴纸/小本本 `app_media` 回填、`PRAGMA user_version = 2` 推进、`hato.toml` 检查与外部脚本静态审计（支持 `--dry-run`、自动 `VACUUM INTO` 备份与幂等重入）。 |
 | `src/gateway/web.ts` & `src/web-console/chat-routes.ts` | 维护旧 `"web"` 渠道的 `WebChatGateway` 与 `/api/chat/send`、`/api/chat/stop`、`/api/chat/media`。 | **正式退役移除**交互式 Web 聊天网关与路由；将原归档会话与 Trace 只读查询收口至 `/api/sessions/*` 与 `/api/traces/*` 供 Console Listener 诊断使用。 |
 | `src/web-console/server.ts` → `src/server/` | 单口 `node:http`，无原生 WS，根路径 `/` 托管 Console。 | 重构为 **双监听 `Bun.serve` 实例**（`app_listen` + `console_listen`）+ `trusted_proxies` 中间件 + `pqc-identity.ts`（`hybrid-pqc-v1`）+ `ws-hub.ts`；`/api/internal/events`（仅 Console Listener）的 `channel` 严格拒绝 `"web"`（`400`）。 |
@@ -1137,7 +1183,7 @@ Hato 后端存在两种 Persona 运行循环（`src/persona/agent.ts` 的 `built
    ```
    `scripts/pack-release.sh` 与 `hatod/scripts/pack-binary-release.sh` 同步纳入 `app/dist/`（必填校验）与 `scripts/migrate-app-v1.ts` 打包检查。
 2. **前后端独立升级、跨 Schema 迁移与安全回滚**：
-   - 服务端由 `hatod` 探测 **Console Listener** `/api/health`（不依赖对公 App Listener）执行原子升级与回滚；跨 Schema 升级按 §6.3 先快照后迁移，回滚旧版靠 `VACUUM INTO` 快照与 `SchemaFingerprint` 原子还原数据库。
+   - 服务端由 `hatod` 探测 **Console Listener** `http://127.0.0.1:3821/api/health`（不依赖对公 App Listener `:3820`，且 `hatod` 可选 TCP 管理端口固定避让至 `127.0.0.1:3822`）执行原子升级与回滚；跨 Schema 升级按 §6.3 先快照后迁移，回滚旧版靠 `VACUUM INTO` 快照与 `SchemaFingerprint` 原子还原数据库。
    - 桌面客户端由 `tauri-plugin-updater` 独立检查 GitHub Releases 的客户端构建产物（`latest.json`）。
 3. **`hatod` 运维面板仅驻留于内网 `/console`**：
    - 后续在 Console Listener 增加受 Console Master Token 保护的 `/api/ops/hatod/*`（内部仅通过 `<root>/state/hatod.sock` 转发到 `hatod`）；该能力物理不存在于 App Listener 上。

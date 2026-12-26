@@ -11,7 +11,7 @@ It runs with **zero external runtime dependencies** (`CGO_ENABLED=0`, built-in p
 - **Immutable Release Directory Layout + Atomic Symlink Switching**
   - Releases live under `<root>/releases/<id>/` and are never modified in place.
   - `current` and `previous` symlinks are switched atomically via temporary symlink + `rename(2)` + directory `fsync`.
-  - User data (`~/.hato/` — `hato.toml`, `models.toml`, `mcp.toml`, `.env`, `hato.db`, `media/`, `notebook/`, `stickers/`) is strictly separated from release code.
+  - User data (`/var/lib/hato/` — `hato.toml`, `models.toml`, `mcp.toml`, `.env`, `hato.db`, `media/`, `notebook/`, `stickers/`) is strictly separated from release code; `hatod` runs as non-root `hato:hato` (see `deploy/hatod.service.example`), strips daemon tokens & `NOTIFY_SOCKET` before spawning Hato/preflight/`bun install`, and enforces absolute `[paths]` in `hato.toml` outside `<root>/releases/`.
 - **Built-in Online SQLite Snapshot (`VACUUM INTO`) & Schema-Aware Rollback**
   - Before touching the running Hato process or symlinks, `hatod` takes a WAL-safe online snapshot via `VACUUM INTO` and verifies it with `PRAGMA quick_check`.
   - Records both `PRAGMA user_version` and a normalized SHA-256 fingerprint of `sqlite_master` DDL statements.
@@ -23,7 +23,7 @@ It runs with **zero external runtime dependencies** (`CGO_ENABLED=0`, built-in p
   4. **Health Observation Window**: watch child liveness immediately + probe `GET /api/health` (`ok === true` + expected version match) + stability soak window (`stability_window=5s`).
   5. **Automatic Rollback**: on startup crash, health timeout, version mismatch, or soak crash, stop candidate, restore `current`/`previous` symlinks, conditionally restore DB snapshot, restart old version, verify recovery, and persist crash log tail + diagnostics in `state/state.json`.
 - **Single Binary Daemon + Control API + CLI**
-  - Control API over Unix domain socket (`<root>/state/hatod.sock`, mode `0600`) and optional loopback TCP (`127.0.0.1:3821`, Bearer token via `http_token_env`).
+  - Control API over Unix domain socket (`<root>/state/hatod.sock`, mode `0600`) and optional loopback TCP (`127.0.0.1:3822`, Bearer token via `http_token_env`).
   - `systemd` `Type=notify` (`sd_notify`) support and exclusive `flock` preventing duplicate daemon instances.
   - Supports both **compiled binary bundles** (`manifest.json` + `bin/hato`) and **legacy Bun source releases** (`src/main.ts`) for phased migration.
 
@@ -98,11 +98,14 @@ hatod upgrade --version v0.1.15
 hatod upgrade --archive /path/to/hato-v0.1.15-linux-x64.tar.gz
 hatod upgrade --archive /path/to/hato-v0.1.15-linux-x64.tar.gz --dry-run
 
-# Manual rollback / graceful restart / on-demand SQLite snapshot / pruning
+# Manual rollback / graceful restart / on-demand SQLite snapshot / maintenance / pruning
 hatod rollback                        # roll back to previous (restore-db=auto)
 hatod rollback --target v0.1.14 --restore-db always
 hatod restart
 hatod backup
+hatod maintenance on --reason "app-v1 migration"
+hatod maintenance off
+hatod upgrade --archive /path/to/hato-v0.2.0-linux-x64.tar.gz --backup-id <id> --health-url http://127.0.0.1:3821/api/health
 hatod prune
 ```
 
@@ -110,7 +113,7 @@ hatod prune
 
 ## Control API (`/v1/...`)
 
-Served over `<root>/state/hatod.sock` (and optionally `http_listen = "127.0.0.1:3821"` with `Authorization: Bearer $<http_token_env>`):
+Served over `<root>/state/hatod.sock` (and optionally `http_listen = "127.0.0.1:3822"` with `Authorization: Bearer $<http_token_env>`):
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -123,6 +126,7 @@ Served over `<root>/state/hatod.sock` (and optionally `http_listen = "127.0.0.1:
 | `POST` | `/v1/rollback` | Execute manual rollback (`target_release`, `restore_db`: `auto\|always\|never`, `backup_id`) |
 | `POST` | `/v1/restart` | Gracefully restart Hato and verify `/api/health` |
 | `POST` | `/v1/backup` | Create an immediate online SQLite snapshot |
+| `POST` | `/v1/maintenance` | Enable/disable persistent maintenance mode (`enabled`, `reason`) across daemon restarts |
 | `POST` | `/v1/prune` | Prune old releases & backups (never deletes `current`/`previous`) |
 
 ---
@@ -144,4 +148,4 @@ Verified empirically by running `scripts/pack-binary-release.sh --repo /opt/hato
 3. **`src/worker/external-cli.ts` (`buildContextMcpSpec`)**: currently spawns `../dispatch/context-server.ts` via `bun`. Prefer exposing an internal subcommand (`hato internal-context-server`) inside the single `bin/hato` binary rather than shipping a second compiled Bun binary (which adds ~105 MB uncompressed / ~52 MB compressed; opt-in via `--with-context-server` in `scripts/pack-binary-release.sh`).
 4. **Repository slug cleanup**: update legacy `peach0x33a/hato` references in `src/utils/update-check.ts`, `src/cli/hato.ts`, and `scripts/install.sh` to `0x33a/Hato`.
 
-Because `hatod` transparently supports both `runtime_mode: "binary"` and `runtime_mode: "bun-source"`, you can deploy `hatod` immediately with existing Bun-based releases and switch seamlessly to binary releases once those three small Hato patches land.
+Because `hatod` transparently supports both `runtime_mode: "binary"` and `runtime_mode: "bun-source"`, existing Bun source tarballs without bundled `node_modules/` are prepared automatically via `bun install --production --frozen-lockfile` during Step 1 staging (requires registry/network access on the host; omit `--frozen-lockfile` automatically if `bun.lock` is absent). Once the Hato patches above land and `release.yml` publishes platform binary bundles, upgrades become fully self-contained and offline-safe.

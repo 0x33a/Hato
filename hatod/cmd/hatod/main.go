@@ -3,16 +3,20 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/0x33a/Hato/hatod/internal/api"
 	"github.com/0x33a/Hato/hatod/internal/config"
 	"github.com/0x33a/Hato/hatod/internal/daemon"
 	"github.com/0x33a/Hato/hatod/internal/release"
+	"github.com/0x33a/Hato/hatod/internal/state"
 	"github.com/0x33a/Hato/hatod/internal/updater"
 	"github.com/0x33a/Hato/hatod/internal/version"
 )
@@ -50,6 +54,8 @@ func main() {
 		err = cmdSimplePost(args, "/v1/backup")
 	case "prune":
 		err = cmdSimplePost(args, "/v1/prune")
+	case "maintenance":
+		err = cmdMaintenance(args)
 	case "bootstrap":
 		err = cmdBootstrap(args)
 	case "version", "-v", "--version":
@@ -88,6 +94,7 @@ Commands:
   rollback      Manually roll back to previous (or target) release
   restart       Gracefully restart Hato
   backup        Trigger an immediate online SQLite snapshot
+  maintenance   Toggle persistent maintenance mode (on|off) for external migrations
   prune         Prune old releases and DB snapshots (never deletes current/previous)
   version       Print hatod build version
 `)
@@ -106,7 +113,7 @@ func registerClientFlags(fs *flag.FlagSet, c *commonClientFlags) {
 	fs.StringVar(&c.configPath, "config", "", "Path to hatod.toml config file")
 	fs.StringVar(&c.rootDir, "root", "", "Override root directory (to derive <root>/state/hatod.sock)")
 	fs.StringVar(&c.socketPath, "socket", "", "Path to hatod Unix domain socket")
-	fs.StringVar(&c.httpAddr, "http", "", "Connect via loopback HTTP address instead of Unix socket (e.g. 127.0.0.1:3821)")
+	fs.StringVar(&c.httpAddr, "http", "", "Connect via loopback HTTP address instead of Unix socket (e.g. 127.0.0.1:3822)")
 	fs.StringVar(&c.tokenEnv, "token-env", "HATOD_API_TOKEN", "Env var containing Bearer token when using --http")
 	fs.BoolVar(&c.asJSON, "json", false, "Output raw JSON response")
 }
@@ -143,7 +150,7 @@ func cmdServe(args []string) error {
 	fs.StringVar(&rootDir, "root", "", "Override root directory (default /opt/hato)")
 	fs.StringVar(&dbPath, "db-path", "", "Override SQLite DB path (default <hato_home>/hato.db)")
 	fs.StringVar(&socketPath, "socket", "", "Override Unix socket path")
-	fs.StringVar(&httpListen, "http-listen", "", "Optional loopback HTTP listen address (e.g. 127.0.0.1:3821)")
+	fs.StringVar(&httpListen, "http-listen", "", "Optional loopback HTTP listen address (e.g. 127.0.0.1:3822)")
 	fs.StringVar(&healthURL, "health-url", "", "Override Hato health endpoint URL")
 	fs.StringVar(&channel, "channel", "", "Override default update channel (stable|nightly)")
 	if err := fs.Parse(args); err != nil {
@@ -214,7 +221,24 @@ func cmdBootstrap(args []string) error {
 	}
 
 	store := release.NewStore(cfg.RootDir, cfg.BunBin)
+	if err := store.EnsureLayout(); err != nil {
+		return err
+	}
+	lock, err := state.AcquireLock(cfg.LockFile())
+	if err != nil {
+		return fmt.Errorf("cannot bootstrap while hatod is running: %w", err)
+	}
+	defer func() { _ = lock.Release() }()
+
 	if sourceDir != "" {
+		legacyDB := filepath.Join(sourceDir, "data", "hato.db")
+		if !force {
+			if _, statErr := os.Stat(legacyDB); statErr == nil {
+				if _, dstErr := os.Stat(cfg.DBPath); errors.Is(dstErr, os.ErrNotExist) {
+					return fmt.Errorf("found existing DB at %s while configured db_path %s does not exist; move data/ out of source into persistent storage and update hato.toml before bootstrapping (or pass --force)", legacyDB, cfg.DBPath)
+				}
+			}
+		}
 		info, err := store.BootstrapFromDirectory(sourceDir, releaseID, force)
 		if err != nil {
 			return err
@@ -242,6 +266,10 @@ func cmdBootstrap(args []string) error {
 		return err
 	}
 	defer os.RemoveAll(stageDir)
+
+	if err := store.PrepareStaged(context.Background(), contentDir, manifest, 5*time.Minute); err != nil {
+		return err
+	}
 
 	out, err := store.PreflightCheck(context.Background(), contentDir, manifest, cfg.PreflightTimeout.Duration)
 	if err != nil {
@@ -435,7 +463,7 @@ func cmdCheckUpdate(args []string) error {
 	}
 	path := "/v1/check-update"
 	if channel != "" {
-		path += "?channel=" + channel
+		path += "?channel=" + url.QueryEscape(channel)
 	}
 	raw, code, err := client.DoJSON(context.Background(), "GET", path, nil)
 	if err != nil {
@@ -460,7 +488,10 @@ func cmdUpgrade(args []string) error {
 	fs.StringVar(&req.ChecksumsURL, "checksums-url", "", "Optional SHA256SUMS URL for --url")
 	fs.StringVar(&req.SHA256, "sha256", "", "Expected SHA-256 hex digest")
 	fs.StringVar(&req.ReleaseID, "release-id", "", "Optional release directory ID override")
+	fs.StringVar(&req.PreUpgradeBackupID, "backup-id", "", "Reuse an existing verified pre-migration SQLite snapshot ID")
+	fs.StringVar(&req.CandidateHealthURL, "health-url", "", "Override loopback health URL probed for candidate release only")
 	fs.BoolVar(&req.AllowUnverified, "allow-unverified", false, "Allow archive without SHA-256 verification (local dev)")
+	fs.BoolVar(&req.AllowMissingDB, "allow-missing-db", false, "Allow upgrading an existing release even when db_path is missing")
 	fs.BoolVar(&req.Force, "force", false, "Force upgrade even if version matches current")
 	fs.BoolVar(&req.ForceDBRestore, "force-db-restore", false, "Always restore DB snapshot on rollback")
 	fs.BoolVar(&req.DryRun, "dry-run", false, "Verify and run --version preflight only without switching")
@@ -528,6 +559,37 @@ func cmdSimplePost(args []string, endpoint string) error {
 	fmt.Println(string(raw))
 	if code >= 400 {
 		return fmt.Errorf("request %s failed (HTTP %d)", endpoint, code)
+	}
+	return nil
+}
+
+func cmdMaintenance(args []string) error {
+	if len(args) == 0 || (args[0] != "on" && args[0] != "off") {
+		return fmt.Errorf("usage: hatod maintenance <on|off> [--reason \"...\"] [client flags]")
+	}
+	enabled := args[0] == "on"
+	fs := flag.NewFlagSet("maintenance", flag.ExitOnError)
+	var cf commonClientFlags
+	var reason string
+	registerClientFlags(fs, &cf)
+	fs.StringVar(&reason, "reason", "", "Reason stored while maintenance mode is active")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	client, err := buildClient(cf)
+	if err != nil {
+		return err
+	}
+	raw, code, err := client.DoJSON(context.Background(), "POST", "/v1/maintenance", updater.MaintenanceRequest{
+		Enabled: enabled,
+		Reason:  reason,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(raw))
+	if code >= 400 {
+		return fmt.Errorf("maintenance request failed (HTTP %d)", code)
 	}
 	return nil
 }

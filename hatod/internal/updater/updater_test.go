@@ -727,3 +727,328 @@ func TestE2E_HungShutdownSIGKILLEscalationAndMockGitHubUpgrade(t *testing.T) {
 		t.Fatalf("expected healthy v0.1.15 after SIGKILL escalation, got current=%s health=%+v", st.CurrentLink, st.Health)
 	}
 }
+
+func TestE2E_ClientCancelDuringUpgradeStillRollsBackCleanly(t *testing.T) {
+	h := startE2EHarness(t, "normal")
+
+	arcDir := filepath.Join(t.TempDir(), "v15-cancel-rollback")
+	_ = os.MkdirAll(arcDir, 0o755)
+	arcBad, _ := buildMockReleaseArchive(t, arcDir, mockBundleOpts{
+		Tag:        "v0.1.15",
+		Version:    "0.1.15",
+		Mode:       "migrate_then_crash",
+		DBPath:     h.dbPath,
+		ListenAddr: h.listenAddr,
+	})
+
+	// Cancel the HTTP caller context almost immediately after dispatching /v1/upgrade;
+	// hatod must detach the lifecycle transaction and still roll back symlink + DB cleanly.
+	reqCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	_, _, _ = h.client.DoJSON(reqCtx, "POST", "/v1/upgrade", updater.UpgradeRequest{
+		ArchivePath: arcBad,
+	})
+
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		st := h.getStatus()
+		if st.State.LastOperation != nil && st.State.LastOperation.TargetRelease == "v0.1.15" && !st.Supervisor.Maintenance {
+			if st.State.LastOperation.Status != state.OpRolledBack {
+				t.Fatalf("expected OpRolledBack despite caller disconnect, got %+v", st.State.LastOperation)
+			}
+			if !st.State.LastOperation.DBRestored {
+				t.Fatalf("expected DB snapshot restored despite caller disconnect, got %+v", st.State.LastOperation)
+			}
+			if st.CurrentLink != "v0.1.14" || st.Health == nil || !st.Health.OK || st.Health.Version != "0.1.14" {
+				t.Fatalf("expected healthy v0.1.14 after rollback, got current=%s health=%+v", st.CurrentLink, st.Health)
+			}
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for detached rollback to finish; last status=%+v", h.getStatus())
+}
+
+func TestE2E_InterruptedUpgradeRecoveredOnDaemonStartup(t *testing.T) {
+	h := startE2EHarness(t, "normal")
+
+	// Simulate a daemon crash right after switching current -> unverified v0.1.15 and mutating DB schema.
+	if err := h.d.Shutdown(); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	ctx := context.Background()
+	snapMeta, err := sqlitebackup.CreateOnlineSnapshot(ctx, h.dbPath, h.cfg.BackupsDir(), "0.1.14", "0.1.15")
+	if err != nil {
+		t.Fatalf("CreateOnlineSnapshot: %v", err)
+	}
+
+	arcDir := filepath.Join(t.TempDir(), "v15-interrupted")
+	_ = os.MkdirAll(arcDir, 0o755)
+	arc15, sha15 := buildMockReleaseArchive(t, arcDir, mockBundleOpts{
+		Tag:        "v0.1.15",
+		Version:    "0.1.15",
+		Mode:       "normal",
+		DBPath:     h.dbPath,
+		ListenAddr: h.listenAddr,
+	})
+	relStore := release.NewStore(h.cfg.RootDir, h.cfg.BunBin)
+	stageDir, contentDir, _, err := relStore.StageArchive(arc15, sha15, false)
+	if err != nil {
+		t.Fatalf("StageArchive: %v", err)
+	}
+	defer os.RemoveAll(stageDir)
+	if _, _, err := relStore.CommitStaged(contentDir, "v0.1.15"); err != nil {
+		t.Fatalf("CommitStaged: %v", err)
+	}
+
+	db, err := sql.Open("sqlite", h.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA user_version = 2; CREATE TABLE v2_unverified (id INTEGER PRIMARY KEY);"); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	oldCur, oldPrev, err := relStore.AtomicSwitch("v0.1.15")
+	if err != nil {
+		t.Fatalf("AtomicSwitch: %v", err)
+	}
+
+	stStore, err := state.OpenStore(h.cfg.StateFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stStore.Update(func(st *state.PersistentState) {
+		st.PendingTxn = &state.PendingTransaction{
+			OpID:           "upg_crash_test",
+			Kind:           "upgrade",
+			Phase:          state.TxnPhaseVerifying,
+			StartedAt:      time.Now().UTC(),
+			FromRelease:    "v0.1.14",
+			FromVersion:    "0.1.14",
+			TargetRelease:  "v0.1.15",
+			TargetVersion:  "0.1.15",
+			OldCurrentRaw:  oldCur,
+			OldPreviousRaw: oldPrev,
+			BackupID:       snapMeta.ID,
+			BackupPath:     snapMeta.BackupPath,
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a fresh daemon on the exact same root/config.
+	d2, err := daemon.New(h.cfg, daemon.Options{})
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	if err := d2.Start(); err != nil {
+		t.Fatalf("d2.Start: %v", err)
+	}
+	defer func() { _ = d2.Shutdown() }()
+
+	// Verify startup recovery rolled back to v0.1.14, restored Schema 1 DB, and cleared PendingTxn.
+	client2 := api.NewUnixClient(h.cfg.SocketPath)
+	raw, code, err := client2.DoJSON(ctx, "GET", "/v1/status", nil)
+	if err != nil || code != 200 {
+		t.Fatalf("status after recovery failed: code=%d err=%v body=%s", code, err, string(raw))
+	}
+	var st api.StatusResponse
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.CurrentLink != "v0.1.14" {
+		t.Fatalf("expected startup recovery to restore v0.1.14, got %s", st.CurrentLink)
+	}
+	if st.State.PendingTxn != nil {
+		t.Fatalf("expected PendingTxn cleared after recovery, got %+v", st.State.PendingTxn)
+	}
+	if _, flagged := st.State.FailedReleases["v0.1.15"]; !flagged {
+		t.Fatalf("expected v0.1.15 marked in FailedReleases, got %+v", st.State.FailedReleases)
+	}
+	if st.State.LastOperation == nil || !st.State.LastOperation.DBRestored || st.State.LastOperation.Status != state.OpRolledBack {
+		t.Fatalf("expected OpRolledBack with DBRestored=true, got %+v", st.State.LastOperation)
+	}
+	fp, err := sqlitebackup.InspectSchema(ctx, h.dbPath)
+	if err != nil || fp.UserVersion != 1 || fp.TableCount != 1 {
+		t.Fatalf("expected restored Schema 1 DB (1 table), got fp=%+v err=%v", fp, err)
+	}
+}
+
+func TestE2E_RollbackDBRestoreFailureEntersRecoveryHold(t *testing.T) {
+	h := startE2EHarness(t, "normal", func(c *config.Config) {
+		c.HealthTimeout = config.Duration{Duration: 900 * time.Millisecond}
+	})
+
+	arcDir := filepath.Join(t.TempDir(), "v15-bad-backup")
+	_ = os.MkdirAll(arcDir, 0o755)
+	arcMismatch, _ := buildMockReleaseArchive(t, arcDir, mockBundleOpts{
+		Tag:           "v0.1.15",
+		Version:       "0.1.15",
+		ReportVersion: "0.9.9",
+		Mode:          "normal",
+		DBPath:        h.dbPath,
+		ListenAddr:    h.listenAddr,
+	})
+
+	// Delete the freshly created pre-upgrade snapshot while candidate waits out HealthTimeout,
+	// forcing Gate 2 (RestoreVerifiedSnapshot) to fail during Step 5 automatic rollback.
+	doneDel := make(chan struct{})
+	go func() {
+		defer close(doneDel)
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			list, err := sqlitebackup.ListBackups(h.cfg.BackupsDir())
+			if err == nil && len(list) > 0 {
+				_ = os.Remove(list[0].BackupPath)
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}()
+
+	_, code, err := h.client.DoJSON(context.Background(), "POST", "/v1/upgrade", updater.UpgradeRequest{
+		ArchivePath:    arcMismatch,
+		ForceDBRestore: true,
+	})
+	<-doneDel
+	if err != nil || code == 200 {
+		t.Fatalf("expected upgrade rollback failure, got code=%d err=%v", code, err)
+	}
+
+	st := h.getStatus()
+	if st.State.LastOperation == nil || st.State.LastOperation.Status != state.OpFailed {
+		t.Fatalf("expected OpFailed when DB restore fails, got %+v", st.State.LastOperation)
+	}
+	if !st.Supervisor.RecoveryHold || !st.State.RecoveryHold {
+		t.Fatalf("expected RecoveryHold engaged in supervisor and state, got sup=%v state=%v", st.Supervisor.RecoveryHold, st.State.RecoveryHold)
+	}
+	if st.Supervisor.Running {
+		t.Fatalf("expected old release NOT restarted after Gate 2 DB restore failure (pid=%d)", st.Supervisor.PID)
+	}
+	// Verify watchLoop does not auto-restart while RecoveryHold is latched.
+	time.Sleep(800 * time.Millisecond)
+	if st2 := h.getStatus(); st2.Supervisor.Running {
+		t.Fatalf("expected watchLoop to stay paused during RecoveryHold (pid=%d)", st2.Supervisor.PID)
+	}
+}
+
+func TestE2E_MaintenanceModeCrossSchemaUpgradeAndAutoRollback(t *testing.T) {
+	h := startE2EHarness(t, "normal")
+
+	// 1. Enter persistent maintenance mode: stops Hato cleanly and pauses watchLoop.
+	rawM, codeM, err := h.client.DoJSON(context.Background(), "POST", "/v1/maintenance", updater.MaintenanceRequest{
+		Enabled: true,
+		Reason:  "app-v1 migration",
+	})
+	if err != nil || codeM != 200 {
+		t.Fatalf("maintenance on failed: code=%d err=%v body=%s", codeM, err, string(rawM))
+	}
+	stM := h.getStatus()
+	if stM.Supervisor.Running || !stM.Supervisor.PersistentMaintenance || !stM.State.ManualMaintenance {
+		t.Fatalf("expected stopped child & persistent maintenance, got sup=%+v state=%v", stM.Supervisor, stM.State.ManualMaintenance)
+	}
+	time.Sleep(700 * time.Millisecond)
+	if stCheck := h.getStatus(); stCheck.Supervisor.Running {
+		t.Fatalf("watchLoop unexpectedly restarted Hato during persistent maintenance")
+	}
+
+	// 2. Take quiescent pre-migration Schema 1 snapshot.
+	rawBak, codeBak, err := h.client.DoJSON(context.Background(), "POST", "/v1/backup", nil)
+	if err != nil || codeBak != 200 {
+		t.Fatalf("manual backup failed: code=%d err=%v body=%s", codeBak, err, string(rawBak))
+	}
+	var bakResp struct {
+		Backup sqlitebackup.Metadata `json:"backup"`
+	}
+	if err := json.Unmarshal(rawBak, &bakResp); err != nil || bakResp.Backup.ID == "" {
+		t.Fatalf("unexpected backup response: %s", string(rawBak))
+	}
+
+	// 3. Simulate external sidecar schema migration (Schema 1 -> 2).
+	db, err := sql.Open("sqlite", h.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA user_version = 2; CREATE TABLE app_devices (device_id TEXT PRIMARY KEY);"); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	// 4. Upgrade with PreUpgradeBackupID + CandidateHealthURL (different loopback port).
+	candAddr := freeLoopbackAddr(t)
+	arcDir := filepath.Join(t.TempDir(), "v20-cand-crash")
+	_ = os.MkdirAll(arcDir, 0o755)
+	arcV2, _ := buildMockReleaseArchive(t, arcDir, mockBundleOpts{
+		Tag:        "v0.2.0",
+		Version:    "0.2.0",
+		Mode:       "crash_on_boot",
+		DBPath:     h.dbPath,
+		ListenAddr: candAddr,
+	})
+
+	_, codeUp, err := h.client.DoJSON(context.Background(), "POST", "/v1/upgrade", updater.UpgradeRequest{
+		ArchivePath:        arcV2,
+		PreUpgradeBackupID: bakResp.Backup.ID,
+		CandidateHealthURL: "http://" + candAddr + "/api/health",
+	})
+	if err != nil || codeUp == 200 {
+		t.Fatalf("expected crashing v0.2.0 upgrade to fail & roll back, got code=%d err=%v", codeUp, err)
+	}
+
+	// Verify auto-rollback restored pre-migration Schema 1 snapshot and brought v0.1.14 back on original health_url!
+	stAfter := h.getStatus()
+	if stAfter.CurrentLink != "v0.1.14" || stAfter.Health == nil || !stAfter.Health.OK || stAfter.Health.Version != "0.1.14" {
+		t.Fatalf("expected healthy v0.1.14 after rollback, got current=%s health=%+v", stAfter.CurrentLink, stAfter.Health)
+	}
+	if stAfter.State.LastOperation == nil || !stAfter.State.LastOperation.DBRestored || stAfter.State.LastOperation.Status != state.OpRolledBack {
+		t.Fatalf("expected OpRolledBack with pre-migration DB restored, got %+v", stAfter.State.LastOperation)
+	}
+	fp, err := sqlitebackup.InspectSchema(context.Background(), h.dbPath)
+	if err != nil || fp.UserVersion != 1 || fp.TableCount != 1 {
+		t.Fatalf("expected DB reverted to Schema 1 (1 table), got fp=%+v err=%v", fp, err)
+	}
+}
+
+func TestE2E_UpgradeFailsWhenExistingDBMissing(t *testing.T) {
+	h := startE2EHarness(t, "normal")
+
+	// Remove DB files to simulate a misconfigured db_path on an existing active release.
+	for _, p := range []string{h.dbPath, h.dbPath + "-wal", h.dbPath + "-shm"} {
+		_ = os.Remove(p)
+	}
+
+	arcDir := filepath.Join(t.TempDir(), "v15-missing-db")
+	_ = os.MkdirAll(arcDir, 0o755)
+	arc15, _ := buildMockReleaseArchive(t, arcDir, mockBundleOpts{
+		Tag:        "v0.1.15",
+		Version:    "0.1.15",
+		Mode:       "normal",
+		DBPath:     h.dbPath,
+		ListenAddr: h.listenAddr,
+	})
+
+	// Without AllowMissingDB -> MUST refuse upgrade loudly.
+	rawFail, codeFail, err := h.client.DoJSON(context.Background(), "POST", "/v1/upgrade", updater.UpgradeRequest{
+		ArchivePath: arc15,
+	})
+	if err != nil || codeFail == 200 {
+		t.Fatalf("expected upgrade rejected when existing DB is missing, got code=%d err=%v body=%s", codeFail, err, string(rawFail))
+	}
+	if st := h.getStatus(); st.CurrentLink != "v0.1.14" {
+		t.Fatalf("expected current release unchanged at v0.1.14, got %s", st.CurrentLink)
+	}
+
+	// With AllowMissingDB: true -> proceeds cleanly.
+	rawOK, codeOK, err := h.client.DoJSON(context.Background(), "POST", "/v1/upgrade", updater.UpgradeRequest{
+		ArchivePath:    arc15,
+		AllowMissingDB: true,
+	})
+	if err != nil || codeOK != 200 {
+		t.Fatalf("expected upgrade to succeed with AllowMissingDB=true, got code=%d err=%v body=%s", codeOK, err, string(rawOK))
+	}
+}

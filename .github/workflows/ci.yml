@@ -116,3 +116,24 @@ jobs:
               db.close();
             ' "$OUT" "$TMP_DB"
           )
+
+  hatod-verify:
+    name: hatod Vet, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: hatod/go.mod
+          check-latest: true
+
+      - name: Vet, test, build & check pack script
+        working-directory: hatod
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+          make build
+          bash -n scripts/pack-binary-release.sh

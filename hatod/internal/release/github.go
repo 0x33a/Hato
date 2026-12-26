@@ -269,8 +269,9 @@ func summarizeNotes(body string) string {
 		}
 	}
 	joined := strings.Join(kept, "\n")
-	if len(joined) > 280 {
-		return joined[:280] + "..."
+	runes := []rune(joined)
+	if len(runes) > 280 {
+		return string(runes[:280]) + "..."
 	}
 	return joined
 }

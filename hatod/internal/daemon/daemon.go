@@ -42,7 +42,9 @@ func New(cfg config.Config, opts Options) (*Daemon, error) {
 	if err := cfg.NormalizeAndValidate(); err != nil {
 		return nil, err
 	}
+	stripEnv := []string{"NOTIFY_SOCKET", "HATOD_API_TOKEN", "HATOD_NOTIFY_TOKEN", cfg.HTTPTokenEnv, cfg.NotifyTokenEnv}
 	relStore := release.NewStore(cfg.RootDir, cfg.BunBin)
+	relStore.StripEnvKeys = stripEnv
 	if err := relStore.EnsureLayout(); err != nil {
 		return nil, err
 	}
@@ -66,6 +68,7 @@ func New(cfg config.Config, opts Options) (*Daemon, error) {
 	sup := supervisor.New(supervisor.Options{
 		HatoHome:       cfg.HatoHome,
 		ChildEnv:       cfg.ChildEnv,
+		StripEnvKeys:   stripEnv,
 		StopTimeout:    cfg.StopTimeout.Duration,
 		BackoffMin:     cfg.RestartBackoffMin.Duration,
 		BackoffMax:     cfg.RestartBackoffMax.Duration,
@@ -89,10 +92,31 @@ func New(cfg config.Config, opts Options) (*Daemon, error) {
 	}, nil
 }
 
-// Start launches the control API server and starts supervising the current Hato release.
+// Start launches the control API server, recovers any interrupted upgrade transaction,
+// respects persistent maintenance/recovery-hold latches, and supervises the current release.
 func (d *Daemon) Start() error {
 	if err := d.apiSrv.Start(); err != nil {
 		return err
+	}
+
+	if err := d.engine.RecoverInterruptedTransaction(context.Background()); err != nil {
+		d.sup.Logs().Append("hatod", fmt.Sprintf("interrupted transaction recovery failed: %v", err))
+	}
+
+	st := d.stateStore.Snapshot()
+	if st.RecoveryHold {
+		d.sup.EnterRecoveryHold(st.RecoveryHoldReason)
+		d.sup.Logs().Append("hatod", fmt.Sprintf("staying in recovery hold (%s); automatic restarts paused", st.RecoveryHoldReason))
+		d.sup.StartWatchLoopOnly()
+		sdnotify.Ready("recovery-hold")
+		return nil
+	}
+	if st.ManualMaintenance {
+		d.sup.EnterPersistentMaintenance(st.MaintenanceReason)
+		d.sup.Logs().Append("hatod", fmt.Sprintf("staying in persistent maintenance mode (%s); automatic restarts paused", st.MaintenanceReason))
+		d.sup.StartWatchLoopOnly()
+		sdnotify.Ready("maintenance")
+		return nil
 	}
 
 	spec, err := d.relStore.CurrentLaunchSpec()
@@ -144,9 +168,22 @@ func (d *Daemon) Run(ctx context.Context) error {
 	return d.Shutdown()
 }
 
-// Shutdown gracefully stops the API server, drains Hato, and releases the flock.
+// Shutdown gracefully waits for in-flight lifecycle operations, stops the API server,
+// drains Hato, and releases the flock.
 func (d *Daemon) Shutdown() error {
-	sdnotify.Stopping("draining hato")
+	sdnotify.Stopping("draining in-flight operations and hato")
+	d.engine.MarkClosing()
+
+	drainTimeout := d.cfg.StopTimeout.Duration + d.cfg.HealthTimeout.Duration + d.cfg.StabilityWindow.Duration + 15*time.Second
+	if drainTimeout < 30*time.Second {
+		drainTimeout = 30 * time.Second
+	}
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), drainTimeout)
+	defer drainCancel()
+	if err := d.engine.WaitIdle(drainCtx); err != nil {
+		d.sup.Logs().Append("hatod", fmt.Sprintf("timed out waiting for in-flight operation during shutdown: %v", err))
+	}
+
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = d.apiSrv.Shutdown(shutdownCtx)

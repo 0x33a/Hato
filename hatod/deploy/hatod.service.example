@@ -1,16 +1,23 @@
 # systemd unit template for hatod (Hato safe atomic updater & process supervisor)
 #
-# Cutover overview (from direct `hato.service` to `hatod.service`):
-#   1. Place static `hatod` binary at /opt/hato/hatod (chmod 0755) and config at /opt/hato/hatod.toml
-#   2. Bootstrap immutable layout (copies code into /opt/hato/releases/vX.Y.Z and links current):
-#        /opt/hato/hatod bootstrap --config /opt/hato/hatod.toml --source /opt/hato
+# Cutover overview (from direct `hato.service` to `hatod.service`, non-root):
+#   1. Create dedicated system user & persistent data dir (if not already present):
+#        sudo useradd --system --home-dir /var/lib/hato --create-home --shell /usr/sbin/nologin hato
+#        sudo chown -R hato:hato /var/lib/hato
+#      Ensure Hato's /var/lib/hato/hato.toml uses explicit absolute paths under /var/lib/hato
+#      (e.g. paths.sqlite = "/var/lib/hato/hato.db", never relative "./data/*").
+#   2. Place static `hatod` binary at /opt/hato/hatod (chmod 0755), config at /opt/hato/hatod.toml,
+#      and grant ownership of /opt/hato to hato:hato:
+#        sudo chown -R hato:hato /opt/hato
+#   3. Bootstrap immutable layout (copies code into /opt/hato/releases/vX.Y.Z and links current):
+#        sudo -u hato /opt/hato/hatod bootstrap --config /opt/hato/hatod.toml --source /opt/hato
 #      (or bootstrap directly into a fresh root like /opt/hato-managed via --archive)
-#   3. Copy this file to /etc/systemd/system/hatod.service, then switch services cleanly:
+#   4. Copy this file to /etc/systemd/system/hatod.service, then switch services cleanly:
 #        sudo systemctl daemon-reload
 #        sudo systemctl stop hato.service && sudo systemctl disable hato.service
 #        sudo systemctl enable --now hatod.service
-#   4. Verify status & logs:
-#        /opt/hato/hatod status --config /opt/hato/hatod.toml
+#   5. Verify status & logs:
+#        sudo -u hato /opt/hato/hatod status --config /opt/hato/hatod.toml
 #        sudo journalctl -u hatod -f
 
 [Unit]
@@ -20,20 +27,33 @@ Wants=network-online.target
 
 [Service]
 Type=notify
+User=hato
+Group=hato
 WorkingDirectory=/opt/hato
+Environment=HATO_HOME=/var/lib/hato
 ExecStart=/opt/hato/hatod serve --config /opt/hato/hatod.toml
 Restart=always
 RestartSec=3
 
-# Give hatod enough time to drain Hato gracefully (stop_timeout=20s) + cleanup margin.
-TimeoutStopSec=35
+# Give hatod enough time to drain any in-flight upgrade/rollback transaction plus Hato's
+# graceful shutdown (stop_timeout=20s) and cleanup margin.
+TimeoutStopSec=90
 
 # Send SIGTERM only to hatod so hatod orchestrates Hato's graceful shutdown and WAL flush;
 # systemd still SIGKILLs any remaining cgroup processes if TimeoutStopSec expires.
 KillMode=mixed
 
 # Optional environment file for non-Hato tokens such as HATOD_API_TOKEN / HATOD_NOTIFY_TOKEN.
+# Keep permissions restricted (e.g. `chmod 0640 /etc/hatod/hatod.env && chown root:hato /etc/hatod/hatod.env`).
+# hatod strips these tokens and NOTIFY_SOCKET before spawning Hato, preflight, or bun install.
 # EnvironmentFile=-/etc/hatod/hatod.env
+
+# Security hardening (adjust ReadWritePaths if your workspaces/repos live elsewhere)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/hato /var/lib/hato
 
 [Install]
 WantedBy=multi-user.target

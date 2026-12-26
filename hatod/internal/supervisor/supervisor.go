@@ -23,17 +23,21 @@ type ExitEvent struct {
 
 // StatusSnapshot is a point-in-time read-only summary of the supervised process.
 type StatusSnapshot struct {
-	Running        bool      `json:"running"`
-	Maintenance    bool      `json:"maintenance"`
-	PID            int       `json:"pid,omitempty"`
-	ReleaseID      string    `json:"release_id,omitempty"`
-	Version        string    `json:"version,omitempty"`
-	StartedAt      time.Time `json:"started_at,omitempty"`
-	UptimeSec      int64     `json:"uptime_sec,omitempty"`
-	RestartCount   int       `json:"restart_count"`
-	LastExitCode   int       `json:"last_exit_code,omitempty"`
-	LastExitError  string    `json:"last_exit_error,omitempty"`
-	LastExitedAt   time.Time `json:"last_exited_at,omitempty"`
+	Running               bool      `json:"running"`
+	Maintenance           bool      `json:"maintenance"`
+	PersistentMaintenance bool      `json:"persistent_maintenance"`
+	MaintenanceReason     string    `json:"maintenance_reason,omitempty"`
+	RecoveryHold          bool      `json:"recovery_hold"`
+	RecoveryHoldReason    string    `json:"recovery_hold_reason,omitempty"`
+	PID                   int       `json:"pid,omitempty"`
+	ReleaseID             string    `json:"release_id,omitempty"`
+	Version               string    `json:"version,omitempty"`
+	StartedAt             time.Time `json:"started_at,omitempty"`
+	UptimeSec             int64     `json:"uptime_sec,omitempty"`
+	RestartCount          int       `json:"restart_count"`
+	LastExitCode          int       `json:"last_exit_code,omitempty"`
+	LastExitError         string    `json:"last_exit_error,omitempty"`
+	LastExitedAt          time.Time `json:"last_exited_at,omitempty"`
 }
 
 type runningChild struct {
@@ -48,13 +52,14 @@ type runningChild struct {
 
 // Options configures Supervisor behavior.
 type Options struct {
-	HatoHome     string
-	ChildEnv     map[string]string
-	StopTimeout  time.Duration
-	BackoffMin   time.Duration
-	BackoffMax   time.Duration
-	MaxLogLines  int
-	LogMirror    io.Writer
+	HatoHome       string
+	ChildEnv       map[string]string
+	StripEnvKeys   []string
+	StopTimeout    time.Duration
+	BackoffMin     time.Duration
+	BackoffMax     time.Duration
+	MaxLogLines    int
+	LogMirror      io.Writer
 	ResolveCurrent func() (release.LaunchSpec, error)
 }
 
@@ -64,11 +69,15 @@ type Supervisor struct {
 	opts Options
 	logs *RingBuffer
 
-	mu            sync.Mutex
-	child         *runningChild
-	maintenance   bool
-	shuttingDown  bool
-	restartCount  int
+	mu                    sync.Mutex
+	child                 *runningChild
+	maintenance           bool
+	persistentMaintenance bool
+	maintenanceReason     string
+	recoveryHold          bool
+	recoveryHoldReason    string
+	shuttingDown          bool
+	restartCount          int
 	lastExitCode  int
 	lastExitError string
 	lastExitedAt  time.Time
@@ -87,7 +96,7 @@ func New(opts Options) *Supervisor {
 		opts.BackoffMin = 1 * time.Second
 	}
 	if opts.BackoffMax < opts.BackoffMin {
-		opts.BackoffMax = 30 * time.Second
+		opts.BackoffMax = opts.BackoffMin
 	}
 	return &Supervisor{
 		opts:       opts,
@@ -109,11 +118,15 @@ func (s *Supervisor) Status() StatusSnapshot {
 	defer s.mu.Unlock()
 
 	snap := StatusSnapshot{
-		Maintenance:   s.maintenance,
-		RestartCount:  s.restartCount,
-		LastExitCode:  s.lastExitCode,
-		LastExitError: s.lastExitError,
-		LastExitedAt:  s.lastExitedAt,
+		Maintenance:           s.maintenance || s.persistentMaintenance,
+		PersistentMaintenance: s.persistentMaintenance,
+		MaintenanceReason:     s.maintenanceReason,
+		RecoveryHold:          s.recoveryHold,
+		RecoveryHoldReason:    s.recoveryHoldReason,
+		RestartCount:          s.restartCount,
+		LastExitCode:          s.lastExitCode,
+		LastExitError:         s.lastExitError,
+		LastExitedAt:          s.lastExitedAt,
 	}
 	if s.child != nil {
 		snap.Running = true
@@ -167,10 +180,46 @@ func (s *Supervisor) EnterMaintenance() {
 	s.mu.Unlock()
 }
 
-// LeaveMaintenance re-enables automatic crash-restart and resets backoff.
+// LeaveMaintenance re-enables automatic crash-restart (unless persistent maintenance or
+// recovery hold is active) and resets backoff.
 func (s *Supervisor) LeaveMaintenance() {
 	s.mu.Lock()
 	s.maintenance = false
+	s.backoff = s.opts.BackoffMin
+	s.mu.Unlock()
+}
+
+// EnterPersistentMaintenance pauses automatic restarts across operations and daemon restarts.
+func (s *Supervisor) EnterPersistentMaintenance(reason string) {
+	s.mu.Lock()
+	s.persistentMaintenance = true
+	s.maintenanceReason = reason
+	s.mu.Unlock()
+}
+
+// LeavePersistentMaintenance clears persistent maintenance mode.
+func (s *Supervisor) LeavePersistentMaintenance() {
+	s.mu.Lock()
+	s.persistentMaintenance = false
+	s.maintenanceReason = ""
+	s.backoff = s.opts.BackoffMin
+	s.mu.Unlock()
+}
+
+// EnterRecoveryHold latches automatic restarts off after a rollback/recovery failure
+// so hatod never restarts an incompatible or unhealthy release automatically.
+func (s *Supervisor) EnterRecoveryHold(reason string) {
+	s.mu.Lock()
+	s.recoveryHold = true
+	s.recoveryHoldReason = reason
+	s.mu.Unlock()
+}
+
+// ClearRecoveryHold clears the recovery-hold latch after operator or transaction recovery.
+func (s *Supervisor) ClearRecoveryHold() {
+	s.mu.Lock()
+	s.recoveryHold = false
+	s.recoveryHoldReason = ""
 	s.backoff = s.opts.BackoffMin
 	s.mu.Unlock()
 }
@@ -180,6 +229,9 @@ func (s *Supervisor) LeaveMaintenance() {
 func (s *Supervisor) StartSpec(spec release.LaunchSpec) (<-chan ExitEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.shuttingDown {
+		return nil, errors.New("cannot start child: supervisor is shutting down")
+	}
 	if s.child != nil {
 		return nil, fmt.Errorf("cannot start %s: child pid %d is still running", spec.ReleaseID, s.child.pid)
 	}
@@ -196,14 +248,12 @@ func (s *Supervisor) startLocked(spec release.LaunchSpec) (<-chan ExitEvent, err
 		Setpgid: true,
 	}
 
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("stdout pipe: %w", err)
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, fmt.Errorf("stderr pipe: %w", err)
-	}
+	stdoutW := s.logs.LineWriter("stdout", defaultMaxLineBytes)
+	stderrW := s.logs.LineWriter("stderr", defaultMaxLineBytes)
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
+	// Bound Wait() after child exit even if an orphaned grandchild still holds stdout/stderr FDs.
+	cmd.WaitDelay = 2 * time.Second
 
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %q %v: %w", spec.Command, spec.Args, err)
@@ -227,27 +277,25 @@ func (s *Supervisor) startLocked(spec release.LaunchSpec) (<-chan ExitEvent, err
 	s.logs.Append("hatod", fmt.Sprintf("started hato release=%s version=%s pid=%d pgid=%d cmd=%s",
 		spec.ReleaseID, spec.Manifest.Version, pid, pgid, spec.Command))
 
-	var pipeWG sync.WaitGroup
-	pipeWG.Add(2)
-	go func() {
-		defer pipeWG.Done()
-		s.logs.PumpStream("stdout", stdout)
-	}()
-	go func() {
-		defer pipeWG.Done()
-		s.logs.PumpStream("stderr", stderr)
-	}()
-
 	go func() {
 		waitErr := cmd.Wait()
-		pipeWG.Wait()
+		stdoutW.Flush()
+		stderrW.Flush()
 
 		exitCode := 0
-		if waitErr != nil {
+		if cmd.ProcessState != nil {
+			exitCode = cmd.ProcessState.ExitCode()
+		}
+		if errors.Is(waitErr, exec.ErrWaitDelay) {
+			s.logs.Append("hatod", fmt.Sprintf("hato pid=%d exited with WaitDelay exceeded (lingering stdio fd closed)", pid))
+			if exitCode == 0 {
+				waitErr = nil
+			}
+		} else if waitErr != nil {
 			var ee *exec.ExitError
 			if errors.As(waitErr, &ee) {
 				exitCode = ee.ExitCode()
-			} else {
+			} else if cmd.ProcessState == nil {
 				exitCode = -1
 			}
 		}
@@ -368,7 +416,7 @@ func (s *Supervisor) watchLoop() {
 		}
 
 		s.mu.Lock()
-		if s.shuttingDown || s.maintenance || s.child != nil {
+		if s.shuttingDown || s.maintenance || s.persistentMaintenance || s.recoveryHold || s.child != nil {
 			s.mu.Unlock()
 			continue
 		}
@@ -390,7 +438,7 @@ func (s *Supervisor) watchLoop() {
 		}
 
 		s.mu.Lock()
-		if s.shuttingDown || s.maintenance || s.child != nil {
+		if s.shuttingDown || s.maintenance || s.persistentMaintenance || s.recoveryHold || s.child != nil {
 			s.mu.Unlock()
 			continue
 		}
@@ -406,7 +454,7 @@ func (s *Supervisor) watchLoop() {
 		}
 
 		s.mu.Lock()
-		if s.shuttingDown || s.maintenance || s.child != nil {
+		if s.shuttingDown || s.maintenance || s.persistentMaintenance || s.recoveryHold || s.child != nil {
 			s.mu.Unlock()
 			continue
 		}
@@ -420,10 +468,23 @@ func (s *Supervisor) watchLoop() {
 }
 
 func (s *Supervisor) buildChildEnv() []string {
+	strip := map[string]bool{
+		"NOTIFY_SOCKET": true,
+	}
+	for _, k := range s.opts.StripEnvKeys {
+		if trimmed := trimSpace(k); trimmed != "" {
+			strip[trimmed] = true
+		}
+	}
+
 	envMap := make(map[string]string)
 	for _, kv := range os.Environ() {
 		if idx := indexByte(kv, '='); idx > 0 {
-			envMap[kv[:idx]] = kv[idx+1:]
+			key := kv[:idx]
+			if strip[key] {
+				continue
+			}
+			envMap[key] = kv[idx+1:]
 		}
 	}
 	if s.opts.HatoHome != "" {
@@ -437,6 +498,17 @@ func (s *Supervisor) buildChildEnv() []string {
 		out = append(out, k+"="+v)
 	}
 	return out
+}
+
+func trimSpace(s string) string {
+	start, end := 0, len(s)
+	for start < end && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n') {
+		start++
+	}
+	for end > start && (s[end-1] == ' ' || s[end-1] == '\t' || s[end-1] == '\r' || s[end-1] == '\n') {
+		end--
+	}
+	return s[start:end]
 }
 
 func indexByte(s string, b byte) int {

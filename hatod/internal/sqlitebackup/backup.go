@@ -3,6 +3,7 @@ package sqlitebackup
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -64,19 +65,39 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 	return db, nil
 }
 
-// InspectSchema computes the current schema fingerprint of a SQLite database.
+func openSQLiteReadOnly(dbPath string) (*sql.DB, error) {
+	abs, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("resolve db path: %w", err)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrDBNotFound
+		}
+		return nil, fmt.Errorf("stat sqlite %q: %w", abs, err)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("sqlite path %q is a directory", abs)
+	}
+	if info.Size() == 0 {
+		return nil, fmt.Errorf("sqlite database %q is empty (0 bytes)", abs)
+	}
+	dsn := fmt.Sprintf("file:%s?mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(10000)", abs)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite read-only %q: %w", abs, err)
+	}
+	db.SetMaxOpenConns(1)
+	return db, nil
+}
+
+// InspectSchema computes the current schema fingerprint of a SQLite database (read-only).
 func InspectSchema(ctx context.Context, dbPath string) (SchemaFingerprint, error) {
 	if strings.TrimSpace(dbPath) == "" {
 		return SchemaFingerprint{}, ErrDBNotFound
 	}
-	if _, err := os.Stat(dbPath); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return SchemaFingerprint{}, ErrDBNotFound
-		}
-		return SchemaFingerprint{}, err
-	}
-
-	db, err := openSQLite(dbPath)
+	db, err := openSQLiteReadOnly(dbPath)
 	if err != nil {
 		return SchemaFingerprint{}, err
 	}
@@ -122,9 +143,9 @@ func InspectSchema(ctx context.Context, dbPath string) (SchemaFingerprint, error
 	}, nil
 }
 
-// QuickCheck runs SQLite PRAGMA quick_check and verifies the database reports "ok".
+// QuickCheck runs SQLite PRAGMA quick_check read-only and verifies the database reports "ok".
 func QuickCheck(ctx context.Context, dbPath string) error {
-	db, err := openSQLite(dbPath)
+	db, err := openSQLiteReadOnly(dbPath)
 	if err != nil {
 		return err
 	}
@@ -177,7 +198,7 @@ func CreateOnlineSnapshot(
 		return Metadata{}, err
 	}
 
-	if err := os.MkdirAll(backupsDir, 0o755); err != nil {
+	if err := os.MkdirAll(backupsDir, 0o700); err != nil {
 		return Metadata{}, fmt.Errorf("mkdir backups dir: %w", err)
 	}
 
@@ -250,27 +271,128 @@ func CreateOnlineSnapshot(
 	return meta, nil
 }
 
-// RestoreSnapshot safely replaces targetDBPath with a verified snapshot while
-// preserving the previous DB + WAL/SHM files in a quarantine directory.
-// Caller MUST ensure the Hato process is stopped before calling RestoreSnapshot.
-func RestoreSnapshot(
+// LoadMetadata loads companion <snapshotPath>.meta.json metadata for a snapshot file.
+func LoadMetadata(snapshotPath string) (Metadata, error) {
+	absSnap, err := filepath.Abs(snapshotPath)
+	if err != nil {
+		return Metadata{}, fmt.Errorf("resolve snapshot path: %w", err)
+	}
+	metaPath := absSnap + ".meta.json"
+	data, err := os.ReadFile(metaPath)
+	if err != nil {
+		return Metadata{}, fmt.Errorf("read snapshot metadata %q: %w", metaPath, err)
+	}
+	var meta Metadata
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return Metadata{}, fmt.Errorf("parse snapshot metadata %q: %w", metaPath, err)
+	}
+	if strings.TrimSpace(meta.BackupPath) == "" {
+		return Metadata{}, fmt.Errorf("snapshot metadata %q has empty backup_path", metaPath)
+	}
+	absMetaPath, err := filepath.Abs(meta.BackupPath)
+	if err != nil {
+		return Metadata{}, fmt.Errorf("resolve metadata backup_path: %w", err)
+	}
+	if filepath.Clean(absMetaPath) != filepath.Clean(absSnap) {
+		return Metadata{}, fmt.Errorf("snapshot metadata path mismatch: metadata=%q requested=%q", absMetaPath, absSnap)
+	}
+	meta.BackupPath = absMetaPath
+	return meta, nil
+}
+
+// VerifySnapshot validates that meta references a real regular non-empty snapshot file inside
+// backupsDir matching size, SHA-256, source DB path, PRAGMA quick_check, and schema fingerprint.
+func VerifySnapshot(ctx context.Context, meta Metadata, backupsDir string, expectedTargetDB string) error {
+	if strings.TrimSpace(meta.BackupPath) == "" {
+		return errors.New("snapshot backup_path is empty")
+	}
+	absBackups, err := filepath.Abs(backupsDir)
+	if err != nil {
+		return fmt.Errorf("resolve backups dir: %w", err)
+	}
+	realBackups, err := filepath.EvalSymlinks(absBackups)
+	if err != nil {
+		return fmt.Errorf("resolve backups dir %q: %w", absBackups, err)
+	}
+	absSnap, err := filepath.Abs(meta.BackupPath)
+	if err != nil {
+		return fmt.Errorf("resolve snapshot path: %w", err)
+	}
+	linfo, err := os.Lstat(absSnap)
+	if err != nil {
+		return fmt.Errorf("snapshot file %q unavailable: %w", absSnap, err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing symlink snapshot %q", absSnap)
+	}
+	if !linfo.Mode().IsRegular() {
+		return fmt.Errorf("snapshot %q is not a regular file", absSnap)
+	}
+	realSnap, err := filepath.EvalSymlinks(absSnap)
+	if err != nil {
+		return fmt.Errorf("resolve snapshot %q: %w", absSnap, err)
+	}
+	rel, err := filepath.Rel(realBackups, realSnap)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return fmt.Errorf("snapshot %q is outside backups dir %q", realSnap, realBackups)
+	}
+	if linfo.Size() == 0 {
+		return fmt.Errorf("snapshot %q is empty (0 bytes)", absSnap)
+	}
+	if meta.SizeBytes <= 0 || linfo.Size() != meta.SizeBytes {
+		return fmt.Errorf("snapshot size mismatch for %q: expected %d, got %d", absSnap, meta.SizeBytes, linfo.Size())
+	}
+	expectedHash := strings.ToLower(strings.TrimSpace(meta.SHA256))
+	if len(expectedHash) != 64 {
+		return fmt.Errorf("snapshot metadata missing valid sha256 digest for %q", absSnap)
+	}
+	actualHash, actualSize, err := fileSHA256(absSnap)
+	if err != nil {
+		return fmt.Errorf("hash snapshot %q: %w", absSnap, err)
+	}
+	if actualSize != meta.SizeBytes || subtle.ConstantTimeCompare([]byte(strings.ToLower(actualHash)), []byte(expectedHash)) != 1 {
+		return fmt.Errorf("snapshot sha256 mismatch for %q: expected %s, got %s", absSnap, expectedHash, actualHash)
+	}
+	if strings.TrimSpace(meta.SourceDB) != "" && strings.TrimSpace(expectedTargetDB) != "" {
+		absSource, err1 := filepath.Abs(meta.SourceDB)
+		absTarget, err2 := filepath.Abs(expectedTargetDB)
+		if err1 == nil && err2 == nil && filepath.Clean(absSource) != filepath.Clean(absTarget) {
+			return fmt.Errorf("snapshot source_db mismatch: snapshot=%q target=%q", absSource, absTarget)
+		}
+	}
+	if err := QuickCheck(ctx, absSnap); err != nil {
+		return fmt.Errorf("snapshot quick_check failed for %q: %w", absSnap, err)
+	}
+	fp, err := InspectSchema(ctx, absSnap)
+	if err != nil {
+		return fmt.Errorf("snapshot schema inspection failed for %q: %w", absSnap, err)
+	}
+	if fp.ChangedFrom(meta.Schema) {
+		return fmt.Errorf("snapshot schema mismatch for %q: expected %+v, got %+v", absSnap, meta.Schema, fp)
+	}
+	return nil
+}
+
+// RestoreVerifiedSnapshot validates meta strictly (read-only, SHA-256, size, source DB, schema)
+// before quarantining targetDBPath + WAL/SHM and atomically replacing targetDBPath.
+// Caller MUST ensure the Hato process is stopped before calling RestoreVerifiedSnapshot.
+func RestoreVerifiedSnapshot(
 	ctx context.Context,
-	snapshotPath string,
+	meta Metadata,
 	targetDBPath string,
 	backupsDir string,
 ) (string, error) {
-	absSnap, err := filepath.Abs(snapshotPath)
+	if err := VerifySnapshot(ctx, meta, backupsDir, targetDBPath); err != nil {
+		return "", fmt.Errorf("refusing restore from unverified snapshot %q: %w", meta.BackupPath, err)
+	}
+
+	absSnap, err := filepath.Abs(meta.BackupPath)
 	if err != nil {
 		return "", fmt.Errorf("resolve snapshot path: %w", err)
 	}
 	absTarget, err := filepath.Abs(targetDBPath)
 	if err != nil {
 		return "", fmt.Errorf("resolve target db path: %w", err)
-	}
-
-	// Verify the snapshot is healthy before touching the target DB.
-	if err := QuickCheck(ctx, absSnap); err != nil {
-		return "", fmt.Errorf("refusing restore from unhealthy snapshot %q: %w", absSnap, err)
 	}
 
 	quarantineDir := filepath.Join(backupsDir, "quarantine-"+time.Now().UTC().Format("20060102T150405.000Z"))
@@ -281,6 +403,11 @@ func RestoreSnapshot(
 	// Preserve existing DB and WAL/SHM sidecars in quarantine (never blindly delete user data).
 	sidecars := []string{absTarget, absTarget + "-wal", absTarget + "-shm"}
 	moved := make([]struct{ src, dst string }, 0, len(sidecars))
+	restoreQuarantined := func() {
+		for _, m := range moved {
+			_ = moveFile(m.dst, m.src)
+		}
+	}
 	for _, p := range sidecars {
 		if _, err := os.Stat(p); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
@@ -290,10 +417,7 @@ func RestoreSnapshot(
 		}
 		qDst := filepath.Join(quarantineDir, filepath.Base(p))
 		if err := moveFile(p, qDst); err != nil {
-			// Best-effort restore already moved files
-			for _, m := range moved {
-				_ = moveFile(m.dst, m.src)
-			}
+			restoreQuarantined()
 			return "", fmt.Errorf("quarantine %q: %w", p, err)
 		}
 		moved = append(moved, struct{ src, dst string }{src: p, dst: qDst})
@@ -301,21 +425,18 @@ func RestoreSnapshot(
 
 	// Copy snapshot into a temp file in the target DB directory, fsync, and atomically rename.
 	if err := os.MkdirAll(filepath.Dir(absTarget), 0o755); err != nil {
+		restoreQuarantined()
 		return quarantineDir, fmt.Errorf("mkdir target db dir: %w", err)
 	}
 	tmpPath := fmt.Sprintf("%s.restoring.%d", absTarget, os.Getpid())
 	if err := copyFileSync(absSnap, tmpPath, 0o600); err != nil {
 		_ = os.Remove(tmpPath)
-		for _, m := range moved {
-			_ = moveFile(m.dst, m.src)
-		}
+		restoreQuarantined()
 		return quarantineDir, fmt.Errorf("copy snapshot to temp: %w", err)
 	}
 	if err := os.Rename(tmpPath, absTarget); err != nil {
 		_ = os.Remove(tmpPath)
-		for _, m := range moved {
-			_ = moveFile(m.dst, m.src)
-		}
+		restoreQuarantined()
 		return quarantineDir, fmt.Errorf("rename restored db: %w", err)
 	}
 	if df, err := os.Open(filepath.Dir(absTarget)); err == nil {
@@ -324,9 +445,32 @@ func RestoreSnapshot(
 	}
 
 	if err := QuickCheck(ctx, absTarget); err != nil {
+		_ = os.Remove(absTarget)
+		restoreQuarantined()
 		return quarantineDir, fmt.Errorf("post-restore quick_check failed: %w", err)
 	}
+	postFP, err := InspectSchema(ctx, absTarget)
+	if err != nil || postFP.ChangedFrom(meta.Schema) {
+		_ = os.Remove(absTarget)
+		restoreQuarantined()
+		return quarantineDir, fmt.Errorf("post-restore schema check failed: fp=%+v err=%v", postFP, err)
+	}
 	return quarantineDir, nil
+}
+
+// RestoreSnapshot loads companion metadata for snapshotPath and delegates to RestoreVerifiedSnapshot.
+// Caller MUST ensure the Hato process is stopped before calling RestoreSnapshot.
+func RestoreSnapshot(
+	ctx context.Context,
+	snapshotPath string,
+	targetDBPath string,
+	backupsDir string,
+) (string, error) {
+	meta, err := LoadMetadata(snapshotPath)
+	if err != nil {
+		return "", fmt.Errorf("refusing restore without valid metadata for %q: %w", snapshotPath, err)
+	}
+	return RestoreVerifiedSnapshot(ctx, meta, targetDBPath, backupsDir)
 }
 
 // ListBackups returns all snapshot metadata entries sorted newest-first.

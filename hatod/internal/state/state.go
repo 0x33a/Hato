@@ -40,17 +40,51 @@ type OperationRecord struct {
 	LogsTail        []string        `json:"logs_tail,omitempty"`
 }
 
+// TxnPhase tracks the durable lifecycle phase of an in-flight upgrade or rollback.
+type TxnPhase string
+
+const (
+	TxnPhasePrepared    TxnPhase = "prepared"
+	TxnPhaseSwitching   TxnPhase = "switching"
+	TxnPhaseVerifying   TxnPhase = "verifying"
+	TxnPhaseRollingBack TxnPhase = "rolling_back"
+)
+
+// PendingTransaction persists enough state before symlink switch so a daemon crash
+// during upgrade/rollback can recover safely on next startup without promoting an
+// unverified candidate release.
+type PendingTransaction struct {
+	OpID           string    `json:"op_id"`
+	Kind           string    `json:"kind"` // "upgrade" | "rollback"
+	Phase          TxnPhase  `json:"phase"`
+	StartedAt      time.Time `json:"started_at"`
+	FromRelease    string    `json:"from_release,omitempty"`
+	FromVersion    string    `json:"from_version,omitempty"`
+	TargetRelease  string    `json:"target_release"`
+	TargetVersion  string    `json:"target_version"`
+	OldCurrentRaw  string    `json:"old_current_raw,omitempty"`
+	OldPreviousRaw string    `json:"old_previous_raw,omitempty"`
+	BackupID       string    `json:"backup_id,omitempty"`
+	BackupPath     string    `json:"backup_path,omitempty"`
+	ForceDBRestore bool      `json:"force_db_restore,omitempty"`
+}
+
 // PersistentState is persisted atomically to <root>/state/state.json.
 type PersistentState struct {
-	SchemaVersion   int               `json:"schema_version"`
-	ActiveRelease   string            `json:"active_release,omitempty"`
-	ActiveVersion   string            `json:"active_version,omitempty"`
-	PreviousRelease string            `json:"previous_release,omitempty"`
-	PreviousVersion string            `json:"previous_version,omitempty"`
-	FailedReleases  map[string]string `json:"failed_releases,omitempty"`
-	LastOperation   *OperationRecord  `json:"last_operation,omitempty"`
-	History         []OperationRecord `json:"history,omitempty"`
-	UpdatedAt       time.Time         `json:"updated_at"`
+	SchemaVersion      int                 `json:"schema_version"`
+	ActiveRelease      string              `json:"active_release,omitempty"`
+	ActiveVersion      string              `json:"active_version,omitempty"`
+	PreviousRelease    string              `json:"previous_release,omitempty"`
+	PreviousVersion    string              `json:"previous_version,omitempty"`
+	FailedReleases     map[string]string   `json:"failed_releases,omitempty"`
+	PendingTxn         *PendingTransaction `json:"pending_txn,omitempty"`
+	RecoveryHold       bool                `json:"recovery_hold,omitempty"`
+	RecoveryHoldReason string              `json:"recovery_hold_reason,omitempty"`
+	ManualMaintenance  bool                `json:"manual_maintenance,omitempty"`
+	MaintenanceReason  string              `json:"maintenance_reason,omitempty"`
+	LastOperation      *OperationRecord    `json:"last_operation,omitempty"`
+	History            []OperationRecord   `json:"history,omitempty"`
+	UpdatedAt          time.Time           `json:"updated_at"`
 }
 
 const maxHistoryEntries = 30
@@ -102,6 +136,10 @@ func (s *Store) Snapshot() PersistentState {
 	for k, v := range s.state.FailedReleases {
 		cp.FailedReleases[k] = v
 	}
+	if s.state.PendingTxn != nil {
+		pt := *s.state.PendingTxn
+		cp.PendingTxn = &pt
+	}
 	if s.state.LastOperation != nil {
 		op := *s.state.LastOperation
 		if len(op.LogsTail) > 0 {
@@ -148,7 +186,7 @@ func (s *Store) RecordOperation(rec OperationRecord) error {
 
 func writeFileAtomic(path string, v any) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("mkdir %q: %w", dir, err)
 	}
 	data, err := json.MarshalIndent(v, "", "  ")

@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -44,10 +45,11 @@ type Info struct {
 // Store manages immutable release directories, staging extraction, checksum verification,
 // preflight binary checks, atomic symlink swaps, and release pruning.
 type Store struct {
-	RootDir    string
-	ReleasesDir string
-	StagingDir  string
-	BunBin     string
+	RootDir      string
+	ReleasesDir  string
+	StagingDir   string
+	BunBin       string
+	StripEnvKeys []string
 }
 
 // NewStore creates a Store rooted at rootDir.
@@ -62,15 +64,18 @@ func NewStore(rootDir, bunBin string) *Store {
 
 // EnsureLayout creates the expected directory structure under RootDir.
 func (s *Store) EnsureLayout() error {
-	for _, dir := range []string{
-		s.RootDir,
-		s.ReleasesDir,
-		s.StagingDir,
-		filepath.Join(s.RootDir, "backups"),
-		filepath.Join(s.RootDir, "state"),
+	for _, item := range []struct {
+		dir  string
+		mode os.FileMode
+	}{
+		{s.RootDir, 0o755},
+		{s.ReleasesDir, 0o755},
+		{s.StagingDir, 0o755},
+		{filepath.Join(s.RootDir, "backups"), 0o700},
+		{filepath.Join(s.RootDir, "state"), 0o700},
 	} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("mkdir %q: %w", dir, err)
+		if err := os.MkdirAll(item.dir, item.mode); err != nil {
+			return fmt.Errorf("mkdir %q: %w", item.dir, err)
 		}
 	}
 	return nil
@@ -287,6 +292,82 @@ func (s *Store) StageArchive(
 	return stageTxnDir, releaseContentDir, manifest, nil
 }
 
+func (s *Store) sanitizedEnv() []string {
+	strip := map[string]bool{
+		"NOTIFY_SOCKET":      true,
+		"HATOD_API_TOKEN":    true,
+		"HATOD_NOTIFY_TOKEN": true,
+	}
+	for _, k := range s.StripEnvKeys {
+		if trimmed := strings.TrimSpace(k); trimmed != "" {
+			strip[trimmed] = true
+		}
+	}
+	raw := os.Environ()
+	out := make([]string, 0, len(raw))
+	for _, kv := range raw {
+		if idx := strings.IndexByte(kv, '='); idx > 0 && strip[kv[:idx]] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// PrepareStaged installs production dependencies for bun-source releases when node_modules/
+// is absent and package.json declares runtime dependencies. It is a no-op for binary bundles.
+func (s *Store) PrepareStaged(ctx context.Context, releaseDir string, m Manifest, timeout time.Duration) error {
+	if m.RuntimeMode != RuntimeModeBunSource {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(releaseDir, "node_modules")); err == nil {
+		return nil
+	}
+	pkgPath := filepath.Join(releaseDir, "package.json")
+	data, err := os.ReadFile(pkgPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read staged package.json: %w", err)
+	}
+	var pkg struct {
+		Dependencies map[string]string `json:"dependencies"`
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return fmt.Errorf("parse staged package.json: %w", err)
+	}
+	if len(pkg.Dependencies) == 0 {
+		return nil
+	}
+
+	bunBin := strings.TrimSpace(s.BunBin)
+	if bunBin == "" {
+		bunBin = "bun"
+	}
+	if timeout <= 0 {
+		timeout = 5 * time.Minute
+	}
+	ictx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	args := []string{"install", "--production"}
+	if fileExists(filepath.Join(releaseDir, "bun.lock")) {
+		args = append(args, "--frozen-lockfile")
+	}
+	cmd := exec.CommandContext(ictx, bunBin, args...)
+	cmd.Dir = releaseDir
+	cmd.Env = s.sanitizedEnv()
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("bun install failed in staged bun-source release (%q %v): %w (output: %s)",
+			bunBin, args, err, truncateStr(out.String(), 400))
+	}
+	return nil
+}
+
 // PreflightCheck runs the release binary's `--version` check with a strict timeout
 // before switching symlinks or stopping the live Hato service.
 func (s *Store) PreflightCheck(ctx context.Context, releaseDir string, m Manifest, timeout time.Duration) (string, error) {
@@ -302,6 +383,7 @@ func (s *Store) PreflightCheck(ctx context.Context, releaseDir string, m Manifes
 
 	cmd := exec.CommandContext(pctx, spec.PreflightCmd, spec.PreflightArgs...)
 	cmd.Dir = spec.WorkDir
+	cmd.Env = s.sanitizedEnv()
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -570,17 +652,49 @@ func extractTarGzSafe(archivePath, dstDir string) error {
 		}
 	}
 
-	// Validate and materialize symlinks/hardlinks strictly inside absDst.
+	// Validate and materialize symlinks/hardlinks strictly inside realDst, preventing
+	// intermediate symlink traversal and multi-hop symlink chain escapes.
+	realDst, err := filepath.EvalSymlinks(absDst)
+	if err != nil {
+		return fmt.Errorf("resolve extraction root %q: %w", absDst, err)
+	}
+	isWithinRoot := func(p string) bool {
+		rel, rErr := filepath.Rel(realDst, p)
+		return rErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+	}
+
+	var createdSymlinks []string
 	for _, sl := range symlinks {
-		if err := os.MkdirAll(filepath.Dir(sl.linkPath), 0o755); err != nil {
+		parentDir := filepath.Dir(sl.linkPath)
+		if err := os.MkdirAll(parentDir, 0o755); err != nil {
 			return err
 		}
+		realParent, err := filepath.EvalSymlinks(parentDir)
+		if err != nil {
+			return fmt.Errorf("resolve link parent %q: %w", parentDir, err)
+		}
+		relParent, err := filepath.Rel(absDst, parentDir)
+		if err != nil || !isWithinRoot(realParent) || realParent != filepath.Clean(filepath.Join(realDst, relParent)) {
+			return fmt.Errorf("unsafe link parent traversing symlink %q", sl.linkPath)
+		}
+
 		if sl.isHard {
 			resolved, err := safeJoinUnder(absDst, sl.target)
 			if err != nil {
 				return fmt.Errorf("unsafe hardlink %q -> %q: %w", sl.linkPath, sl.target, err)
 			}
-			if err := os.Link(resolved, sl.linkPath); err != nil {
+			relTarget, err := filepath.Rel(absDst, resolved)
+			if err != nil {
+				return fmt.Errorf("unsafe hardlink target %q: %w", sl.target, err)
+			}
+			realTarget, err := filepath.EvalSymlinks(resolved)
+			if err != nil {
+				return fmt.Errorf("resolve hardlink target %q: %w", sl.target, err)
+			}
+			if !isWithinRoot(realTarget) || realTarget != filepath.Clean(filepath.Join(realDst, relTarget)) {
+				return fmt.Errorf("unsafe hardlink traversing symlink %q -> %q", sl.linkPath, sl.target)
+			}
+			if err := os.Link(realTarget, sl.linkPath); err != nil {
 				return err
 			}
 			continue
@@ -588,13 +702,22 @@ func extractTarGzSafe(archivePath, dstDir string) error {
 		if filepath.IsAbs(sl.target) {
 			return fmt.Errorf("unsafe absolute symlink %q -> %q", sl.linkPath, sl.target)
 		}
-		resolved := filepath.Clean(filepath.Join(filepath.Dir(sl.linkPath), sl.target))
-		relCheck, err := filepath.Rel(absDst, resolved)
-		if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(os.PathSeparator)) {
+		resolved := filepath.Clean(filepath.Join(realParent, sl.target))
+		if !isWithinRoot(resolved) {
 			return fmt.Errorf("unsafe escaping symlink %q -> %q", sl.linkPath, sl.target)
 		}
 		if err := os.Symlink(sl.target, sl.linkPath); err != nil {
 			return err
+		}
+		createdSymlinks = append(createdSymlinks, sl.linkPath)
+	}
+
+	// Second pass: catch multi-hop symlink chains whose final resolved destination escapes realDst.
+	for _, lp := range createdSymlinks {
+		if eval, err := filepath.EvalSymlinks(lp); err == nil {
+			if !isWithinRoot(eval) {
+				return fmt.Errorf("unsafe multi-hop escaping symlink %q -> %q", lp, eval)
+			}
 		}
 	}
 	return nil
@@ -640,21 +763,27 @@ func sanitizeReleaseID(raw string) string {
 
 func truncateStr(s string, max int) string {
 	s = strings.TrimSpace(s)
-	if len(s) <= max {
+	runes := []rune(s)
+	if len(runes) <= max {
 		return s
 	}
-	return s[:max] + "..."
+	return string(runes[:max]) + "..."
 }
 
 func copyDirFiltered(src, dst string) error {
 	skipNames := map[string]bool{
-		".git":     true,
-		"data":     true,
-		"release":  true,
-		"releases": true,
-		"staging":  true,
-		"backups":  true,
-		"state":    true,
+		".git":          true,
+		"data":          true,
+		"release":       true,
+		"releases":      true,
+		"staging":       true,
+		"backups":       true,
+		"state":         true,
+		"current":       true,
+		"previous":      true,
+		"hatod":         true,
+		"hatod.toml":    true,
+		"hatod.service": true,
 	}
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -673,7 +802,7 @@ func copyDirFiltered(src, dst string) error {
 			return nil
 		}
 		top := strings.Split(rel, string(os.PathSeparator))[0]
-		if skipNames[top] {
+		if skipNames[top] || strings.HasPrefix(top, ".current.tmp.") || strings.HasPrefix(top, ".previous.tmp.") {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}

@@ -79,7 +79,7 @@ func NewServer(
 
 // Start binds the Unix domain socket and optional loopback HTTP server.
 func (s *Server) Start() error {
-	if err := os.MkdirAll(filepath.Dir(s.cfg.SocketPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.cfg.SocketPath), 0o700); err != nil {
 		return fmt.Errorf("mkdir socket dir: %w", err)
 	}
 	// Safe because daemon holds exclusive flock before calling Start().
@@ -157,6 +157,7 @@ func (s *Server) routes(requireTokenAuth bool) http.Handler {
 	mux.HandleFunc("/v1/restart", s.handleRestart)
 	mux.HandleFunc("/v1/backup", s.handleBackup)
 	mux.HandleFunc("/v1/prune", s.handlePrune)
+	mux.HandleFunc("/v1/maintenance", s.handleMaintenance)
 
 	if !requireTokenAuth {
 		return mux
@@ -279,11 +280,13 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	res, err := s.engine.Upgrade(r.Context(), req)
+	res, err := s.engine.Upgrade(context.WithoutCancel(r.Context()), req)
 	if err != nil {
 		code := http.StatusInternalServerError
 		if errors.Is(err, updater.ErrOperationInProgress) {
 			code = http.StatusConflict
+		} else if errors.Is(err, updater.ErrDaemonShuttingDown) {
+			code = http.StatusServiceUnavailable
 		}
 		writeJSON(w, code, map[string]any{
 			"ok":     false,
@@ -308,11 +311,13 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	rec, err := s.engine.Rollback(r.Context(), req)
+	rec, err := s.engine.Rollback(context.WithoutCancel(r.Context()), req)
 	if err != nil {
 		code := http.StatusInternalServerError
 		if errors.Is(err, updater.ErrOperationInProgress) {
 			code = http.StatusConflict
+		} else if errors.Is(err, updater.ErrDaemonShuttingDown) {
+			code = http.StatusServiceUnavailable
 		}
 		writeJSON(w, code, map[string]any{
 			"ok":        false,
@@ -332,11 +337,13 @@ func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w)
 		return
 	}
-	hr, err := s.engine.Restart(r.Context())
+	hr, err := s.engine.Restart(context.WithoutCancel(r.Context()))
 	if err != nil {
 		code := http.StatusInternalServerError
 		if errors.Is(err, updater.ErrOperationInProgress) {
 			code = http.StatusConflict
+		} else if errors.Is(err, updater.ErrDaemonShuttingDown) {
+			code = http.StatusServiceUnavailable
 		}
 		writeError(w, code, err)
 		return
@@ -367,11 +374,40 @@ func (s *Server) handlePrune(w http.ResponseWriter, r *http.Request) {
 		code := http.StatusInternalServerError
 		if errors.Is(err, updater.ErrOperationInProgress) {
 			code = http.StatusConflict
+		} else if errors.Is(err, updater.ErrDaemonShuttingDown) {
+			code = http.StatusServiceUnavailable
 		}
 		writeError(w, code, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
+}
+
+func (s *Server) handleMaintenance(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w)
+		return
+	}
+	var req updater.MaintenanceRequest
+	if err := decodeJSONOptional(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.engine.SetMaintenance(context.WithoutCancel(r.Context()), req); err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, updater.ErrOperationInProgress) {
+			code = http.StatusConflict
+		} else if errors.Is(err, updater.ErrDaemonShuttingDown) {
+			code = http.StatusServiceUnavailable
+		}
+		writeError(w, code, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                     true,
+		"persistent_maintenance": req.Enabled,
+		"reason":                 req.Reason,
+	})
 }
 
 func decodeJSONOptional(body io.Reader, dst any) error {

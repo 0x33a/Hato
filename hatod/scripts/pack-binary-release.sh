@@ -69,6 +69,11 @@ fi
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
+if ! [[ "$DB_SCHEMA_VERSION" =~ ^[0-9]+$ ]]; then
+  echo "[pack-binary] ERROR: --db-schema-version must be a non-negative integer, got '${DB_SCHEMA_VERSION}'" >&2
+  exit 1
+fi
+
 if [[ ! -f "${REPO_DIR}/package.json" || ! -f "${REPO_DIR}/src/cli/hato.ts" ]]; then
   echo "[pack-binary] ERROR: ${REPO_DIR} does not look like a Hato repository" >&2
   exit 1
@@ -176,30 +181,46 @@ else
   echo "[pack-binary] WARNING: ${REPO_DIR}/node_modules/playwright-core not found; browser features will require playwright-core at runtime" >&2
 fi
 
-cat > "${PKG_DIR}/manifest.json" <<EOF
-{
-  "manifest_version": 1,
-  "version": "${CLEAN_VER}",
-  "tag": "${TAG}",
-  "channel": "${CHANNEL}",
-  "commit": "${COMMIT_SHA}",
-  "db_schema_version": ${DB_SCHEMA_VERSION},
-  "entrypoint": "bin/hato",
-  "args": ["start"],
-  "version_args": ["--version"],
-  "platform": "${PLATFORM}",
-  "built_at": "${BUILT_AT}",
-  "runtime_mode": "binary"
-}
-EOF
+bun -e '
+  const fs = require("node:fs");
+  const [outPath, version, tag, channel, commit, dbSchemaVer, platform, builtAt] = process.argv.slice(1);
+  const manifest = {
+    manifest_version: 1,
+    version,
+    tag,
+    channel,
+    commit,
+    db_schema_version: Number(dbSchemaVer),
+    entrypoint: "bin/hato",
+    args: ["start"],
+    version_args: ["--version"],
+    platform,
+    built_at: builtAt,
+    runtime_mode: "binary",
+  };
+  fs.writeFileSync(outPath, JSON.stringify(manifest, null, 2) + "\n");
+' "${PKG_DIR}/manifest.json" "${CLEAN_VER}" "${TAG}" "${CHANNEL}" "${COMMIT_SHA}" "${DB_SCHEMA_VERSION}" "${PLATFORM}" "${BUILT_AT}"
 
 echo "[pack-binary] 5/5 packing ${OUT_DIR}/${ARCHIVE_NAME} and SHA256SUMS..."
 COPYFILE_DISABLE=1 tar -czf "${OUT_DIR}/${ARCHIVE_NAME}" -C "$STAGE_DIR" "$BUNDLE_NAME"
 
+SUM_LINE=""
 if command -v sha256sum >/dev/null 2>&1; then
-  (cd "$OUT_DIR" && sha256sum "${ARCHIVE_NAME}" > SHA256SUMS)
+  SUM_LINE="$(cd "$OUT_DIR" && sha256sum "${ARCHIVE_NAME}")"
 elif command -v shasum >/dev/null 2>&1; then
-  (cd "$OUT_DIR" && shasum -a 256 "${ARCHIVE_NAME}" > SHA256SUMS)
+  SUM_LINE="$(cd "$OUT_DIR" && shasum -a 256 "${ARCHIVE_NAME}")"
+fi
+if [[ -n "$SUM_LINE" ]]; then
+  SUMS_FILE="${OUT_DIR}/SHA256SUMS"
+  SUMS_TMP="${STAGE_DIR}/SHA256SUMS.tmp"
+  if [[ -f "$SUMS_FILE" ]]; then
+    awk -v target="$ARCHIVE_NAME" '{ f = $2; sub(/^\*/, "", f); if (f != target) print }' "$SUMS_FILE" > "$SUMS_TMP"
+  else
+    : > "$SUMS_TMP"
+  fi
+  printf '%s\n' "$SUM_LINE" >> "$SUMS_TMP"
+  LC_ALL=C sort -k2,2 "$SUMS_TMP" -o "$SUMS_TMP"
+  mv "$SUMS_TMP" "$SUMS_FILE"
 fi
 
 echo "[pack-binary] done:"

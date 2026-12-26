@@ -118,3 +118,76 @@ func TestOnlineSnapshotUnderLiveWALWriterAndRestore(t *testing.T) {
 		t.Fatalf("expected 1 backup, got len=%d err=%v", len(list), err)
 	}
 }
+
+func TestRestoreVerifiedSnapshotRejectsMissingZeroTamperedAndWrongSource(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "hato.db")
+	otherDBPath := filepath.Join(dir, "other.db")
+	backupsDir := filepath.Join(dir, "backups")
+	createTestWALDB(t, dbPath)
+
+	ctx := context.Background()
+	meta, err := CreateOnlineSnapshot(ctx, dbPath, backupsDir, "0.1.14", "0.1.15")
+	if err != nil {
+		t.Fatalf("CreateOnlineSnapshot: %v", err)
+	}
+
+	// Verify live DB marker stays intact after all rejected restores.
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO messages (body) VALUES ('live-must-survive')"); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	// 1. Wrong source DB rejected
+	if _, err := RestoreVerifiedSnapshot(ctx, meta, otherDBPath, backupsDir); err == nil {
+		t.Fatal("expected mismatched source DB to be rejected")
+	}
+
+	// 2. Tampered snapshot rejected (same size or different content)
+	origBytes, err := os.ReadFile(meta.BackupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := append([]byte(nil), origBytes...)
+	tampered[len(tampered)-1] ^= 0xFF
+	if err := os.WriteFile(meta.BackupPath, tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreVerifiedSnapshot(ctx, meta, dbPath, backupsDir); err == nil {
+		t.Fatal("expected tampered snapshot (sha256 mismatch) to be rejected")
+	}
+
+	// 3. Zero-byte snapshot rejected
+	if err := os.WriteFile(meta.BackupPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreVerifiedSnapshot(ctx, meta, dbPath, backupsDir); err == nil {
+		t.Fatal("expected zero-byte snapshot to be rejected")
+	}
+
+	// 4. Missing snapshot rejected WITHOUT creating an empty file on disk
+	if err := os.Remove(meta.BackupPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreVerifiedSnapshot(ctx, meta, dbPath, backupsDir); err == nil {
+		t.Fatal("expected missing snapshot to be rejected")
+	}
+	if _, err := os.Stat(meta.BackupPath); !os.IsNotExist(err) {
+		t.Fatalf("expected missing snapshot file not to be created by read-only check, got err=%v", err)
+	}
+
+	// Confirm live DB was never touched.
+	verifyDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer verifyDB.Close()
+	var count int
+	if err := verifyDB.QueryRow("SELECT COUNT(*) FROM messages WHERE body = 'live-must-survive'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expected live DB preserved untouched, count=%d err=%v", count, err)
+	}
+}

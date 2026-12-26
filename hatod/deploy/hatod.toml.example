@@ -4,17 +4,20 @@
 # Root directory holding immutable releases/, current, previous, staging/, backups/, state/
 root_dir = "/opt/hato"
 
-# Separate user data directory (hato.toml, models.toml, mcp.toml, .env, hato.db, media/, notebook/)
+# Separate persistent user data directory (hato.toml, models.toml, mcp.toml, .env, hato.db, media/, notebook/)
+# IMPORTANT: Inside <hato_home>/hato.toml, [paths].sqlite (and optional workspaces_dir/skills_dir/profile_dir)
+# MUST be explicit absolute paths outside <root_dir>/releases (never relative "./data/*").
 # Upgrades NEVER touch files inside hato_home (except safe SQLite snapshot restore on schema-breaking rollback).
-hato_home = "/root/.hato"
+hato_home = "/var/lib/hato"
 
-# Explicit SQLite database path (defaults to <hato_home>/hato.db if omitted)
-# db_path = "/root/.hato/hato.db"
+# Explicit SQLite database path (defaults to [paths].sqlite in <hato_home>/hato.toml, or <hato_home>/hato.db if absent)
+# db_path = "/var/lib/hato/hato.db"
 
 # Local Unix domain socket path for CLI & Hato console control (mode 0600)
 # socket_path = "/opt/hato/state/hatod.sock"
 
 # Optional loopback HTTP control API (disabled when empty; MUST bind to 127.0.0.1 / ::1 / localhost)
+# Use e.g. 127.0.0.1:3822 to avoid colliding with App Listener (3820) and Console Listener (3821).
 # When enabled, every request requires `Authorization: Bearer $<http_token_env>`.
 http_listen = ""
 http_token_env = "HATOD_API_TOKEN"
@@ -26,7 +29,10 @@ channel = "stable"
 # Fallback Bun path when supervising legacy bun-source releases (not needed for compiled binary releases)
 bun_bin = "/usr/local/bin/bun"
 
-# Health endpoint probed during startup & upgrade verification
+# Health endpoint probed during startup & upgrade verification.
+# - Hato v0.1.x: http://127.0.0.1:3820/api/health
+# - Hato App v1 split-listener: MUST point to Console Listener (http://127.0.0.1:3821/api/health)
+#   because App Listener (:3820) disables or omits version from /api/health.
 health_url = "http://127.0.0.1:3820/api/health"
 
 # Upgrade observation & shutdown timings

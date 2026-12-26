@@ -85,7 +85,7 @@ func Default() Config {
 		HatoHome:          hatoHome,
 		DBPath:            "", // derived from HatoHome/hato.db if unset
 		SocketPath:        "", // derived from RootDir/state/hatod.sock if unset
-		HTTPListen:        "", // disabled by default; set e.g. "127.0.0.1:3821" to enable
+		HTTPListen:        "", // disabled by default; set e.g. "127.0.0.1:3822" to enable
 		HTTPTokenEnv:      "HATOD_API_TOKEN",
 		GitHubRepo:        "0x33a/Hato",
 		GitHubAPIBase:     "https://api.github.com",
@@ -182,15 +182,19 @@ func (c *Config) NormalizeAndValidate() error {
 		}
 	}
 
-	if strings.TrimSpace(c.DBPath) == "" {
-		if c.HatoHome != "" {
-			c.DBPath = filepath.Join(c.HatoHome, "hato.db")
-		}
-	} else {
+	if strings.TrimSpace(c.DBPath) != "" {
 		c.DBPath, err = filepath.Abs(expandHome(c.DBPath))
 		if err != nil {
 			return fmt.Errorf("resolve db_path: %w", err)
 		}
+	}
+
+	if err := c.ValidateAndResolveHatoPaths(); err != nil {
+		return err
+	}
+
+	if strings.TrimSpace(c.DBPath) == "" && c.HatoHome != "" {
+		c.DBPath = filepath.Join(c.HatoHome, "hato.db")
 	}
 
 	if strings.TrimSpace(c.SocketPath) == "" {
@@ -238,7 +242,7 @@ func (c *Config) NormalizeAndValidate() error {
 		c.RestartBackoffMin.Duration = 1 * time.Second
 	}
 	if c.RestartBackoffMax.Duration < c.RestartBackoffMin.Duration {
-		c.RestartBackoffMax.Duration = 30 * time.Second
+		c.RestartBackoffMax = c.RestartBackoffMin
 	}
 	if c.ChildEnv == nil {
 		c.ChildEnv = map[string]string{}
@@ -250,7 +254,7 @@ func (c *Config) NormalizeAndValidate() error {
 
 	// Security check: if HTTPListen is configured, require loopback binding unless explicitly safe.
 	if c.HTTPListen != "" {
-		if !isLoopbackListenAddr(c.HTTPListen) {
+		if !IsLoopbackListenAddr(c.HTTPListen) {
 			return fmt.Errorf("http_listen %q must bind to loopback (127.0.0.1, ::1, or localhost) for safety", c.HTTPListen)
 		}
 	}
@@ -258,13 +262,96 @@ func (c *Config) NormalizeAndValidate() error {
 	return nil
 }
 
-func isLoopbackListenAddr(addr string) bool {
+// ValidateAndResolveHatoPaths inspects <hato_home>/hato.toml (when present) to ensure
+// mutable Hato data paths are explicit absolute paths outside <root_dir>/releases and
+// aligned with hatod's db_path.
+func (c *Config) ValidateAndResolveHatoPaths() error {
+	if strings.TrimSpace(c.HatoHome) == "" {
+		return nil
+	}
+	hatoTomlPath := filepath.Join(c.HatoHome, "hato.toml")
+	data, err := os.ReadFile(hatoTomlPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read %q: %w", hatoTomlPath, err)
+	}
+
+	var parsed struct {
+		Paths struct {
+			SQLite        string `toml:"sqlite"`
+			WorkspacesDir string `toml:"workspaces_dir"`
+			SkillsDir     string `toml:"skills_dir"`
+		} `toml:"paths"`
+		Web struct {
+			Browser struct {
+				ProfileDir string `toml:"profile_dir"`
+			} `toml:"browser"`
+		} `toml:"web"`
+	}
+	if err := toml.Unmarshal(data, &parsed); err != nil {
+		return fmt.Errorf("parse %q: %w", hatoTomlPath, err)
+	}
+
+	releasesDir := filepath.Clean(c.ReleasesDir())
+	validateAbsOutsideReleases := func(field, raw string) (string, error) {
+		val := strings.TrimSpace(raw)
+		if val == "" {
+			return "", fmt.Errorf("%s in %s must be an explicit absolute path (got empty)", field, hatoTomlPath)
+		}
+		if strings.HasPrefix(val, "~") {
+			return "", fmt.Errorf("%s in %s must be an absolute path without '~' (got %q)", field, hatoTomlPath, raw)
+		}
+		if !filepath.IsAbs(val) {
+			return "", fmt.Errorf("%s in %s must be an absolute path outside %s (got relative %q)", field, hatoTomlPath, releasesDir, raw)
+		}
+		clean := filepath.Clean(val)
+		if rel, rErr := filepath.Rel(releasesDir, clean); rErr == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))) {
+			return "", fmt.Errorf("%s in %s must not reside inside immutable releases directory %s (got %q)", field, hatoTomlPath, releasesDir, raw)
+		}
+		return clean, nil
+	}
+
+	sqlitePath, err := validateAbsOutsideReleases("paths.sqlite", parsed.Paths.SQLite)
+	if err != nil {
+		return err
+	}
+	for _, opt := range []struct {
+		field string
+		raw   string
+	}{
+		{"paths.workspaces_dir", parsed.Paths.WorkspacesDir},
+		{"paths.skills_dir", parsed.Paths.SkillsDir},
+		{"web.browser.profile_dir", parsed.Web.Browser.ProfileDir},
+	} {
+		if strings.TrimSpace(opt.raw) == "" {
+			continue
+		}
+		if _, err := validateAbsOutsideReleases(opt.field, opt.raw); err != nil {
+			return err
+		}
+	}
+
+	if strings.TrimSpace(c.DBPath) == "" {
+		c.DBPath = sqlitePath
+	} else {
+		cleanDB := filepath.Clean(c.DBPath)
+		if cleanDB != sqlitePath {
+			return fmt.Errorf("db_path (%q) does not match paths.sqlite in %s (%q)", cleanDB, hatoTomlPath, sqlitePath)
+		}
+	}
+	return nil
+}
+
+// IsLoopbackListenAddr reports whether addr targets 127.0.0.1, ::1, or localhost.
+func IsLoopbackListenAddr(addr string) bool {
 	host := addr
 	if idx := strings.LastIndex(addr, ":"); idx >= 0 {
 		host = addr[:idx]
 	}
 	host = strings.Trim(host, "[]")
-	switch host {
+	switch strings.ToLower(host) {
 	case "127.0.0.1", "::1", "localhost":
 		return true
 	default:

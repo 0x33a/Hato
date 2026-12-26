@@ -1,6 +1,6 @@
 # Hato App 桌面端与响应式 UI/UX 设计规范（v1.0）
 
-> **状态**：已定稿（与 [app-architecture.md](file:///Users/0x33a/workspace/Hato/docs/app-architecture.md) v1.3 配套）  
+> **状态**：已定稿（与 [app-architecture.md](./app-architecture.md) v1.3 配套）  
 > **适用范围**：Hato App Web 端（`/`）、Tauri 2.0 桌面端（macOS / Windows / Linux）与后续移动端响应式布局（`< 768px`）
 
 ---
@@ -78,7 +78,7 @@ Hato App 定位为**专属 Personal Agent 伴侣工作台**，采用对标 `muse
 - **底部悬浮胶囊输入框**：
   - 上方按需挂接可关闭的 `引用` 条与待发送附件胶囊。
   - 主体为 `26px` 大圆角单行胶囊（高度随输入自适应，上限 `132px`）：左侧 `+` 添加附件（支持 `⌘V`/`Ctrl+V` 粘贴与拖拽直传）、中间 `消息` 文本域、右侧表情包图标（弹出 Portal 抽屉：搜索 + `常用 / 热门 / 最新` + 懒加载网格，点击即发）与圆形发送钮（流式生成期间原地切换为 `停止`）。
-  - 流式输出遵循 [app-architecture.md](file:///Users/0x33a/workspace/Hato/docs/app-architecture.md) §7.3.3 的 `[SPLIT]` 前缀滑窗机制，零闪烁收敛。
+  - 流式输出遵循 [app-architecture.md](./app-architecture.md) §7.3.3 的 `[SPLIT]` 前缀滑窗机制，零闪烁收敛。
 
 #### B. 次级视图（复用统一骨架）
 - 切换至 `小本本`、`动态`、`设置` 时，中栏切换为统一的 `56px` 吸顶顶栏 + `32px` 工具栏控件，保持控件高度与左右边距严格一致；当右侧状态面板收起时，各视图顶栏右侧同样显示紧凑的 `小鸠` 胶囊作为唯一唤回入口：
