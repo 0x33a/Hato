@@ -41,8 +41,10 @@ jobs:
       - name: Run tests
         run: bun test --timeout 20000 tests/ web/tests/
 
-      - name: Build Web Console
-        run: bun run build:web
+      - name: Build Web Console & App SPA
+        run: |
+          bun run build:web
+          bun run build:app
 
       - name: Check shell scripts syntax
         run: |
