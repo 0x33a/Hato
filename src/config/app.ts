@@ -75,6 +75,21 @@ export const WebConsoleConfigSchema = Type.Object({
   auth_token_env: Type.Optional(Type.String({ minLength: 1 })),
 });
 
+export const AppServerConfigSchema = Type.Object({
+  enabled: Type.Optional(Type.Boolean()),
+  listen: Type.Optional(Type.String({ minLength: 1 })),
+  public_url: Type.Optional(Type.String({ minLength: 1 })),
+  trusted_proxies: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  media_max_upload_mb: Type.Optional(Type.Number({ minimum: 1, maximum: 512 })),
+  event_retention_days: Type.Optional(Type.Number({ minimum: 1, maximum: 365 })),
+  allowed_origins: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  expose_minimal_health: Type.Optional(Type.Boolean()),
+});
+
+export const ConsoleListenerConfigSchema = Type.Object({
+  listen: Type.Optional(Type.String({ minLength: 1 })),
+});
+
 export const ExternalCliPermissionPresetSchema = Type.Union([
   Type.Literal("follow_host"),
   Type.Literal("auto_safe"),
@@ -99,7 +114,12 @@ export const HatoConfigSchema = Type.Object({
   owner: Type.Object({
     canonical_user_id: Type.String({ minLength: 1 }),
     timezone: Type.String({ minLength: 1 }),
-    proactive_channel: Type.Union([Type.Literal("tg"), Type.Literal("qq"), Type.Literal("last_active")]),
+    proactive_channel: Type.Union([
+      Type.Literal("tg"),
+      Type.Literal("qq"),
+      Type.Literal("app"),
+      Type.Literal("last_active"),
+    ]),
     quiet_hours: Type.Object({
       start: Type.String({ pattern: "^\\d{1,2}:\\d{2}$" }),
       end: Type.String({ pattern: "^\\d{1,2}:\\d{2}$" }),
@@ -129,6 +149,8 @@ export const HatoConfigSchema = Type.Object({
       console: Type.Optional(WebConsoleConfigSchema),
     }),
   ),
+  app: Type.Optional(AppServerConfigSchema),
+  console: Type.Optional(ConsoleListenerConfigSchema),
   gateway: Type.Object({
     debounce_ms: Type.Number({ minimum: 0 }),
     retry: Type.Optional(RetryPolicySchema),
@@ -410,7 +432,7 @@ export const HATO_CONFIG_DEFAULTS = {
     console: {
       enabled: true,
       host: "127.0.0.1",
-      port: 3820,
+      port: 3821,
     },
   },
   gateway: {
@@ -553,12 +575,92 @@ export function toConfigGetter<T>(source: T | (() => T)): () => T {
 export function resolveWebConsoleConfig(config: HatoConfig): ResolvedWebConsoleConfig {
   const c = config.web?.console;
   const d = HATO_CONFIG_DEFAULTS.web.console;
+  const listenOverride = config.console?.listen?.trim();
+  const parsedListen = listenOverride ? parseListenAddr(listenOverride) : null;
   return {
     enabled: c?.enabled ?? d.enabled,
-    host: c?.host ?? d.host,
-    port: c?.port ?? d.port,
+    host: parsedListen?.host ?? c?.host ?? d.host,
+    port: parsedListen?.port ?? c?.port ?? d.port,
     authTokenEnv: c?.auth_token_env,
   };
+}
+
+export interface ResolvedAppServerConfig {
+  enabled: boolean;
+  listen: string;
+  host: string;
+  port: number;
+  publicUrl?: string;
+  trustedProxies: string[];
+  mediaMaxUploadMb: number;
+  eventRetentionDays: number;
+  allowedOrigins: string[];
+  exposeMinimalHealth: boolean;
+}
+
+export function parseListenAddr(listen: string): { host: string; port: number } {
+  const raw = listen.trim();
+  if (!raw) throw new Error("Listen address must not be empty");
+
+  let host: string;
+  let portStr: string;
+  if (raw.startsWith("[")) {
+    const closeIdx = raw.indexOf("]:");
+    if (closeIdx === -1) throw new Error(`Invalid IPv6 listen address: ${listen}`);
+    host = raw.slice(1, closeIdx);
+    portStr = raw.slice(closeIdx + 2);
+  } else {
+    const colonIdx = raw.lastIndexOf(":");
+    if (colonIdx === -1) throw new Error(`Invalid listen address (expected host:port): ${listen}`);
+    host = raw.slice(0, colonIdx);
+    portStr = raw.slice(colonIdx + 1);
+  }
+
+  const port = Number(portStr);
+  if (
+    !host ||
+    (host.includes(":") && !raw.startsWith("[")) ||
+    !/^\d+$/.test(portStr) ||
+    !Number.isInteger(port) ||
+    port < 0 ||
+    port > 65535
+  ) {
+    throw new Error(`Invalid listen address: ${listen}`);
+  }
+  return { host, port };
+}
+
+export function resolveAppServerConfig(config: HatoConfig): ResolvedAppServerConfig {
+  const a = config.app;
+  const listen = a?.listen?.trim() || "127.0.0.1:3820";
+  const parsed = parseListenAddr(listen);
+  return {
+    enabled: a?.enabled ?? true,
+    listen,
+    host: parsed.host,
+    port: parsed.port,
+    publicUrl: a?.public_url?.trim() || undefined,
+    trustedProxies: a?.trusted_proxies ? [...a.trusted_proxies] : ["127.0.0.1", "::1"],
+    mediaMaxUploadMb: a?.media_max_upload_mb ?? 50,
+    eventRetentionDays: a?.event_retention_days ?? 30,
+    allowedOrigins: a?.allowed_origins ? [...a.allowed_origins] : [],
+    exposeMinimalHealth: a?.expose_minimal_health ?? false,
+  };
+}
+
+/**
+ * Resolve the externally reachable base URL for pairing QR URIs and client discovery.
+ */
+export function resolveEffectiveAppPublicUrl(
+  appCfg: ResolvedAppServerConfig,
+  override?: string,
+): string {
+  const trimmedOverride = override?.trim();
+  if (trimmedOverride) return trimmedOverride;
+  if (appCfg.publicUrl) return appCfg.publicUrl;
+  const rawHost = appCfg.host === "0.0.0.0" || appCfg.host === "::" ? "127.0.0.1" : appCfg.host;
+  const publicHost = rawHost.includes(":") && !rawHost.startsWith("[") ? `[${rawHost}]` : rawHost;
+  return `http://${publicHost}:${appCfg.port}`;
 }
 
 export interface ResolvedUpdatesConfig {
@@ -1046,6 +1148,14 @@ export function validateHatoConfigObject(parsed: unknown, sourceLabel = "hato co
       .map((err) => `${err.path || "<root>"}: ${err.message}`)
       .join("; ");
     throw new Error(`Invalid Hato config (${sourceLabel}): ${errors}`);
+  }
+  const appListen = parsed.app?.listen?.trim();
+  if (appListen) {
+    parseListenAddr(appListen);
+  }
+  const consoleListen = parsed.console?.listen?.trim();
+  if (consoleListen) {
+    parseListenAddr(consoleListen);
   }
   return parsed;
 }

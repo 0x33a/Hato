@@ -119,7 +119,7 @@ test("ConfirmationService dispatches registered handlers, handles cancel, and fa
     // Button-mode confirm (requireConfirmToken: true) rejects missing or mismatched token
     const req3 = await service.requestConfirm({
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       kind: "custom_op",
       briefTitle: "op3",
       progressNote: "waiting",

@@ -1,4 +1,5 @@
 import { dirname, resolve } from "node:path";
+import type { PublishFeedItemInput } from "../app-sync/omnichannel-projector.js";
 import type { ActorLock } from "../bus/actor-bus.js";
 import { resolveUpdatesConfig, type HatoConfig } from "../config/app.js";
 import type { ModelRegistry } from "../config/models.js";
@@ -27,6 +28,7 @@ export interface SchedulersDeps {
   outboundRouter: OutboundRouter;
   getPersonaRuntime: () => IPersonaRuntime;
   getTelegramAdapter: () => TelegramAdapter | null;
+  publishFeedItem?: (input: PublishFeedItemInput) => void;
 }
 
 export interface SchedulersHandle {
@@ -59,8 +61,10 @@ export function startSchedulers(deps: SchedulersDeps): SchedulersHandle {
     if (!notifyKey || !res.latestTag) return;
     if (repo.getRuntimeSetting("last_notified_update_key") === notifyKey) return;
 
+    const ownerUid = hatoConfig.owner.canonical_user_id;
     const outbound = outboundRouter.resolveOutboundTarget();
-    if (!outbound) return;
+    const hasAppDevice = repo.app.listDevices(ownerUid).length > 0;
+    if (!outbound && !hasAppDevice) return;
     const lines = [
       `Hato 发现新版本 ${res.latestTag}（当前 v${res.currentVersion}，渠道 ${res.channel}）`,
       `发布页: ${res.releaseUrl}`,
@@ -68,7 +72,18 @@ export function startSchedulers(deps: SchedulersDeps): SchedulersHandle {
     if (res.notesPreview) {
       lines.push(`更新摘要:\n${res.notesPreview}`);
     }
-    await outbound.adapter.sendText(outbound.targetId, lines.join("\n"));
+    const text = lines.join("\n");
+    if (outbound) {
+      await outbound.adapter.sendText(outbound.targetId, text);
+    }
+    deps.publishFeedItem?.({
+      canonicalUserId: ownerUid,
+      kind: "update",
+      originChannel: outbound?.channel ?? "app",
+      title: `发现新版本 ${res.latestTag}`,
+      summary: text.slice(0, 240),
+      bodyMd: text,
+    });
     repo.setRuntimeSetting("last_notified_update_key", notifyKey);
   };
 
@@ -108,6 +123,23 @@ export function startSchedulers(deps: SchedulersDeps): SchedulersHandle {
     } catch (err) {
       logWarn("HATO", `${phase} runtime storage cleanup failed: ${summarizeError(err)}`);
     }
+
+    try {
+      const retentionDays = Math.max(1, hatoConfig.app?.event_retention_days ?? 30);
+      const prunedEvents = repo.app.pruneEvents(hatoConfig.owner.canonical_user_id, {
+        maxAgeMs: retentionDays * 86_400_000,
+        maxKeepCount: 50_000,
+      });
+      const prunedTokens = repo.app.pruneExpiredPairingTokens(Date.now());
+      if (prunedEvents > 0 || prunedTokens > 0) {
+        logInfo(
+          "HATO",
+          `pruned ${prunedEvents} expired app event(s) and ${prunedTokens} expired pairing token(s)`,
+        );
+      }
+    } catch (err) {
+      logWarn("HATO", `${phase} app event/token cleanup failed: ${summarizeError(err)}`);
+    }
   };
 
   const updatePeriodicTimer = setInterval(() => {
@@ -127,17 +159,22 @@ export function startSchedulers(deps: SchedulersDeps): SchedulersHandle {
     deliverOpenLoop: async ({ canonicalUserId, notifyChannel, loopId, content }) => {
       const hatoConfig = deps.getConfig();
       const preferred: ChannelName | "last_active" | undefined =
-        notifyChannel === "tg" || notifyChannel === "qq" || notifyChannel === "last_active"
+        notifyChannel === "tg" ||
+        notifyChannel === "qq" ||
+        notifyChannel === "app" ||
+        notifyChannel === "last_active"
           ? notifyChannel
           : undefined;
       const outbound = outboundRouter.resolveOutboundTarget(preferred);
-      if (!outbound) {
+      const hasAppDevice = repo.app.listDevices(canonicalUserId).length > 0;
+      if (!outbound && !hasAppDevice) {
         return "no_outbound";
       }
+      const deliveryChannel: ChannelName = outbound ? outbound.channel : "app";
       let persistedMessageId: string | undefined;
       const bubbles = await deps.getPersonaRuntime().narrateBackgroundEvent({
         canonicalUserId,
-        channel: outbound.channel,
+        channel: deliveryChannel,
         eventSummary: `[主动关怀 ${loopId}] ${content}`,
         promptInstruction: `[系统事件：现在到了主动关怀/跟进时间：${content}。系统已为你附带近期会话摘要与相关记忆，请结合这些上下文，用自然、温暖、不生硬的日常口吻决定是否调用 reply 主动发消息关心或提醒用户（不要提“工单”“open_loop”“系统提醒”等词汇）；如果此刻不适合打扰（例如刚才已经聊过或问题已解决），输出 [NO_REPLY]。上下文已足够时请直接回复，仅在仍明显缺少关键背景时再补充调用 recall_memory 或 search_past_sessions。]`,
         fallbackToSummary: false,
@@ -155,17 +192,30 @@ export function startSchedulers(deps: SchedulersDeps): SchedulersHandle {
       if (nonEmpty.length === 0) {
         return "no_reply";
       }
-      const { deliveredChannel, sentIds } = await deliverProactiveBubblesWithFallback({
-        bubbles: nonEmpty,
-        outbound,
-        delayMsRange: hatoConfig.gateway.bubbles.delay_ms_range,
-        canFallbackToTg: hatoConfig.gateway.qq.fallback_channel === "tg",
-        tgAdapter: deps.getTelegramAdapter(),
-        tgTargetId: outboundRouter.resolveTgTarget(),
-      });
-      if (persistedMessageId && Array.isArray(sentIds) && sentIds.length > 0) {
-        repo.updateMessageDeliveryMapping(persistedMessageId, deliveredChannel, sentIds);
+      let finalChannel: ChannelName = deliveryChannel;
+      if (outbound) {
+        const { deliveredChannel, sentIds } = await deliverProactiveBubblesWithFallback({
+          bubbles: nonEmpty,
+          outbound,
+          delayMsRange: hatoConfig.gateway.bubbles.delay_ms_range,
+          canFallbackToTg: hatoConfig.gateway.qq.fallback_channel === "tg",
+          tgAdapter: deps.getTelegramAdapter(),
+          tgTargetId: outboundRouter.resolveTgTarget(),
+        });
+        finalChannel = deliveredChannel;
+        if (persistedMessageId && Array.isArray(sentIds) && sentIds.length > 0) {
+          repo.updateMessageDeliveryMapping(persistedMessageId, deliveredChannel, sentIds);
+        }
       }
+      deps.publishFeedItem?.({
+        canonicalUserId,
+        kind: "reminder",
+        originChannel: finalChannel,
+        title: "小鸠主动关心",
+        summary: nonEmpty.join("\n").slice(0, 240),
+        bodyMd: nonEmpty.join("\n\n"),
+        ...(persistedMessageId ? { relatedMsgId: persistedMessageId } : {}),
+      });
       return "sent";
     },
   });
@@ -201,36 +251,43 @@ export function startSchedulers(deps: SchedulersDeps): SchedulersHandle {
     onScriptOutput: async ({ name, notifyChannel, exitCode, stdoutTail, stderrTail, signal }) => {
       const hatoConfig = deps.getConfig();
       const preferred: ChannelName | "last_active" | undefined =
-        notifyChannel === "tg" || notifyChannel === "qq" || notifyChannel === "last_active"
+        notifyChannel === "tg" ||
+        notifyChannel === "qq" ||
+        notifyChannel === "app" ||
+        notifyChannel === "last_active"
           ? notifyChannel
           : undefined;
+      const ownerUid = hatoConfig.owner.canonical_user_id;
       const outbound = outboundRouter.resolveOutboundTarget(preferred);
-      if (!outbound) return;
+      const hasAppDevice = repo.app.listDevices(ownerUid).length > 0;
+      if (!outbound && !hasAppDevice) return;
       const body =
         exitCode === 0
           ? stdoutTail.trim()
           : `退出码=${exitCode}\n${(stderrTail || stdoutTail).trim()}`;
       if (!body) return;
       const deliveredText = `[定时脚本: ${name}] ${exitCode === 0 ? "执行输出" : "执行异常"}\n${body}`;
-      let deliveredChannel: "tg" | "qq" = outbound.channel;
+      let deliveredChannel: ChannelName = outbound ? outbound.channel : "app";
       let sentMsgId: string | undefined;
-      try {
-        sentMsgId = await outbound.adapter.sendText(outbound.targetId, deliveredText);
-      } catch (err) {
-        if (signal.aborted) return;
-        const tgAdapter = deps.getTelegramAdapter();
-        const tgTargetId = outboundRouter.resolveTgTarget();
-        if (
-          outbound.channel === "qq" &&
-          hatoConfig.gateway.qq.fallback_channel === "tg" &&
-          tgAdapter &&
-          tgTargetId
-        ) {
-          logWarn("QQ", `script output send failed, falling back to TG: ${summarizeError(err)}`);
-          deliveredChannel = "tg";
-          sentMsgId = await tgAdapter.sendText(tgTargetId, deliveredText);
-        } else {
-          throw err;
+      if (outbound) {
+        try {
+          sentMsgId = await outbound.adapter.sendText(outbound.targetId, deliveredText);
+        } catch (err) {
+          if (signal.aborted) return;
+          const tgAdapter = deps.getTelegramAdapter();
+          const tgTargetId = outboundRouter.resolveTgTarget();
+          if (
+            outbound.channel === "qq" &&
+            hatoConfig.gateway.qq.fallback_channel === "tg" &&
+            tgAdapter &&
+            tgTargetId
+          ) {
+            logWarn("QQ", `script output send failed, falling back to TG: ${summarizeError(err)}`);
+            deliveredChannel = "tg";
+            sentMsgId = await tgAdapter.sendText(tgTargetId, deliveredText);
+          } else {
+            throw err;
+          }
         }
       }
       if (signal.aborted) return;
@@ -240,12 +297,20 @@ export function startSchedulers(deps: SchedulersDeps): SchedulersHandle {
           ? `${deliveredText.slice(0, maxContextChars)}…(truncated)`
           : deliveredText;
       repo.appendRawMessage({
-        canonicalUserId: hatoConfig.owner.canonical_user_id,
+        canonicalUserId: ownerUid,
         channel: deliveredChannel,
         platformMsgId: sentMsgId ?? null,
         role: "executed_event",
         content: persistedContent,
         createdAt: Date.now(),
+      });
+      deps.publishFeedItem?.({
+        canonicalUserId: ownerUid,
+        kind: "briefing",
+        originChannel: deliveredChannel,
+        title: `定时脚本: ${name}`,
+        summary: body.slice(0, 240),
+        bodyMd: deliveredText,
       });
       deps.getPersonaRuntime().refreshTranscriptFromDb();
     },

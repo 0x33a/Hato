@@ -3,6 +3,9 @@
   "version": "0.1.15",
   "private": true,
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "description": "Personal companion & delegated task agent",
   "bin": {
     "hato": "./src/cli/hato.ts"
@@ -14,9 +17,14 @@
     "start": "bun src/main.ts",
     "build:web": "bun run --cwd web build",
     "dev:web": "bun run --cwd web dev",
+    "build:app": "bun run --cwd app build",
+    "dev:app": "bun run --cwd app dev",
+    "tauri:dev": "bun run --cwd app tauri:dev",
+    "tauri:build": "bun run --cwd app tauri:build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck:protocol": "tsc --noEmit -p packages/protocol/tsconfig.json",
     "typecheck:tests": "tsc --noEmit -p tsconfig.tests.json",
-    "test": "bun test --timeout 20000 tests/",
+    "test": "bun test --timeout 20000 tests/ web/tests/",
     "release:pack": "bash scripts/pack-release.sh"
   },
   "dependencies": {
@@ -25,6 +33,7 @@
     "@earendil-works/pi-agent-core": "^1.5.2",
     "@earendil-works/pi-ai": "^1.5.2",
     "@earendil-works/pi-schema": "^1.5.2",
+    "@hato/protocol": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@sinclair/typebox": "^0.34.52",
     "dotenv": "^18.0.10",

@@ -3,11 +3,11 @@ import {
   type TicketSummary,
 } from "./lib/ticket-toasts.js";
 import { browserApi } from "./api/browser.js";
-import { chatApi } from "./api/chat.js";
 import { configApi } from "./api/config.js";
 import { mediaApi } from "./api/media.js";
 import { memoryApi } from "./api/memory.js";
 import { modelsApi } from "./api/models.js";
+import { sessionsApi } from "./api/sessions.js";
 import { systemApi } from "./api/system.js";
 import { ticketsApi } from "./api/tickets.js";
 
@@ -34,7 +34,7 @@ export {
 export const api = {
   ...systemApi,
   ...mediaApi,
-  ...chatApi,
+  ...sessionsApi,
   ...configApi,
   ...modelsApi,
   ...browserApi,

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { basename, extname, resolve } from "node:path";
 import type { HatoConfig } from "../config/app.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
 import { getOptionalSecret } from "../config/secrets.js";
@@ -7,7 +7,7 @@ import type { HatoRepository } from "../db/repo.js";
 import type { TicketCoordinator } from "../dispatch/coordinator.js";
 import type { ConfirmationService } from "../gateway/confirmation.js";
 import { QqOpenApiClient } from "../gateway/qq-client.js";
-import type { ChannelAdapter } from "../gateway/types.js";
+import type { ChannelAdapter, ChannelName, InboundAttachment } from "../gateway/types.js";
 import type { NotebookService } from "../notebook/service.js";
 import type { MarkdownImageRenderer } from "../render/markdown-image.js";
 import { probeTelegramGateway, updateTelegramBotProfile } from "../setup/probe.js";
@@ -29,6 +29,21 @@ export interface OutboundTarget {
   targetId: string;
 }
 
+function inferAttachmentKind(filePath: string): "image" | "file" {
+  const ext = extname(filePath).toLowerCase();
+  return ext === ".png" || ext === ".jpg" || ext === ".jpeg" || ext === ".webp" || ext === ".gif"
+    ? "image"
+    : "file";
+}
+
+function buildLocalAttachment(filePath: string, caption?: string): InboundAttachment {
+  return {
+    kind: inferAttachmentKind(filePath),
+    localPath: filePath,
+    summary: caption?.trim() || basename(filePath),
+  };
+}
+
 export interface PersonaToolHostFactoryDeps {
   getConfig: () => HatoConfig;
   getPersonaRuntime: () => IPersonaRuntime;
@@ -46,7 +61,7 @@ export interface PersonaToolHostFactoryDeps {
   reloadAll: () => Promise<void>;
   setModelSlotThinking?: SetModelSlotThinkingHandlerFn;
   resolveStrictOutboundTarget: (channel: "tg" | "qq") => OutboundTarget | null;
-  resolveOutboundTarget: (preferred?: "tg" | "qq" | "web") => OutboundTarget | null;
+  resolveOutboundTarget: (preferred?: ChannelName) => OutboundTarget | null;
   narrationSentFilesByTarget: Map<string, Set<string>>;
 }
 
@@ -61,10 +76,10 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
     stopTickets: deps.stopTickets,
 
     sensitiveFileConfirm: async (input) => {
-      if (input.channel === "web") {
+      if (input.channel === "app") {
         return {
           ok: false,
-          message: "Web Console 暂不支持直接发送文件附件，请在 Telegram 或 QQ 渠道触发。",
+          message: `出于安全策略，Hato App 通道不支持直接外发敏感 .env 文件（${basename(input.path)}）。请通过 SSH / 运维终端在服务器上安全查看或下载。`,
         };
       }
       const strictTarget = deps.resolveStrictOutboundTarget(input.channel);
@@ -139,23 +154,26 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
         if (!rec) {
           return { ok: false, message: `未找到表情包 ${stickerId}` };
         }
-        if (channel === "web") {
-          if (existsSync(rec.localPath)) {
-            const sent = await deps
-              .getPersonaRuntime()
-              .sendPhotoInActiveTurn(readFileSync(rec.localPath))
-              .catch(() => false);
-            if (sent) {
-              deps.stickerStore.recordUsed(canonicalUserId, rec.id);
-              return {
-                ok: true,
-                message: `已发送表情包 ${rec.id} 到 Web Console`,
-              };
-            }
-          }
+        if (channel === "app") {
+          deps.repo.appendRawMessage({
+            canonicalUserId,
+            channel: "app",
+            role: "assistant",
+            content: "",
+            attachments: [
+              {
+                kind: "sticker",
+                localPath: rec.localPath,
+                summary: rec.caption || basename(rec.localPath),
+              },
+            ],
+            createdAt: Date.now(),
+          });
+          deps.stickerStore.recordUsed(canonicalUserId, rec.id);
+          deps.getPersonaRuntime().refreshTranscriptFromDb();
           return {
-            ok: false,
-            message: `Web Console 当前无活跃图片通道，本地路径为: ${rec.localPath}`,
+            ok: true,
+            message: `已发送表情包 ${rec.id} 到 Hato App`,
           };
         }
         const outbound = strictChannel
@@ -174,6 +192,21 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
         } else {
           return { ok: false, message: `${outbound.channel.toUpperCase()} 网关不支持发送表情包` };
         }
+        deps.repo.appendRawMessage({
+          canonicalUserId,
+          channel: outbound.channel,
+          role: "assistant",
+          content: "",
+          attachments: [
+            {
+              kind: "sticker",
+              localPath: rec.localPath,
+              mimeType: rec.mimeType,
+              summary: rec.caption || basename(rec.localPath),
+            },
+          ],
+          createdAt: Date.now(),
+        });
         deps.stickerStore.recordUsed(canonicalUserId, rec.id);
         return {
           ok: true,
@@ -189,16 +222,15 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
             setNameOrUrl: packUrl,
             onComplete: (summary) => {
               const msg = `贴纸包「${summary.title}」导入完成：新增 ${summary.imported} 张，跳过重复 ${summary.skipped} 张${summary.failed > 0 ? `，失败 ${summary.failed} 张` : ""}。`;
-              if (originChannel === "web") {
+              if (originChannel === "app") {
                 deps.repo.appendRawMessage({
                   canonicalUserId,
-                  channel: "web",
+                  channel: "app",
                   role: "executed_event",
                   content: msg,
                   createdAt: Date.now(),
                 });
                 personaRuntime.refreshTranscriptFromDb();
-                deps.getWebConsoleServer()?.notifyChatHistoryUpdated("sticker_import");
                 return;
               }
               const out = deps.resolveOutboundTarget(originChannel);
@@ -373,10 +405,21 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
     },
 
     sendFile: async ({ channel, strictChannel, path, caption, signal }) => {
-      if (channel === "web") {
+      if (channel === "app") {
+        const ownerUid = deps.getConfig().owner.canonical_user_id;
+        deps.repo.appendRawMessage({
+          canonicalUserId: ownerUid,
+          channel: "app",
+          role: "assistant",
+          content: caption?.trim() || "",
+          attachments: [buildLocalAttachment(path, caption)],
+          createdAt: Date.now(),
+        });
+        deps.narrationSentFilesByTarget.get(`app:${ownerUid}`)?.add(resolve(path));
+        deps.getPersonaRuntime().refreshTranscriptFromDb();
         return {
-          ok: false,
-          message: `Web Console 暂不支持直接发送文件附件，本地路径为: ${path}`,
+          ok: true,
+          message: `已发送文件到 Hato App: ${basename(path)}`,
         };
       }
       const outbound = strictChannel
@@ -389,6 +432,14 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
         };
       }
       await outbound.adapter.sendFile(outbound.targetId, path, basename(path), caption, signal);
+      deps.repo.appendRawMessage({
+        canonicalUserId: deps.getConfig().owner.canonical_user_id,
+        channel: outbound.channel,
+        role: "assistant",
+        content: caption?.trim() || "",
+        attachments: [buildLocalAttachment(path, caption)],
+        createdAt: Date.now(),
+      });
       deps.narrationSentFilesByTarget.get(`${outbound.channel}:${outbound.targetId}`)?.add(resolve(path));
       return {
         ok: true,
@@ -398,29 +449,27 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
 
     sendMessage: async ({ canonicalUserId, channel, text, filePath, caption, signal }) => {
       const trimmedText = text?.trim();
-      if (channel === "web") {
-        if (trimmedText) {
+      if (channel === "app") {
+        const attachments = filePath ? [buildLocalAttachment(filePath, caption)] : undefined;
+        if (trimmedText || attachments) {
           deps.repo.appendRawMessage({
             canonicalUserId,
-            channel: "web",
+            channel: "app",
             role: "assistant",
-            content: trimmedText,
+            content: trimmedText ?? caption?.trim() ?? "",
+            ...(attachments ? { attachments } : {}),
             createdAt: Date.now(),
           });
+          if (filePath) {
+            deps.narrationSentFilesByTarget.get(`app:${canonicalUserId}`)?.add(resolve(filePath));
+          }
           deps.getPersonaRuntime().refreshTranscriptFromDb();
-          deps.getWebConsoleServer()?.notifyChatHistoryUpdated("send_message");
-        }
-        if (filePath && !trimmedText) {
-          return {
-            ok: false,
-            message: `Web Console 暂不支持直接发送文件附件，本地路径为: ${filePath}`,
-          };
         }
         return {
           ok: true,
           message: filePath
-            ? `已将文本消息写入 Web 控制台（文件附件请取本地路径: ${filePath}）`
-            : "已发送消息到 Web 控制台",
+            ? `已发送消息及文件到 Hato App: ${basename(filePath)}`
+            : "已发送消息到 Hato App",
         };
       }
 
@@ -449,6 +498,16 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
           .get(`${outbound.channel}:${outbound.targetId}`)
           ?.add(resolve(filePath));
         sentParts.push(`文件 ${basename(filePath)}`);
+      }
+      if (trimmedText || filePath) {
+        deps.repo.appendRawMessage({
+          canonicalUserId,
+          channel: outbound.channel,
+          role: "assistant",
+          content: trimmedText ?? caption?.trim() ?? "",
+          ...(filePath ? { attachments: [buildLocalAttachment(filePath, caption)] } : {}),
+          createdAt: Date.now(),
+        });
       }
 
       return {

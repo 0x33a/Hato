@@ -15,23 +15,31 @@ export function resolveImOutboundTarget(params: {
   preferredChannel?: ChannelName | "last_active";
   hatoConfig: HatoConfig;
   lastActiveImChannel?: HomeChannelPlatform | null;
+  lastActiveChannel?: ChannelName | null;
   tg: { adapter: ChannelAdapter | null; targetId: string | null };
   qq: { adapter: ChannelAdapter | null; targetId: string | null; online?: boolean };
 }): { channel: "tg" | "qq"; adapter: ChannelAdapter; targetId: string } | null {
-  const { preferredChannel, hatoConfig, lastActiveImChannel, tg, qq } = params;
+  const { preferredChannel, hatoConfig, lastActiveImChannel, lastActiveChannel, tg, qq } = params;
   const allowFallbackFromQq = hatoConfig.gateway.qq.fallback_channel === "tg";
+  const resolvedLastActive = lastActiveChannel ?? lastActiveImChannel ?? undefined;
 
   let effectivePreferred: HomeChannelPlatform | undefined;
-  if (preferredChannel === "tg" || preferredChannel === "qq") {
+  if (preferredChannel === "app") {
+    return null;
+  } else if (preferredChannel === "tg" || preferredChannel === "qq") {
     effectivePreferred = preferredChannel;
   } else if (preferredChannel === "last_active") {
-    effectivePreferred = lastActiveImChannel ?? undefined;
+    if (resolvedLastActive === "app") return null;
+    effectivePreferred = resolvedLastActive;
   } else {
     const configured = hatoConfig.owner.proactive_channel;
-    if (configured === "tg" || configured === "qq") {
+    if (configured === "app") {
+      return null;
+    } else if (configured === "tg" || configured === "qq") {
       effectivePreferred = configured;
     } else {
-      effectivePreferred = lastActiveImChannel ?? undefined;
+      if (resolvedLastActive === "app") return null;
+      effectivePreferred = resolvedLastActive;
     }
   }
 

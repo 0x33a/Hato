@@ -1,6 +1,7 @@
 import type {
-  SlotView,
-} from "./types-config.js";
+  SharedAppPairedDeviceRecord,
+  SharedAppPairingCodeResponse,
+} from "../../../src/contracts/console-api.js";
 import type {
   ConfirmActionOutcome,
   TicketAbortOutcome,
@@ -72,35 +73,19 @@ export interface ChatSessionRecord {
   createdAt: number;
 }
 
-export interface ChatHistoryResponse {
+export interface SessionMessagesResponse {
   ok: boolean;
   canonicalUserId: string;
-  readonly?: boolean;
+  readonly: true;
   session?: ChatSessionRecord | null;
   summaryText: string;
   compactedUntilTs: number;
-  pendingTakeover: boolean;
   messages: StoredMessageRecord[];
-  slots: SlotView[];
-  availableModels: string[];
 }
 
-export interface TurnTelemetry {
-  latencyMs: number;
-  ttftMs?: number;
-  cacheHitRate?: number;
-  tps?: number;
-  toolCalls: string[];
-}
+export type AppPairingCodeResponse = SharedAppPairingCodeResponse;
 
-export type ChatSseEvent =
-  | { type: "slash_reply"; text: string }
-  | { type: "early_bubbles"; bubbles: string[] }
-  | { type: "photo"; dataUrl: string; caption?: string }
-  | { type: "assistant_bubbles"; bubbles: string[]; telemetry: TurnTelemetry }
-  | { type: "aborted"; turnId?: string; queued?: boolean }
-  | { type: "done"; pendingTakeover: boolean }
-  | { type: "error"; message: string };
+export type AppPairedDeviceRecord = SharedAppPairedDeviceRecord;
 
 export interface BrowserTabInfo {
   index: number;

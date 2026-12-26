@@ -1,5 +1,7 @@
 import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { AppEventHub } from "./app-sync/event-hub.js";
+import { LiveTurnBridge } from "./app-sync/live-turn-bridge.js";
 import {
   createHotZoneCompaction,
   createTicketStopper,
@@ -14,6 +16,7 @@ import { BrowserRuntime } from "./browser/runtime.js";
 import {
   assertAgyPersonaCompliance,
   loadHatoConfig,
+  resolveAppServerConfig,
   resolvePersonaLoopConfig,
   resolveWebBrowserConfig,
   type HatoConfig,
@@ -22,6 +25,8 @@ import { loadMcpConfig, type McpConfig } from "./config/mcp.js";
 import { ModelRegistry } from "./config/models.js";
 import { ScopedProxyRouter } from "./config/proxy.js";
 import { loadSecretEnv } from "./config/secrets.js";
+import { resolvePackageRoot } from "./version.js";
+import { isSensitiveEnvFilePath } from "./utils/sensitive-path.js";
 import { augmentPathWithUserBins, ensureHatoHomeConfig, resolveSystemHomeDir } from "./config/paths.js";
 import { ConfigMutationService } from "./config/mutation.js";
 import {
@@ -69,6 +74,9 @@ import {
   setLogTimezone,
   summarizeError,
 } from "./utils/logger.js";
+import { AppServer } from "./server/app-server.js";
+import { loadOrCreateServerIdentity } from "./server/pqc-identity.js";
+import { readCurrentHatoVersion } from "./utils/update-check.js";
 import { WebConsoleServer } from "./web-console/server.js";
 import { workerActivityHub } from "./worker/activity-stream.js";
 import { WorkerDispatcher } from "./worker/backend.js";
@@ -135,6 +143,12 @@ async function main(): Promise<void> {
   let tgAdapter: TelegramAdapter | null = null;
   let qqAdapter: QqAdapter | null = null;
   let webConsoleServer: WebConsoleServer | null = null;
+  let appServer: AppServer | null = null;
+  const serverIdentity = loadOrCreateServerIdentity(
+    join(dirname(resolve(hatoConfig.paths.sqlite)), "server-identity.key"),
+  );
+  const appEventHub = new AppEventHub(repo.app);
+  const liveTurnBridge = new LiveTurnBridge();
   const outboundRouter = createOutboundRouter({
     getConfig: () => hatoConfig,
     getTelegramAdapter: () => tgAdapter,
@@ -288,20 +302,25 @@ async function main(): Promise<void> {
     caption?: string;
     text?: string;
   }>("send_env_file", async (canonicalUserId, payload) => {
-    if (payload.channel === "web") {
-      if (payload.text?.trim()) {
-        repo.appendRawMessage({
-          canonicalUserId,
-          channel: "web",
-          role: "assistant",
-          content: payload.text.trim(),
-          createdAt: Date.now(),
-        });
-        personaRuntime.refreshTranscriptFromDb();
-      }
+    if (!isSensitiveEnvFilePath(payload.path)) {
       return {
         ok: false,
-        message: `Web Console 暂不支持直接发送文件附件，本地路径为: ${payload.path}`,
+        message: `已拦截非 .env 敏感文件外发: ${basename(payload.path)}`,
+      };
+    }
+    if (payload.channel === "app") {
+      // Never persist live .env path into raw_messages.attachments or app_media (1-year cache + omnichannel sync).
+      repo.appendRawMessage({
+        canonicalUserId,
+        channel: "app",
+        role: "assistant",
+        content: `[安全策略] 已阻止将实时 .env 文件 (${basename(payload.path)}) 写入 App 媒体缓存与多端同步；请直接在宿主机查看。`,
+        createdAt: Date.now(),
+      });
+      personaRuntime.refreshTranscriptFromDb();
+      return {
+        ok: false,
+        message: `出于安全隔离策略，禁止将实时 .env 文件同步进 Hato App 媒体库: ${basename(payload.path)}`,
       };
     }
     const outbound = outboundRouter.resolveStrictOutboundTarget(payload.channel);
@@ -326,6 +345,17 @@ async function main(): Promise<void> {
       basename(payload.path),
       payload.caption,
     );
+    // Record redacted summary without attaching live .env localPath (prevents omnichannel App sync & immutable caching).
+    const redactedNote = `[已向 ${outbound.channel.toUpperCase()} 发送敏感文件: ${basename(payload.path)}]`;
+    const summaryText = payload.text?.trim() || payload.caption?.trim();
+    repo.appendRawMessage({
+      canonicalUserId,
+      channel: outbound.channel,
+      role: "assistant",
+      content: summaryText ? `${summaryText}\n${redactedNote}` : redactedNote,
+      createdAt: Date.now(),
+    });
+    personaRuntime.refreshTranscriptFromDb();
     return {
       ok: true,
       message: `已发送敏感文件到 ${outbound.channel.toUpperCase()}: ${basename(payload.path)}`,
@@ -373,6 +403,8 @@ async function main(): Promise<void> {
     ticketCoordinator,
     stickerService,
     memoryCurator,
+    liveTurnBridge,
+    dataDir: dirname(resolve(hatoConfig.paths.sqlite)),
   });
 
   let gateways: GatewaysController | null = null;
@@ -516,6 +548,10 @@ async function main(): Promise<void> {
     confirmationService,
     outboundRouter,
     narrationSentFilesByTarget,
+    dataDir: dirname(resolve(hatoConfig.paths.sqlite)),
+    publishFeedItem: (input) => {
+      appServer?.getProjector()?.publishFeedItem(input);
+    },
   });
 
   if (hatoConfig.gateway.telegram.enabled) {
@@ -641,8 +677,6 @@ async function main(): Promise<void> {
       logInfo("HATO", `updated default proactive_channel=${proactiveChannel} via Web Console`);
       return { ok: true, proactiveChannel };
     },
-    tryHandleConfirmText: (canonicalUserId, text) =>
-      confirmationService.tryHandleConfirmText(canonicalUserId, text),
     onExternalEvent: async (evt) => {
       await bus.emit({
         type: "external_event",
@@ -655,8 +689,83 @@ async function main(): Promise<void> {
         occurredAtMs: Date.now(),
       });
     },
+    getServerIdentity: () => serverIdentity,
+    isAppDeviceOnline: (deviceId) => appServer?.isDeviceOnline(deviceId) ?? false,
+    revokeAppDevice: (deviceId) => appServer?.revokeDevice(deviceId) ?? repo.app.revokeDevice(deviceId),
   });
   await webConsoleServer.start();
+
+  const appServerCfg = resolveAppServerConfig(hatoConfig);
+  const consoleBound = webConsoleServer.getAddress();
+  if (appServerCfg.enabled) {
+    const normBindHost = (h: string): string => {
+      const clean = h.trim().toLowerCase().replace(/^\[|\]$/g, "");
+      if (clean === "localhost" || clean === "127.0.0.1" || clean === "::1") return "loopback";
+      if (clean === "0.0.0.0" || clean === "::") return "any";
+      return clean;
+    };
+    const collidesWithConsole =
+      consoleBound &&
+      appServerCfg.port !== 0 &&
+      consoleBound.port === appServerCfg.port &&
+      (normBindHost(consoleBound.host) === normBindHost(appServerCfg.host) ||
+        normBindHost(consoleBound.host) === "any" ||
+        normBindHost(appServerCfg.host) === "any");
+    if (collidesWithConsole) {
+      throw new Error(
+        `App Listener (${appServerCfg.host}:${appServerCfg.port}) collides with Console Listener (${consoleBound.host}:${consoleBound.port}). Run scripts/migrate-app-v1.ts --config <path> or set [web.console] port = 3821 in hato.toml.`,
+      );
+    } else {
+      appServer = new AppServer({
+        host: appServerCfg.host,
+        port: appServerCfg.port,
+        serverVersion: readCurrentHatoVersion(),
+        canonicalUserId: hatoConfig.owner.canonical_user_id,
+        companionName: "小鸠",
+        trustedProxies: appServerCfg.trustedProxies,
+        allowedOrigins: appServerCfg.allowedOrigins,
+        exposeMinimalHealth: appServerCfg.exposeMinimalHealth,
+        appDistDir: resolve(resolvePackageRoot(import.meta.url), "app/dist"),
+        appRepo: repo.app,
+        eventHub: appEventHub,
+        liveTurnBridge,
+        serverIdentity,
+        mediaMaxUploadMb: appServerCfg.mediaMaxUploadMb,
+        business: {
+          getConfig: () => hatoConfig,
+          repo,
+          actorLock,
+          getPersonaRuntime: () => personaRuntime,
+          compactionManager,
+          getTicketCoordinator: () => ticketCoordinator,
+          getStickerService: () => stickerService,
+          getNotebookService: () => notebookService,
+          tryHandleConfirmText: (canonicalUserId, text) =>
+            confirmationService.tryHandleConfirmText(canonicalUserId, text),
+          onConfirmActionDetailed: (ticketId, approved, confirmToken, options) =>
+            confirmationService.handleConfirmActionDetailed(ticketId, approved, {
+              confirmToken,
+              requireConfirmToken: options?.requireConfirmToken,
+            }),
+          stopTicket: async (uid, ticketId) => {
+            const ticket = repo.getTicket(ticketId);
+            if (!ticket || ticket.canonicalUserId !== uid) {
+              return { outcome: "not_found", message: "工单不存在" };
+            }
+            const res = await ticketCoordinator.abortTicketDetailed(ticketId);
+            return { outcome: res.outcome, message: res.message };
+          },
+          dataDir: dirname(resolve(hatoConfig.paths.sqlite)),
+        },
+        getPendingTakeover: () => browserRuntime.isPendingTakeover(),
+        onSecurityAlert: (evt) => {
+          logInfo("APP-SECURITY", `${evt.kind} ip=${evt.clientIp}${evt.deviceId ? ` device=${evt.deviceId}` : ""}`);
+        },
+      });
+      appServer.start();
+      logInfo("APP", `App Listener started on ${appServer.url}`);
+    }
+  }
 
   const schedulers = startSchedulers({
     getConfig: () => hatoConfig,
@@ -667,6 +776,9 @@ async function main(): Promise<void> {
     outboundRouter,
     getPersonaRuntime: () => personaRuntime,
     getTelegramAdapter: () => tgAdapter,
+    publishFeedItem: (input) => {
+      appServer?.getProjector()?.publishFeedItem(input);
+    },
   });
 
   let shuttingDown = false;
@@ -691,6 +803,7 @@ async function main(): Promise<void> {
     debouncer.dispose();
     await runShutdownStep("proactiveCareScheduler", () => schedulers.proactiveCareScheduler.dispose());
     await runShutdownStep("scriptScheduler", () => schedulers.scriptScheduler.dispose());
+    await runShutdownStep("appServer", () => appServer?.stop());
     await runShutdownStep("webConsoleServer", () => webConsoleServer?.stop());
     await runShutdownStep("tgAdapter", () => tgAdapter?.stop());
     await runShutdownStep("qqAdapter", () => qqAdapter?.stop());

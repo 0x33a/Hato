@@ -13,7 +13,7 @@ import { ScopedProxyRouter } from "../src/config/proxy.js";
 import { openDatabase } from "../src/db/client.js";
 import { HatoRepository } from "../src/db/repo.js";
 import { memorySyncRecords } from "../src/db/schema.js";
-import { WebChatGateway } from "../src/gateway/web.js";
+import { handleGetSessionMessages } from "../src/web-console/home-routes.js";
 import { ActorLock } from "../src/bus/actor-bus.js";
 import { CompactionManager } from "../src/memory/compaction.js";
 import { MemoryCurator } from "../src/memory/curator.js";
@@ -538,7 +538,7 @@ test("Issue 3a: same-millisecond compaction boundary preserves hot messages acro
     const a = repo.appendRawMessage({
       id: "msg_1_a",
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "user",
       content: "a@1000",
       createdAt: 1000,
@@ -546,7 +546,7 @@ test("Issue 3a: same-millisecond compaction boundary preserves hot messages acro
     const b = repo.appendRawMessage({
       id: "msg_2_b",
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "assistant",
       content: "b@2000",
       createdAt: 2000,
@@ -554,7 +554,7 @@ test("Issue 3a: same-millisecond compaction boundary preserves hot messages acro
     const c = repo.appendRawMessage({
       id: "msg_3_c",
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "user",
       content: "c@2000",
       createdAt: 2000,
@@ -562,7 +562,7 @@ test("Issue 3a: same-millisecond compaction boundary preserves hot messages acro
     const d = repo.appendRawMessage({
       id: "msg_4_d",
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "assistant",
       content: "d@3000",
       createdAt: 3000,
@@ -594,26 +594,21 @@ test("Issue 3a: same-millisecond compaction boundary preserves hot messages acro
     assert.equal((hydrated[1] as { id?: string }).id, c.id);
     assert.equal((hydrated[2] as { id?: string }).id, d.id);
 
-    // WebGateway.handleHistory
+    // handleGetSessionMessages (read-only Console diagnostic view)
     let sentPayload: Record<string, unknown> | null = null;
-    const webGateway = new WebChatGateway({
-      getRepo: () => repo,
-      getOwnerUserId: () => "owner",
-      getTimezone: () => "UTC",
-      getBubbleConfig: () => ({ enabled: false, maxPerTurn: 1, delimiter: "\n" }),
-      isPendingTakeover: () => false,
-      getSlotViews: () => [],
-      getAvailableModels: () => [],
-      splitBubbles: (text) => [text],
-      readJsonBody: async () => ({}),
-      sendJson: (_res, _status, data) => {
-        sentPayload = data as Record<string, unknown>;
+    handleGetSessionMessages(
+      {
+        getConfig: () => ({ owner: { canonical_user_id: "owner" } }) as never,
+        getRepo: () => repo,
       },
-      trySlashCommand: async () => null,
-      handleChatTurn: async () => {},
-    });
-
-    await webGateway.handleHistory(new URL("http://localhost/api/history"), {} as never);
+      null,
+      {
+        writeHead: () => {},
+        end: (chunk?: string) => {
+          sentPayload = JSON.parse(String(chunk ?? "{}")) as Record<string, unknown>;
+        },
+      } as never,
+    );
     const webMsgs = (sentPayload as { messages: Array<{ id: string }> } | null)?.messages ?? [];
     assert.deepEqual(
       webMsgs.map((m) => m.id),
@@ -632,7 +627,7 @@ test("Issue 3b: /new reset excludes all messages at or before cutoff timestamp (
     repo.appendRawMessage({
       id: "msg_1_reset",
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "user",
       content: "old 1",
       createdAt: 5000,
@@ -640,7 +635,7 @@ test("Issue 3b: /new reset excludes all messages at or before cutoff timestamp (
     repo.appendRawMessage({
       id: "msg_2_reset",
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "assistant",
       content: "old 2",
       createdAt: 5000,
@@ -661,7 +656,7 @@ test("Issue 3b: /new reset excludes all messages at or before cutoff timestamp (
     const newer = repo.appendRawMessage({
       id: "msg_3_new",
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "user",
       content: "new 1",
       createdAt: 5001,
@@ -684,7 +679,7 @@ test("Issue 3c: existing /new reset boundary with non-null compactedUntilMsgId s
     const a = repo.appendRawMessage({
       id: "msg_1_legacy",
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "user",
       content: "archived 1",
       createdAt: 6000,
@@ -692,7 +687,7 @@ test("Issue 3c: existing /new reset boundary with non-null compactedUntilMsgId s
     repo.appendRawMessage({
       id: "msg_2_legacy",
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "assistant",
       content: "archived 2",
       createdAt: 6000,
@@ -745,7 +740,7 @@ test("Issue 4a: /forget rejects mismatched endpoint for same provider after rest
     env.repo.appendRawMessage({
       id: "msg_ep_1",
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "user",
       content: "我在实例 A 存了一条记忆",
       createdAt: 10_000,

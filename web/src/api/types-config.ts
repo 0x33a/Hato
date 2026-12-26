@@ -205,7 +205,9 @@ export interface SaveConfigResponse {
 }
 
 export type HomeChannelPlatform = "tg" | "qq";
-export type ProactiveChannelOption = "tg" | "qq" | "last_active";
+import type { SharedProactiveChannelOption } from "../../../src/contracts/console-api.js";
+
+export type ProactiveChannelOption = SharedProactiveChannelOption;
 
 export interface PlatformHomeBinding {
   bound: boolean;

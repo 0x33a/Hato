@@ -37,16 +37,26 @@ export function persistUserInboundBatch(
     replyToText: batch.replyToText,
   });
 
-  const savedUserMsg = repo.appendRawMessage({
-    canonicalUserId: batch.canonicalUserId,
-    channel: batch.originChannel,
-    platformMsgId: formatInboundBatchPlatformMsgId(batch),
-    replyToId: replyPlan.replyToId,
-    role: "user",
-    content: replyPlan.content,
-    attachments: batch.attachments,
-    createdAt: userCreatedAt,
-  });
+  const platformMsgId = formatInboundBatchPlatformMsgId(batch);
+  const existingAppMsg =
+    batch.originChannel === "app" && platformMsgId
+      ? repo.findMessageByPlatformId("app", platformMsgId)
+      : null;
+  const savedUserMsg =
+    existingAppMsg &&
+    existingAppMsg.canonicalUserId === batch.canonicalUserId &&
+    existingAppMsg.role === "user"
+      ? existingAppMsg
+      : repo.appendRawMessage({
+          canonicalUserId: batch.canonicalUserId,
+          channel: batch.originChannel,
+          platformMsgId,
+          replyToId: replyPlan.replyToId,
+          role: "user",
+          content: replyPlan.content,
+          attachments: batch.attachments,
+          createdAt: userCreatedAt,
+        });
   repo.resolveFiredOpenLoopsOnUserReply(batch.canonicalUserId);
   return { savedUserMsg, wmState };
 }

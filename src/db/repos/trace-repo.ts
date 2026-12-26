@@ -162,7 +162,7 @@ export class TraceRepo {
       outbound: number;
       last24h: number;
       hotCount: number;
-      byChannel: { tg: number; qq: number; web: number };
+      byChannel: { tg: number; qq: number; app: number };
     };
     tickets: {
       total: number;
@@ -191,14 +191,14 @@ export class TraceRepo {
     let inbound = 0;
     let outbound = 0;
     let last24hMsgs = 0;
-    const byChannel = { tg: 0, qq: 0, web: 0 };
+    const byChannel = { tg: 0, qq: 0, app: 0 };
     for (const r of msgRows) {
       if (r.role === "user") inbound++;
       else if (r.role === "assistant") outbound++;
       if (r.createdAt >= cutoff24h) last24hMsgs++;
       if (r.channel === "tg") byChannel.tg++;
       else if (r.channel === "qq") byChannel.qq++;
-      else if (r.channel === "web") byChannel.web++;
+      else if (r.channel === "app") byChannel.app++;
     }
 
     const wm = this.messages.getWorkingMemory(canonicalUserId);

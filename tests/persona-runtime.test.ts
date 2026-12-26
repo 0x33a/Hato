@@ -1421,7 +1421,7 @@ hindsight_llm = "faux-provider/faux-persona-1"
       () =>
         runtime.handleUserBatch({
           canonicalUserId: "owner",
-          originChannel: "web",
+          originChannel: "app",
           originPlatformUserId: "owner",
           platformMsgIds: ["m_err_1"],
           latestPlatformMsgId: "m_err_1",

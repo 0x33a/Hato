@@ -522,9 +522,10 @@ export async function promptFullOwnerPathsStep(baseConfig: HatoConfig): Promise<
         { value: "last_active", label: "last_active（跟随最近活跃平台，推荐）" },
         { value: "tg", label: "tg（固定推送到 Telegram）" },
         { value: "qq", label: "qq（固定推送到 QQ）" },
+        { value: "app", label: "app（仅推送到 Hato App）" },
       ],
     }),
-  ) as "tg" | "qq" | "last_active";
+  ) as "tg" | "qq" | "app" | "last_active";
 
   const customizePaths = guardCancel(
     await p.confirm({

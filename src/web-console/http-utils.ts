@@ -69,8 +69,37 @@ export function validateRequestOriginAndHost(
   req: IncomingMessage,
   method: string,
   consoleHost: string,
+  requireStrictLoopback = false,
 ): { ok: true } | { ok: false; error: string } {
   const hostHeader = typeof req.headers.host === "string" ? req.headers.host.trim() : "";
+
+  if (requireStrictLoopback && isLoopbackHost(consoleHost)) {
+    if (!hostHeader) {
+      return { ok: false, error: "Forbidden: missing Host header in anonymous loopback mode" };
+    }
+    const remoteAddr = req.socket?.remoteAddress;
+    if (remoteAddr) {
+      const cleanRemote = remoteAddr.replace(/^::ffff:/i, "").trim();
+      if (!isLoopbackHost(cleanRemote)) {
+        return { ok: false, error: `Forbidden non-loopback peer "${remoteAddr}"` };
+      }
+    }
+    for (const hdr of [
+      "x-forwarded-for",
+      "forwarded",
+      "x-real-ip",
+      "cf-connecting-ip",
+      "x-forwarded-host",
+      "x-forwarded-proto",
+    ]) {
+      if (req.headers[hdr]) {
+        return {
+          ok: false,
+          error: `Forbidden proxied request (${hdr}) in anonymous loopback mode; configure [web.console] auth_token_env`,
+        };
+      }
+    }
+  }
 
   // DNS rebinding defense when bound to loopback: reject unexpected Host headers.
   if (hostHeader && isLoopbackHost(consoleHost)) {

@@ -1,11 +1,13 @@
+import { resolveOrRegisterLocalMedia } from "../app-sync/mappers.js";
 import type { ChannelName, HomeChannelPlatform, InboundAttachment } from "../gateway/types.js";
 import type { TraceStepRecord } from "../stats/metrics.js";
 import type { HatoDb } from "./client.js";
+import { AppRepo } from "./repos/app-repo.js";
 import { MemoryRepo } from "./repos/memory-repo.js";
-import { MessageRepo } from "./repos/message-repo.js";
+import { MessageRepo, type RawMessageChangeEvent } from "./repos/message-repo.js";
 import { OpenLoopRepo } from "./repos/open-loop-repo.js";
 import { SettingsRepo } from "./repos/settings-repo.js";
-import { TicketRepo } from "./repos/ticket-repo.js";
+import { TicketRepo, type TicketChangeEvent } from "./repos/ticket-repo.js";
 import { TraceRepo } from "./repos/trace-repo.js";
 import type {
   ActiveTicketsCursor,
@@ -40,11 +42,20 @@ export {
   type WorkingMemoryState,
 } from "./repos/types.js";
 
+export {
+  AppRepo,
+  type AppDeviceRecord,
+  type AppEventRecord,
+  type AppFeedItemRecord,
+  type AppMediaRecord,
+  type AppPairingTokenRecord,
+  type ConsumePairingResult,
+} from "./repos/app-repo.js";
 export { MemoryRepo } from "./repos/memory-repo.js";
-export { MessageRepo } from "./repos/message-repo.js";
+export { MessageRepo, type RawMessageChangeEvent } from "./repos/message-repo.js";
 export { OpenLoopRepo } from "./repos/open-loop-repo.js";
 export { SettingsRepo } from "./repos/settings-repo.js";
-export { TicketRepo } from "./repos/ticket-repo.js";
+export { TicketRepo, type TicketChangeEvent } from "./repos/ticket-repo.js";
 export { TraceRepo } from "./repos/trace-repo.js";
 
 /**
@@ -52,6 +63,7 @@ export { TraceRepo } from "./repos/trace-repo.js";
  * `openLoops`, `memory`, `traces`, `settings`) while preserving backwards-compatible methods.
  */
 export class HatoRepository {
+  readonly app: AppRepo;
   readonly settings: SettingsRepo;
   readonly tickets: TicketRepo;
   readonly openLoops: OpenLoopRepo;
@@ -60,14 +72,50 @@ export class HatoRepository {
   readonly memory: MemoryRepo;
 
   constructor(private readonly db: HatoDb) {
+    this.app = new AppRepo(this.db);
     this.settings = new SettingsRepo(this.db);
-    this.tickets = new TicketRepo(this.db);
+    const prepareAttachments = ({
+      canonicalUserId,
+      messageId,
+      attachments,
+    }: {
+      canonicalUserId: string;
+      messageId: string;
+      attachments: InboundAttachment[];
+    }) =>
+      attachments.map((att) => {
+        if (att.mediaId || !att.localPath?.trim()) return att;
+        const ref = resolveOrRegisterLocalMedia(this.app, canonicalUserId, {
+          sourceType: "message",
+          sourceId: messageId,
+          localPath: att.localPath,
+          kind: att.kind === "sticker" ? "sticker" : undefined,
+          filename: att.filename,
+          mimeType: att.mimeType,
+        });
+        return ref ? { ...att, mediaId: ref.media_id } : att;
+      });
     this.openLoops = new OpenLoopRepo(this.db);
-    this.messages = new MessageRepo(this.db, this.settings, (uid) =>
-      this.traces.getLatestTurnTrace(uid),
+    this.messages = new MessageRepo(
+      this.db,
+      this.settings,
+      (uid) => this.traces.getLatestTurnTrace(uid),
+      prepareAttachments,
     );
+    this.tickets = new TicketRepo(this.db, {
+      prepareAttachments,
+      notifyMessageCreated: (record) => this.messages.notifyMessageChange({ kind: "created", record }),
+    });
     this.traces = new TraceRepo(this.db, this.messages, this.tickets);
     this.memory = new MemoryRepo(this.db, this.settings, this.messages);
+  }
+
+  subscribeMessageChange(listener: (ev: RawMessageChangeEvent) => void): () => void {
+    return this.messages.subscribeMessageChange(listener);
+  }
+
+  subscribeTicketChange(listener: (ev: TicketChangeEvent) => void): () => void {
+    return this.tickets.subscribeTicketChange(listener);
   }
 
   subscribeTurnTrace(listener: (info: TurnTraceInsertedEvent) => void): () => void {
@@ -471,6 +519,17 @@ export class HatoRepository {
 
   getLastActiveImChannel(canonicalUserId: string): HomeChannelPlatform | null {
     return this.messages.getLastActiveImChannel(canonicalUserId);
+  }
+
+  getLastActiveChannel(canonicalUserId: string): ChannelName | null {
+    return this.messages.getLastActiveChannel(canonicalUserId);
+  }
+
+  listUnifiedTimeline(
+    canonicalUserId: string,
+    opts?: { beforeId?: string; limit?: number; channel?: ChannelName },
+  ): { messages: RawMessageRecord[]; hasMore: boolean; nextBeforeId: string | null } {
+    return this.messages.listUnifiedTimeline(canonicalUserId, opts);
   }
 
   failStaleInFlightTickets(reason = "服务重启，中断未完成的后台任务"): number {

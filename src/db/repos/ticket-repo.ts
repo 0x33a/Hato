@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, lt, lte, or, type SQL } from "drizzle-orm";
 import type { ChannelName, InboundAttachment } from "../../gateway/types.js";
+import { logWarn, summarizeError } from "../../utils/logger.js";
 import type { HatoDb } from "../client.js";
 import { rawMessages, runtimeSettings, tickets } from "../schema.js";
 import {
@@ -9,11 +10,46 @@ import {
   type RawMessageRecord,
 } from "./types.js";
 
+export type TicketChangeEvent = {
+  kind: "created" | "updated";
+  ticket: typeof tickets.$inferSelect & { revision: number };
+  previousStatus?: string;
+};
+
 /**
  * Manages background delegation / confirmation tickets and monotonic ticket revision counters.
  */
 export class TicketRepo {
-  constructor(private readonly db: HatoDb) {}
+  private readonly ticketListeners = new Set<(ev: TicketChangeEvent) => void>();
+
+  constructor(
+    private readonly db: HatoDb,
+    private readonly replyMessageHooks?: {
+      prepareAttachments?: (params: {
+        canonicalUserId: string;
+        messageId: string;
+        attachments: InboundAttachment[];
+      }) => InboundAttachment[];
+      notifyMessageCreated?: (record: RawMessageRecord) => void;
+    },
+  ) {}
+
+  subscribeTicketChange(listener: (ev: TicketChangeEvent) => void): () => void {
+    this.ticketListeners.add(listener);
+    return () => {
+      this.ticketListeners.delete(listener);
+    };
+  }
+
+  private notifyTicketChange(ev: TicketChangeEvent): void {
+    for (const listener of this.ticketListeners) {
+      try {
+        listener(ev);
+      } catch (err) {
+        logWarn("DB", `ticket change listener failed: ${summarizeError(err)}`);
+      }
+    }
+  }
 
   private ticketRevisionKey(ticketId: string): string {
     return `ticket_revision:${ticketId}`;
@@ -203,6 +239,7 @@ export class TicketRepo {
     maxLookbackMsgId?: string | null;
     progressNote?: string | null;
     mandateJson?: string | null;
+    resultJson?: string | null;
   }) {
     const now = Date.now();
     const id = params.id ?? `t_${randomBytes(4).toString("hex")}`;
@@ -224,7 +261,7 @@ export class TicketRepo {
           originChannel: params.originChannel,
           mandateJson: params.mandateJson ?? null,
           modelSnapshotJson: null,
-          resultJson: null,
+          resultJson: params.resultJson ?? null,
           workspaceExpiresAt: null,
           createdAt: now,
           updatedAt: now,
@@ -232,7 +269,9 @@ export class TicketRepo {
         .run();
       this.writeTicketRevision(id, 1, tx);
     });
-    return this.getTicket(id)!;
+    const created = this.getTicket(id)!;
+    this.notifyTicketChange({ kind: "created", ticket: created });
+    return created;
   }
 
   getTicket(ticketId: string) {
@@ -264,6 +303,10 @@ export class TicketRepo {
       workspaceExpiresAt: number | null;
     }>,
   ) {
+    const previousStatus =
+      patch.status !== undefined && this.ticketListeners.size > 0
+        ? this.db.select({ status: tickets.status }).from(tickets).where(eq(tickets.id, ticketId)).get()?.status
+        : undefined;
     this.db.transaction((tx) => {
       const updated = tx
         .update(tickets)
@@ -278,7 +321,11 @@ export class TicketRepo {
         this.bumpTicketRevision(ticketId, tx);
       }
     });
-    return this.getTicket(ticketId);
+    const next = this.getTicket(ticketId);
+    if (next) {
+      this.notifyTicketChange({ kind: "updated", ticket: next, previousStatus });
+    }
+    return next;
   }
 
   updateTicketIfStatus(
@@ -300,7 +347,11 @@ export class TicketRepo {
     }>,
   ) {
     if (expectedStatuses.length === 0) return null;
-    return this.db.transaction((tx) => {
+    const previousStatus =
+      this.ticketListeners.size > 0
+        ? this.db.select({ status: tickets.status }).from(tickets).where(eq(tickets.id, ticketId)).get()?.status
+        : undefined;
+    const result = this.db.transaction((tx) => {
       const updated =
         tx
           .update(tickets)
@@ -315,6 +366,10 @@ export class TicketRepo {
       const revision = this.bumpTicketRevision(ticketId, tx);
       return { ...updated, revision };
     });
+    if (result) {
+      this.notifyTicketChange({ kind: "updated", ticket: result, previousStatus });
+    }
+    return result;
   }
 
   transitionTicketStatus(
@@ -355,7 +410,11 @@ export class TicketRepo {
           : eq(tickets.resultJson, params.expectedResultJson),
       );
     }
-    return this.db.transaction((tx) => {
+    const previousStatus =
+      this.ticketListeners.size > 0
+        ? this.db.select({ status: tickets.status }).from(tickets).where(eq(tickets.id, ticketId)).get()?.status
+        : undefined;
+    const result = this.db.transaction((tx) => {
       const updated =
         tx
           .update(tickets)
@@ -371,6 +430,10 @@ export class TicketRepo {
       const revision = this.bumpTicketRevision(ticketId, tx);
       return { ...updated, revision };
     });
+    if (result) {
+      this.notifyTicketChange({ kind: "updated", ticket: result, previousStatus });
+    }
+    return result;
   }
 
   claimNeedsInputTicket(params: {
@@ -379,6 +442,7 @@ export class TicketRepo {
     expectedUpdatedAt: number;
     expectedResultJson: string | null;
     expectedContextToMsgId: string | null;
+    existingReplyMsgId?: string;
     replyMessage: {
       channel: ChannelName;
       platformMsgId?: string | null;
@@ -388,7 +452,7 @@ export class TicketRepo {
       createdAt?: number;
     };
   }) {
-    return this.db.transaction((tx) => {
+    const claimed = this.db.transaction((tx) => {
       const current = tx
         .select()
         .from(tickets)
@@ -411,9 +475,44 @@ export class TicketRepo {
       const progressNote = current.mandateJson
         ? "收到补充回复，继续执行中"
         : "收到补充回复，正在重新规划任务";
-      const replyMsgId = `msg_${Date.now()}_${randomUUID().slice(0, 8)}`;
-      const replyCreatedAt = params.replyMessage.createdAt ?? Date.now();
-      const attachments = params.replyMessage.attachments ?? [];
+      const existingRow = params.existingReplyMsgId
+        ? tx
+            .select()
+            .from(rawMessages)
+            .where(
+              and(
+                eq(rawMessages.id, params.existingReplyMsgId),
+                eq(rawMessages.canonicalUserId, params.canonicalUserId),
+                eq(rawMessages.role, "user"),
+              ),
+            )
+            .get()
+        : params.replyMessage.channel === "app" && params.replyMessage.platformMsgId
+          ? tx
+              .select()
+              .from(rawMessages)
+              .where(
+                and(
+                  eq(rawMessages.canonicalUserId, params.canonicalUserId),
+                  eq(rawMessages.channel, "app"),
+                  eq(rawMessages.role, "user"),
+                  eq(rawMessages.platformMsgId, params.replyMessage.platformMsgId),
+                ),
+              )
+              .get()
+          : null;
+
+      const replyMsgId = existingRow ? existingRow.id : `msg_${Date.now()}_${randomUUID().slice(0, 8)}`;
+      const replyCreatedAt = existingRow ? existingRow.createdAt : (params.replyMessage.createdAt ?? Date.now());
+      const rawAttachments = params.replyMessage.attachments ?? [];
+      const attachments =
+        !existingRow && rawAttachments.length > 0 && this.replyMessageHooks?.prepareAttachments
+          ? this.replyMessageHooks.prepareAttachments({
+              canonicalUserId: params.canonicalUserId,
+              messageId: replyMsgId,
+              attachments: rawAttachments,
+            })
+          : rawAttachments;
 
       const updated = tx
         .update(tickets)
@@ -444,8 +543,41 @@ export class TicketRepo {
       }
       const revision = this.bumpTicketRevision(params.ticketId, tx);
 
-      tx.insert(rawMessages)
-        .values({
+      let replyRecord: RawMessageRecord;
+      if (existingRow) {
+        let parsedAtts: InboundAttachment[] = [];
+        try {
+          parsedAtts = JSON.parse(existingRow.attachmentsJson) as InboundAttachment[];
+        } catch {
+          parsedAtts = [];
+        }
+        replyRecord = {
+          id: existingRow.id,
+          canonicalUserId: existingRow.canonicalUserId,
+          channel: existingRow.channel as ChannelName,
+          platformMsgId: existingRow.platformMsgId ?? null,
+          replyToId: existingRow.replyToId ?? null,
+          role: existingRow.role as RawMessageRecord["role"],
+          content: existingRow.content,
+          attachments: parsedAtts,
+          createdAt: existingRow.createdAt,
+        };
+      } else {
+        tx.insert(rawMessages)
+          .values({
+            id: replyMsgId,
+            canonicalUserId: params.canonicalUserId,
+            channel: params.replyMessage.channel,
+            platformMsgId: params.replyMessage.platformMsgId ?? null,
+            replyToId: params.replyMessage.replyToId ?? null,
+            role: "user",
+            content: params.replyMessage.content,
+            attachmentsJson: JSON.stringify(attachments),
+            createdAt: replyCreatedAt,
+          })
+          .run();
+
+        replyRecord = {
           id: replyMsgId,
           canonicalUserId: params.canonicalUserId,
           channel: params.replyMessage.channel,
@@ -453,29 +585,29 @@ export class TicketRepo {
           replyToId: params.replyMessage.replyToId ?? null,
           role: "user",
           content: params.replyMessage.content,
-          attachmentsJson: JSON.stringify(attachments),
+          attachments,
           createdAt: replyCreatedAt,
-        })
-        .run();
-
-      const replyRecord: RawMessageRecord = {
-        id: replyMsgId,
-        canonicalUserId: params.canonicalUserId,
-        channel: params.replyMessage.channel,
-        platformMsgId: params.replyMessage.platformMsgId ?? null,
-        replyToId: params.replyMessage.replyToId ?? null,
-        role: "user",
-        content: params.replyMessage.content,
-        attachments,
-        createdAt: replyCreatedAt,
-      };
+        };
+      }
 
       return {
         ticket: { ...updated, revision },
         previousResultJson: current.resultJson,
         replyMessage: replyRecord,
+        reusedReplyMessage: Boolean(existingRow),
       };
     });
+    if (claimed) {
+      this.notifyTicketChange({
+        kind: "updated",
+        ticket: claimed.ticket,
+        previousStatus: "needs_input",
+      });
+      if (!claimed.reusedReplyMessage) {
+        this.replyMessageHooks?.notifyMessageCreated?.(claimed.replyMessage);
+      }
+    }
+    return claimed;
   }
 
   failStaleInFlightTickets(reason = "服务重启，中断未完成的后台任务"): number {

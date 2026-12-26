@@ -22,8 +22,14 @@ import type { IPersonaRuntime } from "../persona/runtime-interface.js";
 import type { LiveTraceTracker } from "../stats/live-trace.js";
 import type { StickerService } from "../stickers/service.js";
 import { logError, logInfo, logWarn, summarizeError } from "../utils/logger.js";
+import type { ServerIdentity } from "../server/pqc-identity.js";
 import type { ExternalCliProbeEntry } from "../worker/cli-probe.js";
-import { createWebChatCoordinator, type WebChatCoordinator } from "./chat-routes.js";
+import {
+  handleCreateAppPairingCode,
+  handleListAppDevices,
+  handleRevokeAppDevice,
+} from "./app-pairing-routes.js";
+import { tryHandleHatodOpsRoute } from "./hatod-ops-routes.js";
 import {
   handleBrowserAction,
   handleBrowserInput,
@@ -48,9 +54,10 @@ import {
 import {
   buildHomeBindingsSnapshot,
   createHomeRoutesState,
-  handleChatMedia,
   handleGetOverview,
+  handleGetSessionMessages,
   handleListSessions,
+  handleSessionMedia,
   handleSetProactiveChannel,
   handleToggleGateway,
   handleUnbindHome,
@@ -63,6 +70,7 @@ import {
   formatMediaSessionSetCookieHeader,
   hasConsoleAuthorization,
   readJsonBody,
+  safeDecodeUriComponent,
   sendJson,
   serveStaticAsset,
   timingSafeTokenEqual,
@@ -135,7 +143,7 @@ export interface WebConsoleServerDeps {
   ) => Promise<ConfirmActionDetailedResult>;
   getLiveTraceTracker?: () => LiveTraceTracker;
   getActorLock: () => ActorLock;
-  getSlashDeps: (canonicalUserId: string) => SlashCommandDeps;
+  getSlashDeps?: (canonicalUserId: string) => SlashCommandDeps;
   reloadAll: () => Promise<WebConsoleReloadResult>;
   configMutation?: ConfigMutationService<WebConsoleReloadResult>;
   modelsDevRegistry?: ModelsDevRegistry;
@@ -169,8 +177,11 @@ export interface WebConsoleServerDeps {
     title: string;
     status: "done" | "failed" | "info";
     summary: string;
-    channel?: "tg" | "qq" | "web" | "last_active";
+    channel?: "tg" | "qq" | "app" | "last_active";
   }) => Promise<void>;
+  getServerIdentity?: () => ServerIdentity;
+  isAppDeviceOnline?: (deviceId: string) => boolean;
+  revokeAppDevice?: (deviceId: string) => boolean;
 }
 
 /**
@@ -185,7 +196,6 @@ export class WebConsoleServer {
   private readonly staticDir: string;
   private readonly modelsDevRegistry: ModelsDevRegistry;
   private readonly configMutation: ConfigMutationService<WebConsoleReloadResult>;
-  private readonly chatCoordinator: WebChatCoordinator;
   private readonly sseHub = new SseHub();
   private readonly homeState = createHomeRoutesState();
   private readonly probeState = createProbeRoutesState();
@@ -210,20 +220,6 @@ export class WebConsoleServer {
         getModelRegistry: deps.getModelRegistry,
         onReload: deps.reloadAll,
       });
-    this.chatCoordinator = createWebChatCoordinator({
-      getConfig: deps.getConfig,
-      getModelRegistry: deps.getModelRegistry,
-      getRepo: deps.getRepo,
-      getActorLock: deps.getActorLock,
-      getPersonaRuntime: deps.getPersonaRuntime,
-      getCompactionManager: deps.getCompactionManager,
-      getMemoryCurator: deps.getMemoryCurator,
-      getBrowserRuntime: deps.getBrowserRuntime,
-      getTicketCoordinator: deps.getTicketCoordinator,
-      tryHandleConfirmText: deps.tryHandleConfirmText,
-      getSlashDeps: deps.getSlashDeps,
-      sseHub: this.sseHub,
-    });
   }
 
   private get homeRoutesDeps(): HomeRoutesDeps {
@@ -295,10 +291,6 @@ export class WebConsoleServer {
     invalidateBotProfileCache(this.homeState, channel);
   }
 
-  notifyChatHistoryUpdated(reason: string, ticketId?: string): void {
-    this.sseHub.notifyChatHistoryUpdated(reason, ticketId);
-  }
-
   refreshStreamAuthorization(): void {
     this.sseHub.refreshStreamAuthorization(this.boundAddress?.host ?? null, this.deps.getConfig());
   }
@@ -313,7 +305,6 @@ export class WebConsoleServer {
         "Web Console authentication requires a configured auth_token_env and a non-empty token.",
       );
     }
-    this.chatCoordinator.resetForStart();
     this.modelsDevRegistry.warmCache();
 
     const server = http.createServer((req, res) => {
@@ -337,31 +328,16 @@ export class WebConsoleServer {
   }
 
   async stop(options?: { drainTimeoutMs?: number }): Promise<{ drained: boolean }> {
-    this.chatCoordinator.beginStopping();
-    const drainTimeoutMs = options?.drainTimeoutMs ?? 10_000;
+    void options;
     const srv = this.server;
     this.server = null;
     this.boundAddress = null;
 
-    const closePromise = srv
-      ? new Promise<void>((resolveClose) => srv.close(() => resolveClose()))
-      : Promise.resolve();
-
-    const drained = await this.chatCoordinator.drainActiveTurns(drainTimeoutMs);
-    this.chatCoordinator.markStopped();
     this.sseHub.closeAll();
-
-    if (!srv) return { drained };
+    if (!srv) return { drained: true };
     srv.closeAllConnections?.();
-    if (drained) {
-      await closePromise;
-    } else {
-      await Promise.race([
-        closePromise,
-        new Promise<void>((resolveWait) => setTimeout(resolveWait, 200)),
-      ]);
-    }
-    return { drained };
+    await new Promise<void>((resolveClose) => srv.close(() => resolveClose()));
+    return { drained: true };
   }
 
   private async handleRequest(
@@ -375,7 +351,14 @@ export class WebConsoleServer {
 
     try {
       if (pathname.startsWith("/api/")) {
-        const csrfCheck = validateRequestOriginAndHost(req, method, boundHost);
+        const consoleCfg = resolveWebConsoleConfig(this.deps.getConfig());
+        const policy = consoleAuthPolicy(consoleCfg, boundHost);
+        const csrfCheck = validateRequestOriginAndHost(
+          req,
+          method,
+          boundHost,
+          pathname !== "/api/health" && pathname !== "/api/internal/events" && !policy.required,
+        );
         if (!csrfCheck.ok) {
           sendJson(res, 403, { ok: false, error: csrfCheck.error });
           return;
@@ -414,7 +397,7 @@ export class WebConsoleServer {
           return;
         }
 
-        if (method === "GET" && (pathname.endsWith("/stream") || pathname === "/api/chat/events")) {
+        if (method === "GET" && pathname.endsWith("/stream")) {
           this.sseHub.trackProtectedStream(req, res);
         }
 
@@ -428,6 +411,27 @@ export class WebConsoleServer {
           const refreshChannel: HomeChannelPlatform | undefined =
             chParam === "tg" || chParam === "qq" ? chParam : undefined;
           sendJson(res, 200, buildHomeBindingsSnapshot(this.homeRoutesDeps, { refresh, refreshChannel }));
+          return;
+        }
+        if (pathname === "/api/app-pairing/codes" && method === "POST") {
+          await handleCreateAppPairingCode(this.deps, req, res);
+          return;
+        }
+        if (pathname === "/api/app-pairing/devices" && method === "GET") {
+          handleListAppDevices(this.deps, res);
+          return;
+        }
+        if (pathname.startsWith("/api/app-pairing/devices/") && method === "DELETE") {
+          const encodedDeviceId = pathname.slice("/api/app-pairing/devices/".length);
+          const deviceId = safeDecodeUriComponent(encodedDeviceId);
+          if (!deviceId || deviceId.includes("/")) {
+            sendJson(res, 400, { ok: false, error: "Invalid device ID" });
+            return;
+          }
+          handleRevokeAppDevice(this.deps, deviceId, res);
+          return;
+        }
+        if (await tryHandleHatodOpsRoute(req, res, pathname, method)) {
           return;
         }
         if (pathname === "/api/home/unbind" && method === "POST") {
@@ -446,24 +450,28 @@ export class WebConsoleServer {
           handleListSessions(this.homeRoutesDeps, res);
           return;
         }
-        if (pathname === "/api/chat/history" && method === "GET") {
-          await this.chatCoordinator.handleHistory(parsedUrl, res);
+        if (pathname === "/api/sessions/current/messages" && method === "GET") {
+          handleGetSessionMessages(this.homeRoutesDeps, null, res);
           return;
         }
-        if (pathname === "/api/chat/media" && method === "GET") {
-          handleChatMedia(this.homeRoutesDeps, parsedUrl, res);
+        if (pathname === "/api/sessions/media" && method === "GET") {
+          handleSessionMedia(this.homeRoutesDeps, parsedUrl, res);
           return;
         }
-        if (pathname === "/api/chat/send" && method === "POST") {
-          await this.chatCoordinator.handleChatSend(req, res);
-          return;
-        }
-        if (pathname === "/api/chat/stop" && method === "POST") {
-          await this.chatCoordinator.handleChatStop(req, res);
-          return;
-        }
-        if (pathname === "/api/chat/events" && method === "GET") {
-          this.sseHub.handleChatEventsStream(req, res);
+        if (
+          pathname.startsWith("/api/sessions/") &&
+          pathname.endsWith("/messages") &&
+          method === "GET"
+        ) {
+          const encodedId = pathname.slice(
+            "/api/sessions/".length,
+            pathname.length - "/messages".length,
+          );
+          if (!encodedId || encodedId.includes("/")) {
+            sendJson(res, 400, { ok: false, error: "Invalid session ID" });
+            return;
+          }
+          handleGetSessionMessages(this.homeRoutesDeps, safeDecodeUriComponent(encodedId), res);
           return;
         }
         if (pathname === "/api/config" && method === "GET") {
@@ -628,17 +636,23 @@ export class WebConsoleServer {
           await handleBrowserInput(this.deps, req, res);
           return;
         }
-        if (pathname === "/api/internal/events" && method === "POST") {
-          await this.handleInternalEvent(req, res);
-          return;
-        }
 
         sendJson(res, 404, { ok: false, error: `Unknown API route: ${method} ${pathname}` });
         return;
       }
 
       if (method === "GET" || method === "HEAD") {
-        serveStaticAsset(this.staticDir, pathname, res, method === "HEAD");
+        if (pathname === "/" || pathname === "/console") {
+          res.writeHead(302, { Location: "/console/" });
+          res.end();
+          return;
+        }
+        if (pathname.startsWith("/console/")) {
+          const stripped = pathname.slice("/console".length) || "/";
+          serveStaticAsset(this.staticDir, stripped, res, method === "HEAD");
+          return;
+        }
+        sendJson(res, 404, { ok: false, error: "Not Found" });
         return;
       }
 
@@ -681,7 +695,7 @@ export class WebConsoleServer {
     const channel =
       rawChannel === undefined
         ? undefined
-        : rawChannel === "tg" || rawChannel === "qq" || rawChannel === "web" || rawChannel === "last_active"
+        : rawChannel === "tg" || rawChannel === "qq" || rawChannel === "app" || rawChannel === "last_active"
           ? rawChannel
           : null;
 
@@ -702,7 +716,7 @@ export class WebConsoleServer {
       return;
     }
     if (channel === null) {
-      sendJson(res, 400, { ok: false, error: "channel must be one of: tg, qq, web, last_active" });
+      sendJson(res, 400, { ok: false, error: "channel must be one of: tg, qq, app, last_active" });
       return;
     }
 
@@ -746,10 +760,10 @@ export class WebConsoleServer {
     const requiredToken = policy.token;
     if (!requiredToken) return false;
 
-    // Support HttpOnly HMAC session cookie exclusively for image <img> tags on chat media, sticker & notebook thumbnails.
+    // Support HttpOnly HMAC session cookie exclusively for image <img> tags on session media, sticker & notebook thumbnails.
     if (
       (req.method ?? "GET").toUpperCase() === "GET" &&
-      (pathname === "/api/chat/media" ||
+      (pathname === "/api/sessions/media" ||
         /^\/api\/stickers\/[^/]+\/image$/.test(pathname) ||
         /^\/api\/notebook\/[^/]+\/image$/.test(pathname))
     ) {

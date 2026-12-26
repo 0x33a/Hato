@@ -32,22 +32,27 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun install --cwd web --frozen-lockfile
+          bun install --cwd app --frozen-lockfile
 
       - name: Typecheck
         run: |
           bun run typecheck
+          bun run typecheck:protocol
           bun run typecheck:tests
 
       - name: Run tests
         run: bun test --timeout 20000 tests/ web/tests/
 
-      - name: Build Web Console
-        run: bun run build:web
+      - name: Build Web Console & App SPA
+        run: |
+          bun run build:web
+          bun run build:app
 
       - name: Check shell scripts syntax
         run: |
           bash -n scripts/install.sh
           bash -n scripts/pack-release.sh
+          bash -n hatod/scripts/pack-binary-release.sh
 
       - name: Verify release archive packaging and sidecar backfill
         run: |
@@ -98,6 +103,11 @@ jobs:
 
           (
             cd "$PKG_DIR"
+            test -s app/dist/index.html
+            test -s packages/protocol/package.json
+            bun scripts/migrate-app-v1.ts --help >/dev/null
+            bun install --frozen-lockfile --production
+            bun src/cli/hato.ts --version >/dev/null
             bun scripts/memory-maintenance.ts scrub-erased --db "$TMP_DB" --dry-run
             bun scripts/backfill-memory-endpoints.ts --help >/dev/null
             OUT="$(bun scripts/backfill-memory-endpoints.ts --db "$TMP_DB" --provider memoryecho --endpoint https://mem-a.example.com --dry-run)"

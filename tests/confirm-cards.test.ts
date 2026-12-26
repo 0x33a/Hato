@@ -435,7 +435,6 @@ describe("ticket-notifier confirm dispatch & prompt tightening", () => {
     assert.equal(h.appendedMessages[0]!.role, "executed_event");
     assert.equal(h.appendedMessages[0]!.channel, "tg");
     assert.equal(h.getRefreshedCount(), 1);
-    assert.deepEqual(h.webNotifications, [{ event: "ticket_confirm_required", ticketId: "tkt_tg" }]);
   });
 
   it("invokes sendConfirm on QQ even with supportsInlineConfirm=false and includes token command", async () => {
@@ -469,7 +468,6 @@ describe("ticket-notifier confirm dispatch & prompt tightening", () => {
     assert.equal(h.appendedMessages[0]!.role, "executed_event");
     assert.equal(h.appendedMessages[0]!.channel, "qq");
     assert.equal(h.getRefreshedCount(), 1);
-    assert.deepEqual(h.webNotifications, [{ event: "ticket_confirm_required", ticketId: "tkt_qq" }]);
   });
 
   it("falls back to sendText when adapter has no sendConfirm, records executed_event, and notifies Web Console", async () => {
@@ -495,7 +493,6 @@ describe("ticket-notifier confirm dispatch & prompt tightening", () => {
     assert.ok(h.sentTexts[0]!.text.includes("取消 tkt_txt"));
     assert.equal(h.appendedMessages.length, 1);
     assert.equal(h.appendedMessages[0]!.role, "executed_event");
-    assert.deepEqual(h.webNotifications, [{ event: "ticket_confirm_required", ticketId: "tkt_txt" }]);
   });
 
   it("handles sendConfirm errors gracefully and still logs event + notifies Web Console", async () => {
@@ -518,7 +515,6 @@ describe("ticket-notifier confirm dispatch & prompt tightening", () => {
 
     assert.equal(h.sentConfirms.length, 1);
     assert.equal(h.appendedMessages.length, 1);
-    assert.deepEqual(h.webNotifications, [{ event: "ticket_confirm_required", ticketId: "tkt_err" }]);
   });
 
   it("tightens ticket_result promptInstruction to discourage redundant lookups while keeping file tools", async () => {

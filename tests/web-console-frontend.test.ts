@@ -2,11 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "bun:test";
 import { parsePromptBlockFilename } from "../src/contracts/console-api.js";
 import {
-  formatClock,
-  formatTicketStatusLabel,
-  mapStoredToUi,
-} from "../web/src/lib/chat-panel-helpers.js";
-import {
   buildTestDetailState,
   isTestOutcomeEmptyWarning,
   PROVIDER_DRAFT_STORAGE_KEY,
@@ -57,7 +52,7 @@ describe("ticket-toasts helpers", () => {
     status: "running",
     backend: "builtin-pi",
     briefTitle: "Demo",
-    originChannel: "web",
+    originChannel: "app",
     progressNote: null,
     createdAt: 100,
     updatedAt: 200,
@@ -124,49 +119,6 @@ describe("ticket-toasts helpers", () => {
       title: "操作未生效",
       status: "error",
     });
-  });
-});
-
-describe("chat-panel-helpers", () => {
-  it("mapStoredToUi normalizes executed_event role, bubbles fallback, and image mapping", () => {
-    const out = mapStoredToUi(
-      [
-        {
-          id: "m1",
-          canonicalUserId: "owner",
-          channel: "web",
-          role: "executed_event",
-          content: "dispatched",
-          images: ["/api/chat/media?p=1"],
-          createdAt: 1000,
-        },
-        {
-          id: "m2",
-          canonicalUserId: "owner",
-          channel: "web",
-          role: "assistant",
-          content: "joined",
-          bubbles: ["first", "second"],
-          createdAt: 2000,
-        },
-      ],
-      (url) => `${url}&mapped=1`,
-    );
-    assert.equal(out[0]?.role, "system");
-    assert.deepEqual(out[0]?.bubbles, ["dispatched"]);
-    assert.deepEqual(out[0]?.images, ["/api/chat/media?p=1&mapped=1"]);
-    assert.equal(out[1]?.role, "assistant");
-    assert.deepEqual(out[1]?.bubbles, ["first", "second"]);
-    assert.equal(out[1]?.images, undefined);
-  });
-
-  it("formatTicketStatusLabel and formatClock handle known and edge values", () => {
-    assert.equal(formatTicketStatusLabel("running"), "后台执行中");
-    assert.equal(formatTicketStatusLabel("awaiting_confirm"), "等待确认执行");
-    assert.equal(formatTicketStatusLabel("custom_state"), "custom_state");
-    assert.equal(formatClock(0), "");
-    assert.equal(formatClock(Number.NaN), "");
-    assert.ok(formatClock(Date.UTC(2026, 0, 1, 12, 30)).length > 0);
   });
 });
 

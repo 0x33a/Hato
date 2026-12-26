@@ -104,7 +104,7 @@ test("searchPastSessions finds old archives, scopes the owner, and preserves lit
       const archive = repo.resetWorkingContext("owner", n * 10 + 1);
       if (n === 1) firstId = archive.archivedSessionId!;
     }
-    repo.appendRawMessage({ canonicalUserId: "other", role: "user", channel: "web",
+    repo.appendRawMessage({ canonicalUserId: "other", role: "user", channel: "app",
       content: "CAFÉ 100%_ ŒUVRE 旧照片", createdAt: 10 });
     repo.resetWorkingContext("other", 12);
     for (const query of ["café 100%_", "œuvre", "旧照片"]) {

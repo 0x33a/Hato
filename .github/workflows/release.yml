@@ -71,6 +71,9 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun install --cwd web --frozen-lockfile
+          if [ -f "app/package.json" ]; then
+            bun install --cwd app --frozen-lockfile
+          fi
 
       - name: Pack formal release
         env:
@@ -104,6 +107,23 @@ jobs:
               exit 1
             fi
           done
+
+          if [ -f "app/package.json" ]; then
+            for app_file in "app/dist/index.html" "packages/protocol/package.json"; do
+              if [ ! -s "${PKG_DIR}/${app_file}" ]; then
+                echo "Checked-out tag ${TAG} includes app/, but ${app_file} is missing or empty in ${PKG_DIR}" >&2
+                exit 1
+              fi
+            done
+          fi
+
+          if [ -f "scripts/migrate-app-v1.ts" ]; then
+            if [ ! -s "${PKG_DIR}/scripts/migrate-app-v1.ts" ]; then
+              echo "Missing or empty scripts/migrate-app-v1.ts in ${PKG_DIR}" >&2
+              exit 1
+            fi
+            (cd "$PKG_DIR" && bun scripts/migrate-app-v1.ts --help >/dev/null)
+          fi
 
           if [ ! -s "${PKG_DIR}/src/main.ts" ] && [ ! -s "${PKG_DIR}/dist/main.js" ]; then
             echo "Missing or empty application entrypoint (expected src/main.ts or dist/main.js) in ${PKG_DIR}" >&2
@@ -197,6 +217,27 @@ jobs:
           ARCHIVE="release/hato-${TAG}.tar.gz"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
+            rm -f release/SHA256SUMS.existing
+            gh release download "$TAG" -p SHA256SUMS -O release/SHA256SUMS.existing --clobber 2>/dev/null || true
+            if [ -f release/SHA256SUMS.existing ]; then
+              python3 -c '
+import pathlib, sys
+def parse(p):
+    out = {}
+    for line in pathlib.Path(p).read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) == 2:
+            out[parts[1].lstrip("*")] = line
+    return out
+merged = parse(sys.argv[1])
+merged.update(parse(sys.argv[2]))
+pathlib.Path(sys.argv[2]).write_text("\n".join(merged[k] for k in sorted(merged)) + "\n", encoding="utf-8")
+' release/SHA256SUMS.existing release/SHA256SUMS
+              rm -f release/SHA256SUMS.existing
+            fi
             gh release upload "$TAG" "$ARCHIVE" release/SHA256SUMS --clobber
           else
             echo "GitHub Release ${TAG} does not exist yet. Per AGENTS.md, create the Release with curated release notes via 'gh release create ${TAG} --title \"Hato ${TAG}\" --notes-file <changelog.md>' before running this workflow." >&2

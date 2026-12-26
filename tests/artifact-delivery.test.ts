@@ -95,18 +95,28 @@ describe("artifact-delivery", () => {
         await outbound.adapter.sendFile(file.targetId, file.path);
         return { ok: true, message: "sent" };
       });
+      // Non-.env sensitive artifacts are hard-blocked (never queued into send_env_file)
+      await deliverTicketFiles({
+        ticketId: "original-non-env", canonicalUserId: "owner", outbound, confirmationService,
+        artifacts: [{ ...docArtifact, sensitive: true }],
+      });
+      expect(sent).toEqual([]);
+      expect(confirmations).toHaveLength(0);
+
+      // .env sensitive artifacts still create an explicit owner confirmation ticket
+      const envArtifact = { ...docArtifact, path: "/tmp/hato/work/.env.local", filename: ".env.local", sensitive: true };
       await deliverTicketFiles({
         ticketId: "original", canonicalUserId: "owner", outbound, confirmationService,
-        artifacts: [{ ...docArtifact, sensitive: true }],
+        artifacts: [envArtifact],
       });
       expect(sent).toEqual([]);
       expect(confirmations).toHaveLength(1);
       const [event] = confirmations;
       expect(event!.originChannel).toBe("qq");
-      expect(event!.promptText).toContain(docArtifact.filename);
+      expect(event!.promptText).toContain(envArtifact.filename);
       expect(event!.promptText).toContain("QQ");
       await confirmationService.handleConfirmAction(event!.ticketId, true);
-      expect(sent).toEqual([docArtifact.path]);
+      expect(sent).toEqual([envArtifact.path]);
     } finally {
       db.close();
     }

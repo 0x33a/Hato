@@ -423,7 +423,7 @@ hindsight_llm = "faux-router/r1"
     });
     repo.appendRawMessage({
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "user",
       content: "帮我改一下仓库代码",
       createdAt: Date.now(),
@@ -508,7 +508,7 @@ hindsight_llm = "faux-worker/w1"
       status: "running",
       backend: "builtin-pi",
       briefTitle: "测试错误中断",
-      originChannel: "web",
+      originChannel: "app",
     });
     fauxWorker.setResponses([
       () => fauxAssistantMessage([fauxToolCall("run_command", { command: "echo hi" })], { stopReason: "toolUse" }),
@@ -554,7 +554,7 @@ hindsight_llm = "faux-worker/w1"
       status: "running",
       backend: "builtin-pi",
       briefTitle: "测试超时中止",
-      originChannel: "web",
+      originChannel: "app",
     });
     fauxWorker.setResponses([
       () => fauxAssistantMessage([fauxToolCall("run_command", { command: "sleep 1" })], { stopReason: "toolUse" }),
@@ -936,7 +936,7 @@ hindsight_llm = "faux-router-abort/r1"
       id: "t_abort_1",
       canonicalUserId: "owner",
       status: "needs_input",
-      originChannel: "web",
+      originChannel: "app",
       briefTitle: "Need file path",
       backend: "builtin-pi",
     });
@@ -979,7 +979,7 @@ hindsight_llm = "faux-router-abort/r1"
     const res1 = await coordinator.tryRouteInboundToTicket(
       {
         canonicalUserId: "owner",
-        originChannel: "web",
+        originChannel: "app",
         originPlatformUserId: "owner",
         platformMsgIds: ["m1"],
         latestPlatformMsgId: "m1",
@@ -1043,7 +1043,7 @@ hindsight_llm = "faux-router-abort/r1"
     const res2 = await coordinator.tryRouteInboundToTicket(
       {
         canonicalUserId: "owner",
-        originChannel: "web",
+        originChannel: "app",
         originPlatformUserId: "owner",
         platformMsgIds: ["m2"],
         latestPlatformMsgId: "m2",
@@ -1142,7 +1142,7 @@ hindsight_llm = "faux-router-smart/r1"
     repo.appendRawMessage({
       id: "m1",
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "user",
       content: "帮我排查这个项目的问题并修复",
       createdAt: Date.now(),
@@ -1183,7 +1183,7 @@ hindsight_llm = "faux-router-smart/r1"
     repo.appendRawMessage({
       id: "m2",
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "user",
       content: "用 codex 帮我写一个单元测试",
       createdAt: Date.now() + 10,

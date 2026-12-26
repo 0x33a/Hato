@@ -41,6 +41,8 @@ export interface HandleUserBatchOptions {
   sendPhotoToUser?: SendPhotoToUserFn;
   sendBubblesToUser?: (bubbles: string[]) => Promise<void>;
   onRetryNotice?: (message: string, notice: LlmRetryNotice) => Promise<void>;
+  onTextDelta?: (delta: string) => void;
+  onActivityPhase?: (phase: "thinking" | "searching" | "drawing" | "working" | "replying", label: string) => void;
   shouldSuppressSend?: () => boolean;
   signal?: AbortSignal;
 }
@@ -188,8 +190,15 @@ export async function runPersonaUserBatch(
     startIndex,
     turnStartPerf,
     liveTraceId,
-    onToolStart: () => {
+    onToolStart: (toolName) => {
       turnState.hasToolActivity = true;
+      options?.onActivityPhase?.("working", `正在调用 ${toolName}`);
+    },
+    onTextDelta: (delta) => {
+      options?.onTextDelta?.(delta);
+    },
+    onThinkingDelta: () => {
+      options?.onActivityPhase?.("thinking", "正在思考");
     },
     onToolEnd: (toolName, isError, result) => {
       if (toolName === "send_sticker" && !isError) {

@@ -205,3 +205,15 @@ export function toRawMessageRecord(row: typeof rawMessages.$inferSelect): RawMes
     createdAt: row.createdAt,
   };
 }
+
+/**
+ * Single source of truth for hiding internal ticket execution logs from user-facing
+ * timelines and read-only Console session histories while keeping confirm prompts visible.
+ */
+export function isHiddenInternalTicketEvent(msg: { role: string; content: string }): boolean {
+  return (
+    msg.role === "executed_event" &&
+    /^\[?工单\s/.test(msg.content) &&
+    !msg.content.includes("等待确认执行")
+  );
+}

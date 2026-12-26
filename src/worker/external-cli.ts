@@ -2,6 +2,7 @@ import { createWriteStream, existsSync, mkdirSync } from "node:fs";
 import type { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isCompiledExecutable } from "../version.js";
 import {
   DEFAULT_SKILLS_DIR,
   isWorkerBackendEnabled,
@@ -877,6 +878,22 @@ export function buildContextMcpSpec(params: {
       maxHours: params.hatoConfig.context.lookback.max_hours,
     }),
   };
+
+  if (isCompiledExecutable(import.meta.url)) {
+    const siblingBin = resolve(dirname(resolve(process.execPath)), "hato-context-server");
+    if (existsSync(siblingBin)) {
+      return {
+        command: siblingBin,
+        args: [],
+        env,
+      };
+    }
+    return {
+      command: process.execPath,
+      args: ["__context-server"],
+      env,
+    };
+  }
 
   if (isCompiledJs) {
     return {

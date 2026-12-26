@@ -27,6 +27,8 @@ import {
   type ProbeResponse,
 } from "@/api";
 import { AgyUsageCard } from "@/components/console/AgyUsageCard";
+import { AppPairingCard } from "@/components/console/AppPairingCard";
+import { HatodOpsCard } from "@/components/console/HatodOpsCard";
 import { AnimatedBadge } from "@/components/motion/animated-badge";
 import { Button } from "@/components/motion/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/motion/card";
@@ -35,7 +37,7 @@ import { SPRING_LAYOUT } from "@/lib/ease";
 const PROBE_STORAGE_KEY = "hato_service_probe_results_v1";
 
 export interface OverviewPanelProps {
-  onNavigateTab: (tab: "chat" | "browser" | "models" | "prompt" | "settings") => void;
+  onNavigateTab: (tab: "traces" | "browser" | "models" | "prompt" | "settings") => void;
   onNavigateSettings: (
     section: "general" | "gateway" | "worker" | "proxy" | "browser" | "search" | "secrets",
   ) => void;
@@ -604,6 +606,10 @@ export function OverviewPanel({
                         ? "QQ"
                         : "暂无 IM 活跃记录（将自动回退至已绑定平台）"}
                   </span>
+                ) : pairingInfo.proactiveChannel === "app" ? (
+                  <span className="pl-6 text-[11px] text-muted-foreground">
+                    当前仅推送到 Hato App（可在下方卡片配对设备）
+                  </span>
                 ) : !pairingInfo.platforms[pairingInfo.proactiveChannel].bound ? (
                   <span className="pl-6 text-[11px] text-amber-500">
                     {pairingInfo.proactiveChannel === "tg" ? "Telegram" : "QQ"} 尚未绑定 Home，请在下方完成配对
@@ -615,6 +621,7 @@ export function OverviewPanel({
                   [
                     { value: "tg", label: "Telegram" },
                     { value: "qq", label: "QQ" },
+                    { value: "app", label: "Hato App" },
                     { value: "last_active", label: "最近活跃" },
                   ] as const
                 ).map((opt) => {
@@ -830,8 +837,8 @@ export function OverviewPanel({
                   <MessageSquare className="size-4 text-primary" />
                   消息与上下文统计
                 </CardTitle>
-                <Button type="button" variant="ghost" size="sm" onClick={() => onNavigateTab("chat")}>
-                  前往对话
+                <Button type="button" variant="ghost" size="sm" onClick={() => onNavigateTab("traces")}>
+                  查看轨迹与会话
                 </Button>
               </div>
             </CardHeader>
@@ -879,15 +886,15 @@ export function OverviewPanel({
                 </div>
               </div>
               <div className="rounded-xl border border-border/60 bg-muted/30 p-3">
-                <div className="text-[11px] text-muted-foreground">Web 消息</div>
+                <div className="text-[11px] text-muted-foreground">App 消息</div>
                 <div
                   className={`mt-1 font-mono text-base font-semibold tabular-nums ${
-                    (overview?.messages.byChannel.web ?? 0) === 0
+                    (overview?.messages.byChannel.app ?? 0) === 0
                       ? "text-muted-foreground"
                       : "text-foreground"
                   }`}
                 >
-                  {overview?.messages.byChannel.web ?? 0}
+                  {overview?.messages.byChannel.app ?? 0}
                 </div>
               </div>
             </CardContent>
@@ -923,7 +930,7 @@ export function OverviewPanel({
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <button
                   type="button"
-                  onClick={() => onNavigateTab("chat")}
+                  onClick={() => onNavigateTab("traces")}
                   className="cursor-pointer rounded-xl border border-border/60 bg-muted/30 p-3 text-left transition-colors hover:border-primary/35 hover:bg-accent/35"
                 >
                   <div className="text-[11px] text-muted-foreground">后台工单</div>
@@ -1005,6 +1012,9 @@ export function OverviewPanel({
       </motion.div>
 
       {overview?.runtime.agyActive && <AgyUsageCard variant="card" onToast={onToast} />}
+
+      <AppPairingCard onToast={onToast} />
+      <HatodOpsCard onToast={onToast} />
       </div>
     </LayoutGroup>
   );

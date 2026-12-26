@@ -298,7 +298,7 @@ test("P2-4: bulk abortActiveForUserDetailed stops older needs_input & pending ti
       status: "needs_input",
       backend: "pi",
       briefTitle: "旧待补充工单",
-      originChannel: "web",
+      originChannel: "app",
       progressNote: "waiting",
     });
     repo.createTicket({
@@ -307,12 +307,12 @@ test("P2-4: bulk abortActiveForUserDetailed stops older needs_input & pending ti
       status: "pending",
       backend: "pi",
       briefTitle: "旧排队工单",
-      originChannel: "web",
+      originChannel: "app",
       progressNote: "pending",
     });
     const nonCancelReq = await confirmation.requestConfirm({
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       briefTitle: "不可取消操作",
       progressNote: "awaiting",
       promptText: "请确认不可取消操作",
@@ -360,7 +360,7 @@ test("P2-4: bulk abortActiveForUserDetailed stops older needs_input & pending ti
         status: "done",
         backend: "pi",
         briefTitle: `已完成工单 ${i}`,
-        originChannel: "web",
+        originChannel: "app",
         progressNote: "done",
       });
       handle.db
@@ -391,7 +391,7 @@ test("P2-4: bulk abortActiveForUserDetailed stops older needs_input & pending ti
         status: "pending",
         backend: "pi",
         briefTitle: `批量排队 ${i}`,
-        originChannel: "web",
+        originChannel: "app",
         progressNote: "pending",
       });
       handle.db
@@ -410,206 +410,6 @@ test("P2-4: bulk abortActiveForUserDetailed stops older needs_input & pending ti
     assert.equal(confirmResult.outcome, "approved");
   } finally {
     handle.close();
-  }
-});
-
-test("P2-5 Scenario A: cancelling a queued Web message restores idle compaction timer and executes real scheduled clear", async () => {
-  let archiveCount = 0;
-  const ctx = setupWebHarness({
-    clearMode: "idle",
-    idleCommitAfterMinutes: 0.001, // 60ms
-    clearHotZoneAndArchive: async () => {
-      archiveCount += 1;
-      return true;
-    },
-  });
-
-  try {
-    const addr = await ctx.server.start();
-    assert.ok(addr);
-    const baseUrl = `http://${addr.host}:${addr.port}`;
-    const authHeaders = {
-      Authorization: `Bearer ${ctx.secretToken}`,
-      "Content-Type": "application/json",
-    };
-
-    ctx.repo.appendRawMessage({
-      canonicalUserId: "owner",
-      channel: "web",
-      role: "user",
-      content: "第一句对话",
-      createdAt: Date.now() - 200,
-    });
-    ctx.compactionManager.recordInteraction("owner", Date.now() - 200);
-    assert.equal((ctx.compactionManager as any).timers.size, 1);
-
-    let lockEntered!: () => void;
-    const lockEnteredPromise = new Promise<void>((resolve) => {
-      lockEntered = resolve;
-    });
-    let releaseLock!: () => void;
-    const holdLockPromise = new Promise<void>((resolve) => {
-      releaseLock = resolve;
-    });
-
-    const bgLock = ctx.actorLock.run("owner", async () => {
-      lockEntered();
-      await holdLockPromise;
-    });
-    await lockEnteredPromise;
-
-    const turnId = "turn-queued-cancel-a";
-    const sendPromise = fetch(`${baseUrl}/api/chat/send`, {
-      method: "POST",
-      headers: authHeaders,
-      body: JSON.stringify({ text: "排队中的消息", turnId }),
-    });
-
-    // Wait until the Web request registered its turn and called beginTurn (clearing timer).
-    await waitForCondition(() => (ctx.compactionManager as any).timers.size === 0);
-
-    const stopRes = await fetch(`${baseUrl}/api/chat/stop`, {
-      method: "POST",
-      headers: authHeaders,
-      body: JSON.stringify({ turnId }),
-    });
-    assert.equal(stopRes.status, 200);
-
-    const sendRes = await sendPromise;
-    assert.equal(sendRes.status, 200);
-    const events = parseSseFrames(await sendRes.text());
-    assert.equal(events.some((e) => e.type === "aborted"), true);
-
-    // Timer must be restored immediately after cancellation even before bgLock releases.
-    assert.equal((ctx.compactionManager as any).timers.size, 1);
-    assert.equal(archiveCount, 0);
-
-    releaseLock();
-    await bgLock;
-
-    await waitForCondition(() => archiveCount === 1, 2000, 15);
-    assert.equal(archiveCount, 1);
-  } finally {
-    await ctx.cleanup();
-  }
-});
-
-test("P2-5 Scenario B: cancelling queued turn 2 does not prematurely compact during active turn 1, and server.stop/dispose prevent timer resurrection", async () => {
-  let archiveCount = 0;
-  const ctx = setupWebHarness({
-    clearMode: "idle",
-    idleCommitAfterMinutes: 0.001, // 60ms
-    clearHotZoneAndArchive: async () => {
-      archiveCount += 1;
-      return true;
-    },
-  });
-
-  try {
-    const addr = await ctx.server.start();
-    assert.ok(addr);
-    const baseUrl = `http://${addr.host}:${addr.port}`;
-    const authHeaders = {
-      Authorization: `Bearer ${ctx.secretToken}`,
-      "Content-Type": "application/json",
-    };
-
-    // Seed hot messages so silent idle clear has work to archive once triggered.
-    ctx.repo.appendRawMessage({
-      canonicalUserId: "owner",
-      channel: "web",
-      role: "user",
-      content: "旧消息",
-      createdAt: Date.now() - 200,
-    });
-
-    // Hold Turn 1 inside PersonaRuntime.handleUserBatch.
-    const runtimeAny = ctx.server["deps"].getPersonaRuntime() as unknown as {
-      handleUserBatch: (...args: unknown[]) => Promise<unknown>;
-    };
-    const origHandleUserBatch = runtimeAny.handleUserBatch.bind(runtimeAny);
-    let turn1Entered!: () => void;
-    const turn1EnteredPromise = new Promise<void>((resolve) => {
-      turn1Entered = resolve;
-    });
-    let releaseTurn1!: () => void;
-    const turn1Gate = new Promise<void>((resolve) => {
-      releaseTurn1 = resolve;
-    });
-    let callIdx = 0;
-    runtimeAny.handleUserBatch = async (...args: unknown[]) => {
-      callIdx += 1;
-      if (callIdx === 1) {
-        turn1Entered();
-        await turn1Gate;
-        return {
-          bubbles: ["回合1回复"],
-          latencyMs: 5,
-          ttftMs: 2,
-          cacheHitRate: 0,
-          tps: 10,
-          toolCalls: 0,
-          abortedByStop: false,
-        };
-      }
-      return origHandleUserBatch(...args);
-    };
-
-    ctx.faux.setResponses([() => fauxAssistantMessage("回合1回复")]);
-
-    const turn1Promise = fetch(`${baseUrl}/api/chat/send`, {
-      method: "POST",
-      headers: authHeaders,
-      body: JSON.stringify({ text: "回合1", turnId: "turn-active-1" }),
-    });
-    await turn1EnteredPromise;
-
-    const turn2Promise = fetch(`${baseUrl}/api/chat/send`, {
-      method: "POST",
-      headers: authHeaders,
-      body: JSON.stringify({ text: "回合2", turnId: "turn-queued-2" }),
-    });
-    // Wait until Turn 2 is queued inside activeWebTurns.
-    await waitForCondition(() => (ctx.compactionManager as any).activeTurnCount.get("owner") === 2);
-
-    // Cancel queued Turn 2 while Turn 1 is still active.
-    const stop2Res = await fetch(`${baseUrl}/api/chat/stop`, {
-      method: "POST",
-      headers: authHeaders,
-      body: JSON.stringify({ turnId: "turn-queued-2" }),
-    });
-    assert.equal(stop2Res.status, 200);
-    const turn2Res = await turn2Promise;
-    assert.equal(turn2Res.status, 200);
-
-    // Wait longer than idleCommitAfterMinutes (60ms) while Turn 1 is STILL running.
-    await new Promise((r) => setTimeout(r, 120));
-    assert.equal((ctx.compactionManager as any).timers.size, 0);
-    assert.equal(archiveCount, 0);
-
-    // Now let Turn 1 complete normally.
-    releaseTurn1();
-    const turn1Res = await turn1Promise;
-    assert.equal(turn1Res.status, 200);
-    const turn1Events = parseSseFrames(await turn1Res.text());
-    assert.equal(turn1Events.some((e) => e.type === "assistant_bubbles"), true);
-
-    assert.equal((ctx.compactionManager as any).timers.size, 1);
-    await waitForCondition(() => archiveCount === 1, 2000, 15);
-    assert.equal(archiveCount, 1);
-
-    // Verify server.stop() + compaction.dispose() prevent timer resurrection on cancelled turn.
-    const endTurnAfterStop = ctx.compactionManager.beginTurn("owner");
-    await ctx.server.stop();
-    endTurnAfterStop({ completed: false, skipReschedule: true });
-    assert.equal((ctx.compactionManager as any).timers.size, 0);
-
-    const endTurnBeforeDispose = ctx.compactionManager.beginTurn("owner");
-    ctx.compactionManager.dispose();
-    endTurnBeforeDispose({ completed: false });
-    assert.equal((ctx.compactionManager as any).timers.size, 0);
-  } finally {
-    await ctx.cleanup();
   }
 });
 
@@ -646,7 +446,7 @@ test("P2-6: expired/finished/valid confirm outcomes across ConfirmationService, 
     // 1. Generic ConfirmationService ticket with rotated token.
     const req = await confirmationService.requestConfirm({
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       briefTitle: "高危操作",
       progressNote: "awaiting",
       promptText: "第 1 轮确认操作",
@@ -737,7 +537,7 @@ test("P2-6: expired/finished/valid confirm outcomes across ConfirmationService, 
       status: "awaiting_confirm",
       backend: "pi",
       briefTitle: "Worker 高危操作",
-      originChannel: "web",
+      originChannel: "app",
       progressNote: "awaiting",
     });
     ctx.repo.updateTicket("t_worker_confirm", {
@@ -815,7 +615,7 @@ test("P2-6: expired/finished/valid confirm outcomes across ConfirmationService, 
         status: "awaiting_confirm",
         backend: "pi",
         briefTitle: "Legacy 确认",
-        originChannel: "web",
+        originChannel: "app",
         progressNote: "awaiting",
       });
       legacyCtx.repo.updateTicket("t_legacy_confirm", {
@@ -873,7 +673,7 @@ test("Fix 1: abortActiveForUserDetailed snapshots all 51 active tickets before a
           status: "running",
           backend: "codex-cli",
           briefTitle: `任务 ${i}`,
-          originChannel: "web",
+          originChannel: "app",
           progressNote: "running",
         });
         handle.db
@@ -947,7 +747,7 @@ test("Fix 2: mergeTicketSummary & buildTicketSummaryView preserve round-2 confir
       status: "awaiting_confirm",
       backend: "codex-cli",
       briefTitle: "多轮确认工单",
-      originChannel: "web",
+      originChannel: "app",
       progressNote: "等待第 1 轮确认",
     });
     repo.updateTicket("t_rev_race", {
@@ -1030,7 +830,7 @@ test("Fix 3(a) & 3(b): CompactionManager re-checks activity after acquiring acto
     for (let i = 1; i <= 12; i++) {
       repo.appendRawMessage({
         canonicalUserId: "owner",
-        channel: "web",
+        channel: "app",
         role: i % 2 === 1 ? "user" : "assistant",
         content: `历史消息 ${i}`,
         createdAt: 1000 + i,
@@ -1104,7 +904,7 @@ test("Fix 3(a) & 3(b): CompactionManager re-checks activity after acquiring acto
     const t0 = Date.parse("2026-11-29T16:25:00Z"); // 00:25 Asia/Shanghai
     repo.appendRawMessage({
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "user",
       content: "帮我跑一个超长推理回合",
       createdAt: t0,
@@ -1187,7 +987,7 @@ test("Fix 3(a) & 3(b): CompactionManager re-checks activity after acquiring acto
     // Also verify idle mode long turn refreshes lastInteractionAt on endTurn so runSilentIdleClear defers & reschedules.
     repo.appendRawMessage({
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "user",
       content: "第二轮长回合",
       createdAt: Date.now() - 10 * 60_000,
@@ -1271,7 +1071,7 @@ test("Fix 4: /api/tickets never hides older active tickets past >20 finished one
       status: "running",
       backend: "codex-cli",
       briefTitle: "长时运行中的旧工单",
-      originChannel: "web",
+      originChannel: "app",
       progressNote: "仍在运行",
     });
     ctx.dbHandle.db
@@ -1288,7 +1088,7 @@ test("Fix 4: /api/tickets never hides older active tickets past >20 finished one
         status: "done",
         backend: "codex-cli",
         briefTitle: `已完成 ${i}`,
-        originChannel: "web",
+        originChannel: "app",
         progressNote: "done",
       });
       ctx.dbHandle.db
@@ -1354,7 +1154,7 @@ test("Fix 4: /api/tickets never hides older active tickets past >20 finished one
     // (c) "non_cancellable"
     const lockedReq = await confirmationService.requestConfirm({
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       briefTitle: "不可取消阶段工单",
       progressNote: "awaiting",
       promptText: "确认执行",
@@ -1394,7 +1194,7 @@ test("Fix 4: /api/tickets never hides older active tickets past >20 finished one
       status: "running",
       backend: "codex-cli",
       briefTitle: "顽固子进程工单",
-      originChannel: "web",
+      originChannel: "app",
       progressNote: "running",
     });
     forceExitUnconfirmed = true;

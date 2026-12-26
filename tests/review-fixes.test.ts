@@ -609,7 +609,7 @@ test("CompactionManager commitSlice aborts if /new resets working memory mid-sum
     for (let i = 1; i <= 10; i++) {
       repo.appendRawMessage({
         canonicalUserId: "owner",
-        channel: "web",
+        channel: "app",
         role: i % 2 === 1 ? "user" : "assistant",
         content: `msg ${i}`,
         createdAt: i * 1000,

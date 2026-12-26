@@ -240,6 +240,9 @@ export function createRuntimeReloader(deps: RuntimeReloaderDeps) {
     if (prevWebCfg.enabled !== nextWebCfg.enabled) {
       changes.push("[需重启生效] web.console.enabled 已变更，请重启 hato 进程");
     }
+    if (JSON.stringify(prevSnapshot.hatoConfig.app ?? {}) !== JSON.stringify(nextConfig.app ?? {})) {
+      changes.push("[需重启生效] [app] 配置已变更，请重启 hato 进程以应用 App Listener 设置");
+    }
 
     return {
       slots: resolveEffectiveSlotViews(nextConfig, deps.modelRegistry).map((s) => ({

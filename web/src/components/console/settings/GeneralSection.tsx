@@ -98,12 +98,13 @@ export function GeneralSection({
                   ...p,
                   owner: {
                     ...p.owner,
-                    proactive_channel: v as "tg" | "qq" | "last_active",
+                    proactive_channel: v as "tg" | "qq" | "app" | "last_active",
                   },
                 }))
               }
               options={[
                 { value: "last_active", label: "最近活跃通道 (last_active)" },
+                { value: "app", label: "Hato App (app)" },
                 { value: "tg", label: "Telegram (tg)" },
                 { value: "qq", label: "QQ (qq)" },
               ]}
@@ -378,7 +379,7 @@ export function GeneralSection({
             <NumericConsoleInput
               size="sm"
               value={consoleCfg.port}
-              fallback={3820}
+              fallback={3821}
               min={1}
               onCommit={(port) => setConsoleCfg({ port })}
             />

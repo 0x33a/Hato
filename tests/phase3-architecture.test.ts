@@ -360,7 +360,7 @@ test("HatoRepository domain sub-repos share DB state identically with facade met
 
     const msg = repo.appendRawMessage({
       canonicalUserId: "owner",
-      channel: "web",
+      channel: "app",
       role: "user",
       content: "facade msg",
     });
@@ -371,7 +371,7 @@ test("HatoRepository domain sub-repos share DB state identically with facade met
       status: "routing",
       backend: "builtin-pi",
       briefTitle: "facade ticket",
-      originChannel: "web",
+      originChannel: "app",
     });
     assert.equal(repo.tickets.getTicket(ticket.id)?.briefTitle, "facade ticket");
 

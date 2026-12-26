@@ -182,7 +182,7 @@ export class TicketCoordinator {
    */
   async tryRouteInboundToTicket(
     batch: InboundBatch,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; existingReplyMsgId?: string },
   ): Promise<{
     handledByTicket: boolean;
     ticketId?: string;
@@ -279,6 +279,7 @@ export class TicketCoordinator {
       expectedUpdatedAt: snapshot.updatedAt,
       expectedResultJson: snapshot.resultJson,
       expectedContextToMsgId: snapshot.contextToMsgId,
+      ...(options?.existingReplyMsgId ? { existingReplyMsgId: options.existingReplyMsgId } : {}),
       replyMessage: {
         channel: batch.originChannel,
         platformMsgId: formatInboundBatchPlatformMsgId(batch),

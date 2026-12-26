@@ -156,12 +156,12 @@ describe("Phase 1 & 2 hardening regressions", () => {
         timezone: "Asia/Singapore",
         openLoops: [{ content: "Web 提醒", dueAt: "2026-12-23 21:00" }],
         sourceMsgId: "msg_web_1",
-        notifyChannel: "web",
+        notifyChannel: "app",
         nowMs: now,
       });
       const loops = repo.listOpenLoops("u1", 10);
       expect(loops.find((l) => l.sourceMsgId === "msg_qq_1")?.notifyChannel).toBe("qq");
-      expect(loops.find((l) => l.sourceMsgId === "msg_web_1")?.notifyChannel).toBe("default");
+      expect(loops.find((l) => l.sourceMsgId === "msg_web_1")?.notifyChannel).toBe("app");
       dbHandle.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });

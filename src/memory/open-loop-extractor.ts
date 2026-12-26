@@ -138,7 +138,7 @@ export function persistExtractedOpenLoops(params: {
   if (!openLoops || openLoops.length === 0) return 0;
 
   const notifyChannel =
-    params.notifyChannel === "tg" || params.notifyChannel === "qq"
+    params.notifyChannel === "tg" || params.notifyChannel === "qq" || params.notifyChannel === "app"
       ? params.notifyChannel
       : "default";
   const nowMs = params.nowMs ?? Date.now();

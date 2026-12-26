@@ -54,14 +54,13 @@ function openSseStream(
 
 /**
  * Manages authenticated Server-Sent Events (SSE) streams and broadcast channels
- * for traces, runtime logs, chat history refresh signals, and ticket activity.
+ * for traces, runtime logs, and ticket activity.
  */
 export class SseHub {
   private readonly protectedStreams = new Map<
     ServerResponse,
     { req: IncomingMessage; cancel?: () => void }
   >();
-  private readonly chatEventClients = new Set<ServerResponse>();
 
   trackProtectedStream(req: IncomingMessage, res: ServerResponse, cancel?: () => void): void {
     this.protectedStreams.set(res, { req, cancel });
@@ -82,21 +81,6 @@ export class SseHub {
         else sendJson(res, 401, { ok: false, error: "Unauthorized" });
       }
       cancel?.();
-    }
-  }
-
-  notifyChatHistoryUpdated(reason: string, ticketId?: string): void {
-    const payload = JSON.stringify({
-      type: "refresh_history",
-      reason,
-      ...(ticketId ? { ticketId } : {}),
-    });
-    for (const client of this.chatEventClients) {
-      if (client.writableEnded) {
-        this.chatEventClients.delete(client);
-        continue;
-      }
-      client.write(`data: ${payload}\n\n`);
     }
   }
 
@@ -154,13 +138,6 @@ export class SseHub {
     });
   }
 
-  handleChatEventsStream(req: IncomingMessage, res: ServerResponse): void {
-    openSseStream(req, res, () => {
-      this.chatEventClients.delete(res);
-    });
-    this.chatEventClients.add(res);
-  }
-
   handleTicketActivityStream(
     deps: Pick<SseStreamDeps, "getConfig" | "getRepo">,
     url: URL,
@@ -210,9 +187,10 @@ export class SseHub {
   }
 
   closeAll(): void {
-    for (const client of this.chatEventClients) {
-      if (!client.writableEnded) client.end();
+    for (const [res, { cancel }] of this.protectedStreams) {
+      if (!res.writableEnded) res.end();
+      cancel?.();
     }
-    this.chatEventClients.clear();
+    this.protectedStreams.clear();
   }
 }

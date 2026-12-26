@@ -177,7 +177,7 @@ describe("Postmortem 2026-12-19 P0 fixes", () => {
       const baseTs = Date.now() - 10_000;
       repo.appendRawMessage({
         canonicalUserId: "owner",
-        channel: "web",
+        channel: "app",
         role: "assistant",
         content: "扫描链接在 http://192.168.2.231:8765/",
         createdAt: baseTs,
@@ -201,7 +201,7 @@ describe("Postmortem 2026-12-19 P0 fixes", () => {
       const searchTool = memoryTools.find((t) => t.name === "search_past_sessions")!;
       const out = await searchTool.execute("c1", { query: "192.168.2.231" });
       const text = (out.content[0] as { text: string }).text;
-      expect(text).toContain("· web]");
+      expect(text).toContain("· app]");
     } finally {
       dbHandle.close();
     }
@@ -778,7 +778,7 @@ rl.on("line", async (line) => {
       },
     );
 
-    const makeChannelBatch = (channel: "qq" | "web", text: string, id: string): InboundBatch => ({
+    const makeChannelBatch = (channel: "qq" | "app", text: string, id: string): InboundBatch => ({
       canonicalUserId: "owner",
       originChannel: channel,
       originPlatformUserId: "u1",
@@ -867,7 +867,7 @@ rl.on("line", async (line) => {
       // 2. P1-3: /stop cancellation persists already-sent bubble to raw_messages without external replay duplication
       const delivered2: string[] = [];
       const turn2 = runtime.handleUserBatch(
-        makeChannelBatch("web", "CANCEL_AND_PERSIST", "m2"),
+        makeChannelBatch("app", "CANCEL_AND_PERSIST", "m2"),
         [],
         {
           sendBubblesToUser: async (b) => {
@@ -882,7 +882,7 @@ rl.on("line", async (line) => {
       expect(
         runtime.handleIncomingDuringActiveTurn({
           canonicalUserId: "owner",
-          channel: "web",
+          channel: "app",
           platformUserId: "u1",
           platformMsgId: "m2_stop",
           text: "不不不",
@@ -898,7 +898,7 @@ rl.on("line", async (line) => {
         .listRecentMessages("owner", 20)
         .filter((m) => m.role === "assistant" && m.content.includes("已发出但随后被停掉的气泡"));
       expect(persistedAssistant).toHaveLength(1);
-      expect(persistedAssistant[0]!.channel).toBe("web");
+      expect(persistedAssistant[0]!.channel).toBe("app");
 
       // 3. P0-3: vm_unrestricted allows builtin read_file in vm_workdir while blocking .env
       await runtime.handleUserBatch(makeChannelBatch("qq", "CHECK_VM_READONLY", "m3"), [], {

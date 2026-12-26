@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, gte, inArray, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import { normalizePlatformMsgIds } from "../../gateway/reply-context.js";
 import type { ChannelName, HomeChannelPlatform, InboundAttachment } from "../../gateway/types.js";
+import { logWarn, summarizeError } from "../../utils/logger.js";
 import type { HatoDb } from "../client.js";
 import { chatSessions, rawMessages, turnTraces, workingMemoryBlocks } from "../schema.js";
 import type { SettingsRepo } from "./settings-repo.js";
 import {
   archiveSearchFilter,
   limitedArchiveMatches,
+  isHiddenInternalTicketEvent,
   toRawMessageRecord,
   type ChatSessionRecord,
   type HotzoneKind,
@@ -55,14 +57,45 @@ function extractPrimaryQuotedNeedle(quotedText: string): string {
  * Persists raw chat transcripts, working-memory watermarks, compaction states,
  * and archived chat session search.
  */
+export type RawMessageChangeEvent = {
+  kind: "created" | "updated";
+  record: RawMessageRecord;
+};
+
+export type PrepareMessageAttachmentsFn = (params: {
+  canonicalUserId: string;
+  messageId: string;
+  attachments: InboundAttachment[];
+}) => InboundAttachment[];
+
 export class MessageRepo {
+  private readonly messageListeners = new Set<(ev: RawMessageChangeEvent) => void>();
+
   constructor(
     private readonly db: HatoDb,
     private readonly settings: SettingsRepo,
     private readonly getLatestTurnTrace: (
       canonicalUserId: string,
     ) => { createdAt: number } | null,
+    private readonly onPrepareAttachments?: PrepareMessageAttachmentsFn,
   ) {}
+
+  subscribeMessageChange(listener: (ev: RawMessageChangeEvent) => void): () => void {
+    this.messageListeners.add(listener);
+    return () => {
+      this.messageListeners.delete(listener);
+    };
+  }
+
+  notifyMessageChange(ev: RawMessageChangeEvent): void {
+    for (const listener of this.messageListeners) {
+      try {
+        listener(ev);
+      } catch (err) {
+        logWarn("DB", `message change listener failed: ${summarizeError(err)}`);
+      }
+    }
+  }
 
   appendRawMessage(params: {
     id?: string;
@@ -77,7 +110,15 @@ export class MessageRepo {
   }): RawMessageRecord {
     const id = params.id ?? `msg_${Date.now()}_${randomUUID().slice(0, 8)}`;
     const createdAt = params.createdAt ?? Date.now();
-    const attachments = params.attachments ?? [];
+    const rawAttachments = params.attachments ?? [];
+    const attachments =
+      rawAttachments.length > 0 && this.onPrepareAttachments
+        ? this.onPrepareAttachments({
+            canonicalUserId: params.canonicalUserId,
+            messageId: id,
+            attachments: rawAttachments,
+          })
+        : rawAttachments;
 
     this.db
       .insert(rawMessages)
@@ -94,7 +135,7 @@ export class MessageRepo {
       })
       .run();
 
-    return {
+    const record: RawMessageRecord = {
       id,
       canonicalUserId: params.canonicalUserId,
       channel: params.channel,
@@ -105,6 +146,8 @@ export class MessageRepo {
       attachments,
       createdAt,
     };
+    this.notifyMessageChange({ kind: "created", record });
+    return record;
   }
 
   updateRawMessage(id: string, patch: { content: string; createdAt?: number }): void {
@@ -116,6 +159,13 @@ export class MessageRepo {
       })
       .where(eq(rawMessages.id, id))
       .run();
+
+    if (this.messageListeners.size > 0) {
+      const updated = this.db.select().from(rawMessages).where(eq(rawMessages.id, id)).get();
+      if (updated) {
+        this.notifyMessageChange({ kind: "updated", record: toRawMessageRecord(updated) });
+      }
+    }
   }
 
   findMessageByPlatformId(channel: ChannelName, platformMsgId: string): RawMessageRecord | null {
@@ -1034,5 +1084,109 @@ export class MessageRepo {
       .get();
     if (!row) return null;
     return row.channel === "tg" || row.channel === "qq" ? row.channel : null;
+  }
+
+  getLastActiveChannel(canonicalUserId: string): ChannelName | null {
+    const row = this.db
+      .select({ channel: rawMessages.channel })
+      .from(rawMessages)
+      .where(
+        and(
+          eq(rawMessages.canonicalUserId, canonicalUserId),
+          eq(rawMessages.role, "user"),
+          inArray(rawMessages.channel, ["tg", "qq", "app"]),
+        ),
+      )
+      .orderBy(desc(rawMessages.createdAt), desc(rawMessages.id))
+      .limit(1)
+      .get();
+    if (!row) return null;
+    return row.channel === "tg" || row.channel === "qq" || row.channel === "app"
+      ? row.channel
+      : null;
+  }
+
+  listUnifiedTimeline(
+    canonicalUserId: string,
+    opts?: { beforeId?: string; limit?: number; channel?: ChannelName },
+  ): { messages: RawMessageRecord[]; hasMore: boolean; nextBeforeId: string | null } {
+    const limit = Math.max(1, Math.min(100, Math.round(opts?.limit ?? 40)));
+    const conditions = [eq(rawMessages.canonicalUserId, canonicalUserId)];
+    if (opts?.channel) {
+      conditions.push(eq(rawMessages.channel, opts.channel));
+    }
+
+    if (opts?.beforeId) {
+      const anchor = this.db
+        .select({ id: rawMessages.id, createdAt: rawMessages.createdAt })
+        .from(rawMessages)
+        .where(
+          and(
+            eq(rawMessages.canonicalUserId, canonicalUserId),
+            eq(rawMessages.id, opts.beforeId),
+          ),
+        )
+        .get();
+      if (!anchor) {
+        return { messages: [], hasMore: false, nextBeforeId: null };
+      }
+      conditions.push(
+        or(
+          lt(rawMessages.createdAt, anchor.createdAt),
+          and(eq(rawMessages.createdAt, anchor.createdAt), lt(rawMessages.id, anchor.id)),
+        )!,
+      );
+    }
+
+    const fetchBatch = Math.min(400, Math.max(limit * 3, limit + 20));
+    const visible: RawMessageRecord[] = [];
+    let cursorCreatedAt: number | null = null;
+    let cursorId: string | null = null;
+    let exhausted = false;
+
+    while (visible.length <= limit) {
+      const pageConds = [...conditions];
+      if (cursorCreatedAt !== null && cursorId !== null) {
+        pageConds.push(
+          or(
+            lt(rawMessages.createdAt, cursorCreatedAt),
+            and(eq(rawMessages.createdAt, cursorCreatedAt), lt(rawMessages.id, cursorId)),
+          )!,
+        );
+      }
+      const rows = this.db
+        .select()
+        .from(rawMessages)
+        .where(and(...pageConds))
+        .orderBy(desc(rawMessages.createdAt), desc(rawMessages.id))
+        .limit(fetchBatch)
+        .all();
+
+      for (const row of rows) {
+        const rec = toRawMessageRecord(row);
+        if (isHiddenInternalTicketEvent(rec)) {
+          continue;
+        }
+        visible.push(rec);
+        if (visible.length > limit) break;
+      }
+
+      if (rows.length < fetchBatch || visible.length > limit) {
+        exhausted = rows.length < fetchBatch;
+        break;
+      }
+      const tail = rows[rows.length - 1]!;
+      cursorCreatedAt = tail.createdAt;
+      cursorId = tail.id;
+    }
+
+    const hasMore = visible.length > limit || !exhausted;
+    const pageDesc = visible.slice(0, limit);
+    const chronological = pageDesc.reverse();
+    return {
+      messages: chronological,
+      hasMore,
+      nextBeforeId: hasMore && chronological.length > 0 ? chronological[0]!.id : null,
+    };
   }
 }

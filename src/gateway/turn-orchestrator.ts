@@ -1,9 +1,13 @@
+import { randomBytes } from "node:crypto";
+import type { LiveTurnBridge } from "../app-sync/live-turn-bridge.js";
+import { createAuditedPhotoSender } from "../app-sync/omnichannel-projector.js";
 import type { ActorLock } from "../bus/actor-bus.js";
 import type { HatoConfig } from "../config/app.js";
 import type { HatoRepository } from "../db/repo.js";
 import type { TicketCoordinator } from "../dispatch/coordinator.js";
 import type { CompactionManager } from "../memory/compaction.js";
 import type { MemoryCurator } from "../memory/curator.js";
+import { parsePureErrorInterruptionNotice } from "../persona/interruption.js";
 import { isNoReplyOutput } from "../persona/agent.js";
 import type { IPersonaRuntime } from "../persona/runtime-interface.js";
 import type { StickerService } from "../stickers/service.js";
@@ -22,7 +26,10 @@ export interface TurnOrchestratorDeps {
   getConfig: () => HatoConfig;
   getPersonaRuntime: () => IPersonaRuntime;
   getAdapter: (channel: "tg" | "qq") => ChannelAdapter | null;
-  repo: Pick<HatoRepository, "updateLatestAssistantPlatformMsgId">;
+  repo: Pick<HatoRepository, "updateLatestAssistantPlatformMsgId"> &
+    Partial<Pick<HatoRepository, "appendRawMessage" | "listRecentMessages">>;
+  liveTurnBridge?: LiveTurnBridge;
+  dataDir?: string;
   actorLock: Pick<ActorLock, "run" | "runDetached">;
   debouncer: Pick<MessageDebouncer, "enqueue" | "hasPending" | "discardUser">;
   confirmationService: Pick<ConfirmationService, "tryHandleConfirmText">;
@@ -112,7 +119,7 @@ export class TurnOrchestrator {
           if (drained.length === 0) return;
 
           const mergedBatch = mergeInboundBatches(drained);
-          if (mergedBatch.originChannel === "web") return;
+          if (mergedBatch.originChannel === "app") return;
           const adapter = this.deps.getAdapter(mergedBatch.originChannel);
           if (!adapter) return;
           const targetId = mergedBatch.originPlatformUserId;
@@ -141,14 +148,34 @@ export class TurnOrchestrator {
           let superseded = false;
           let abortedByStop = false;
           const earlySentIds: string[] = [];
+          const liveTurn = this.deps.liveTurnBridge?.beginTurn({
+            turnId: `turn_${mergedBatch.originChannel}_${Date.now().toString(36)}_${randomBytes(3).toString("hex")}`,
+            threadId: "main",
+            originChannel: mergedBatch.originChannel,
+            initialLabel: "正在思考",
+          });
+          const committedCount = { value: 0 };
+          const imSendPhoto = adapter.sendPhoto
+            ? (photo: Buffer, caption?: string) => adapter.sendPhoto!(targetId, photo, caption)
+            : undefined;
+          const auditedSendPhoto =
+            imSendPhoto && this.deps.dataDir && this.deps.repo.appendRawMessage
+              ? createAuditedPhotoSender({
+                  repo: this.deps.repo as Pick<HatoRepository, "appendRawMessage">,
+                  dataDir: this.deps.dataDir,
+                  canonicalUserId: uid,
+                  channel: mergedBatch.originChannel,
+                  imSendPhoto,
+                })
+              : imSendPhoto;
           try {
             const output = await this.deps
               .getPersonaRuntime()
               .handleUserBatch(mergedBatch, mergedBatch.images ?? [], {
-                sendPhotoToUser: adapter.sendPhoto
-                  ? (photo, caption) => adapter.sendPhoto!(targetId, photo, caption)
-                  : undefined,
+                sendPhotoToUser: auditedSendPhoto,
                 shouldSuppressSend: hasNewerQueuedInput,
+                onTextDelta: (delta) => liveTurn?.pushDelta(delta),
+                onActivityPhase: (phase, label) => liveTurn?.setPhase(phase, label),
                 sendBubblesToUser: async (earlyBubbles) => {
                   const safeEarly = earlyBubbles.filter((b) => b.trim() && !isNoReplyOutput(b));
                   if (safeEarly.length === 0 || hasNewerQueuedInput()) return;
@@ -156,10 +183,15 @@ export class TurnOrchestrator {
                   if (Array.isArray(ids)) {
                     earlySentIds.push(...ids);
                   }
+                  for (const b of safeEarly) {
+                    liveTurn?.commitBubble(b);
+                    committedCount.value += 1;
+                  }
                   await adapter.sendTyping?.(targetId).catch(() => undefined);
                 },
                 onRetryNotice: async (noticeText) => {
                   if (hasNewerQueuedInput()) return;
+                  liveTurn?.setPhase("thinking", noticeText);
                   await adapter.sendText(targetId, noticeText).catch(() => undefined);
                   await adapter.sendTyping?.(targetId).catch(() => undefined);
                 },
@@ -169,18 +201,34 @@ export class TurnOrchestrator {
             abortedByStop = Boolean(output.abortedByStop);
           } catch (err) {
             logError("PERSONA", "turn failed", err);
-            await adapter
-              .sendText(targetId, formatUserFacingTurnError(err))
-              .catch(() => undefined);
+            const userErrorText = formatUserFacingTurnError(err);
+            liveTurn?.fail(userErrorText, true);
+            const recent = this.deps.repo.listRecentMessages?.(uid, 3) ?? [];
+            const lastAssistant = recent.filter((m) => m.role === "assistant").pop();
+            const alreadyRecordedNotice = Boolean(
+              lastAssistant && parsePureErrorInterruptionNotice(lastAssistant.content),
+            );
+            if (!alreadyRecordedNotice) {
+              this.deps.repo.appendRawMessage?.({
+                canonicalUserId: uid,
+                channel: mergedBatch.originChannel,
+                role: "assistant",
+                content: userErrorText,
+                createdAt: Date.now(),
+              });
+            }
+            await adapter.sendText(targetId, userErrorText).catch(() => undefined);
             return;
           }
 
           if (superseded) {
+            liveTurn?.abort(true);
             logInfo("PERSONA", `superseded stale reply for ${uid}; re-thinking with newer message`);
             return;
           }
 
           if (abortedByStop) {
+            liveTurn?.abort(false);
             if (earlySentIds.length > 0) {
               this.deps.repo.updateLatestAssistantPlatformMsgId(
                 uid,
@@ -193,6 +241,7 @@ export class TurnOrchestrator {
             return;
           }
 
+          let liveTurnFinished = false;
           try {
             const outboundBubbles = bubblesToSend.filter((b) => b.trim() && !isNoReplyOutput(b));
             let trailingSentIds: string[] = [];
@@ -200,6 +249,9 @@ export class TurnOrchestrator {
               const sentIds = await adapter.sendBubbles(targetId, outboundBubbles, bubbleDelayRange);
               if (Array.isArray(sentIds)) {
                 trailingSentIds = sentIds;
+              }
+              for (const b of outboundBubbles) {
+                liveTurn?.commitBubble(b);
               }
             }
             const allSentIds = [...earlySentIds, ...trailingSentIds];
@@ -210,6 +262,8 @@ export class TurnOrchestrator {
                 allSentIds,
               );
             }
+            liveTurn?.finish();
+            liveTurnFinished = true;
             this.deps.memoryCurator.recordInteraction(uid);
             void this.deps.actorLock.runDetached(() =>
               this.deps.compactionManager.checkHighWatermark(uid).catch((err) => {
@@ -217,11 +271,17 @@ export class TurnOrchestrator {
               }),
             );
           } catch (err) {
+            liveTurn?.fail(formatUserFacingTurnError(err), true);
+            liveTurnFinished = true;
             logError(
               mergedBatch.originChannel.toUpperCase(),
               "outbound send failed after retries",
               err,
             );
+          } finally {
+            if (!liveTurnFinished) {
+              liveTurn?.finish();
+            }
           }
         } finally {
           endTurn({ completed: true });
