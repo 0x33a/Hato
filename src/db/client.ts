@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS raw_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_raw_messages_user_time ON raw_messages (canonical_user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_raw_messages_platform_msg ON raw_messages (channel, platform_msg_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_raw_messages_app_client_msg ON raw_messages (canonical_user_id, platform_msg_id) WHERE channel = 'app' AND role = 'user' AND platform_msg_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS working_memory_blocks (
   canonical_user_id TEXT PRIMARY KEY,
@@ -362,27 +363,58 @@ export function openDatabase(sqlitePath: string, options?: OpenDatabaseOptions):
     );
   }
 
-  const tableCountRow = sqlite
-    .query<{ cnt: number }, []>(
-      "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-    )
-    .get();
-  const existingTables = Number(tableCountRow?.cnt ?? 0);
-
-  if (existingTables > 0) {
-    const actualVersion = getSchemaVersion(sqlite);
-    if (actualVersion !== CURRENT_SCHEMA_VERSION) {
-      sqlite.close();
-      throw new Error(
-        `Database schema version ${actualVersion} does not match required version ${CURRENT_SCHEMA_VERSION}. Run external migration script: bun scripts/migrate-app-v1.ts --db "${sqlitePath}" --config <hato.toml>`,
-      );
+  if (isReadonly) {
+    const tableCountRow = sqlite
+      .query<{ cnt: number }, []>(
+        "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+      )
+      .get();
+    const existingTables = Number(tableCountRow?.cnt ?? 0);
+    if (existingTables > 0) {
+      const actualVersion = getSchemaVersion(sqlite);
+      if (actualVersion !== CURRENT_SCHEMA_VERSION) {
+        sqlite.close();
+        throw new Error(
+          actualVersion > CURRENT_SCHEMA_VERSION
+            ? `Database schema version ${actualVersion} is newer than supported version ${CURRENT_SCHEMA_VERSION}. Please upgrade Hato.`
+            : `Database schema version ${actualVersion} does not match required version ${CURRENT_SCHEMA_VERSION}. Run external migration script: bun scripts/migrate-app-v1.ts --db "${sqlitePath}" --config <hato.toml>`,
+        );
+      }
     }
-  }
+  } else {
+    sqlite.exec("BEGIN IMMEDIATE;");
+    try {
+      const tableCountRow = sqlite
+        .query<{ cnt: number }, []>(
+          "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )
+        .get();
+      const existingTables = Number(tableCountRow?.cnt ?? 0);
 
-  if (!isReadonly) {
-    sqlite.exec(INIT_SQL);
-    if (existingTables === 0) {
-      sqlite.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
+      if (existingTables > 0) {
+        const actualVersion = getSchemaVersion(sqlite);
+        if (actualVersion !== CURRENT_SCHEMA_VERSION) {
+          throw new Error(
+            actualVersion > CURRENT_SCHEMA_VERSION
+              ? `Database schema version ${actualVersion} is newer than supported version ${CURRENT_SCHEMA_VERSION}. Please upgrade Hato.`
+              : `Database schema version ${actualVersion} does not match required version ${CURRENT_SCHEMA_VERSION}. Run external migration script: bun scripts/migrate-app-v1.ts --db "${sqlitePath}" --config <hato.toml>`,
+          );
+        }
+      }
+
+      sqlite.exec(INIT_SQL);
+      if (existingTables === 0) {
+        sqlite.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
+      }
+      sqlite.exec("COMMIT;");
+    } catch (err) {
+      try {
+        sqlite.exec("ROLLBACK;");
+      } catch {
+        // ignore rollback error
+      }
+      sqlite.close();
+      throw err;
     }
   }
 

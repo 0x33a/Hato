@@ -311,6 +311,9 @@ impl EphemeralKemKeypair {
             .map_err(|_| "Invalid X25519 pk".to_string())?;
         let srv_pk = X25519PublicKey::from(srv_arr);
         let x_shared = self.x25519_sk.diffie_hellman(&srv_pk);
+        if !x_shared.was_contributory() {
+            return Err("Non-contributory X25519 shared secret".to_string());
+        }
 
         let ct: MlKemCiphertext<MlKem768> = mlkem768_ct
             .try_into()

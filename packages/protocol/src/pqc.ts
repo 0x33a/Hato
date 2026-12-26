@@ -82,6 +82,9 @@ export function b64urlDecode(str: string): Uint8Array {
   for (let i = 0; i < binary.length; i++) {
     out[i] = binary.charCodeAt(i);
   }
+  if (b64urlEncode(out) !== str) {
+    throw new Error("Non-canonical base64url string");
+  }
   return out;
 }
 
@@ -412,10 +415,21 @@ export function parsePairingQrUri(uri: string): PairingQrPayload | null {
     if (!serverUrl || !code || !serverPubkeyFp) return null;
     const serverParsed = new URL(serverUrl);
     if (serverParsed.protocol !== "https:" && serverParsed.protocol !== "http:") return null;
-    if (!B64URL_REGEX.test(serverPubkeyFp) || serverPubkeyFp.length < 32) return null;
+    if (
+      serverParsed.username ||
+      serverParsed.password ||
+      (serverParsed.pathname && serverParsed.pathname !== "/") ||
+      serverParsed.search ||
+      serverParsed.hash
+    ) {
+      return null;
+    }
+    if (!B64URL_REGEX.test(serverPubkeyFp)) return null;
+    const fpBytes = b64urlDecode(serverPubkeyFp);
+    if (fpBytes.length !== 32) return null;
     return {
       version: 2,
-      serverUrl: serverUrl.replace(/\/+$/, ""),
+      serverUrl: serverParsed.origin,
       code,
       serverPubkeyFp,
     };

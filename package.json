@@ -24,7 +24,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "typecheck:protocol": "tsc --noEmit -p packages/protocol/tsconfig.json",
     "typecheck:tests": "tsc --noEmit -p tsconfig.tests.json",
-    "test": "bun test --timeout 20000 tests/",
+    "test": "bun test --timeout 20000 tests/ web/tests/",
     "release:pack": "bash scripts/pack-release.sh"
   },
   "dependencies": {

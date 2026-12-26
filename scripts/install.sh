@@ -238,6 +238,10 @@ if [[ -n "$TARGET_DIR" ]]; then
       rsync -a --delete \
         --exclude 'node_modules' \
         --exclude 'web/node_modules' \
+        --exclude 'app/node_modules' \
+        --exclude 'packages/protocol/node_modules' \
+        --exclude 'app/src-tauri/target' \
+        --exclude 'hatod/bin' \
         --exclude '.git' \
         --exclude 'data' \
         --exclude 'release' \
@@ -251,6 +255,10 @@ if [[ -n "$TARGET_DIR" ]]; then
       tar -C "${SOURCE_ROOT}" \
         --exclude='node_modules' \
         --exclude='web/node_modules' \
+        --exclude='app/node_modules' \
+        --exclude='packages/protocol/node_modules' \
+        --exclude='app/src-tauri/target' \
+        --exclude='hatod/bin' \
         --exclude='.git' \
         --exclude='data' \
         --exclude='release' \
@@ -354,8 +362,12 @@ else
     bun install
   fi
   if [[ -f "${INSTALL_DIR}/web/package.json" ]]; then
-    bun install --cwd "${INSTALL_DIR}/web"
+    bun install --cwd "${INSTALL_DIR}/web" --frozen-lockfile
     bun run build:web
+  fi
+  if [[ -f "${INSTALL_DIR}/app/package.json" ]]; then
+    bun install --cwd "${INSTALL_DIR}/app" --frozen-lockfile
+    bun run build:app
   fi
 fi
 

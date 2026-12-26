@@ -3,6 +3,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde::Serialize;
+use tauri::{AppHandle, Manager};
+
+use crate::pqc::random_handle;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CapturedImage {
@@ -12,17 +15,26 @@ pub struct CapturedImage {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn temp_capture_path() -> std::path::PathBuf {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!("hato_capture_{}_{ts}.png", std::process::id()))
+fn temp_capture_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let base = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("无法获取缓存目录: {e}"))?;
+    let dir = base.join("captures");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建截图缓存目录: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("无法设置截图缓存目录权限: {e}"))?;
+    }
+    let name = random_handle("capture")?;
+    Ok(dir.join(format!("{name}.png")))
 }
 
 #[cfg(target_os = "macos")]
-pub fn capture_screen_interactive() -> Result<Option<CapturedImage>, String> {
-    let tmp_path = temp_capture_path();
+pub fn capture_screen_interactive(app: &AppHandle) -> Result<Option<CapturedImage>, String> {
+    let tmp_path = temp_capture_path(app)?;
     let status = std::process::Command::new("/usr/sbin/screencapture")
         .args(["-i", "-x"])
         .arg(&tmp_path)
@@ -52,8 +64,8 @@ pub fn capture_screen_interactive() -> Result<Option<CapturedImage>, String> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn capture_screen_interactive() -> Result<Option<CapturedImage>, String> {
-    let tmp_path = temp_capture_path();
+pub fn capture_screen_interactive(app: &AppHandle) -> Result<Option<CapturedImage>, String> {
+    let tmp_path = temp_capture_path(app)?;
     let tools: [(&str, Vec<String>); 2] = [
         (
             "gnome-screenshot",
@@ -83,7 +95,6 @@ pub fn capture_screen_interactive() -> Result<Option<CapturedImage>, String> {
                 }));
             }
             let _ = std::fs::remove_file(&tmp_path);
-            return Ok(None);
         }
     }
 
@@ -95,6 +106,6 @@ pub fn capture_screen_interactive() -> Result<Option<CapturedImage>, String> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn capture_screen_interactive() -> Result<Option<CapturedImage>, String> {
+pub fn capture_screen_interactive(_app: &AppHandle) -> Result<Option<CapturedImage>, String> {
     Err("请使用 Win+Shift+S 截图后直接粘贴到输入框".to_string())
 }

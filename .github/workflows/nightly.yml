@@ -26,12 +26,13 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: "1.4.2"
 
       - name: Install dependencies
         run: |
           bun install --frozen-lockfile
           bun install --cwd web --frozen-lockfile
+          bun install --cwd app --frozen-lockfile
 
       - name: Pack nightly release
         run: bash scripts/pack-release.sh nightly
@@ -67,6 +68,27 @@ jobs:
               --title "Hato Nightly (${SHORT_SHA})" \
               --notes "$NOTES" \
               --prerelease
+            rm -f release/SHA256SUMS.existing
+            gh release download nightly -p SHA256SUMS -O release/SHA256SUMS.existing --clobber 2>/dev/null || true
+            if [ -f release/SHA256SUMS.existing ]; then
+              python3 -c '
+import pathlib, sys
+def parse(p):
+    out = {}
+    for line in pathlib.Path(p).read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) == 2:
+            out[parts[1].lstrip("*")] = line
+    return out
+merged = parse(sys.argv[1])
+merged.update(parse(sys.argv[2]))
+pathlib.Path(sys.argv[2]).write_text("\n".join(merged[k] for k in sorted(merged)) + "\n", encoding="utf-8")
+' release/SHA256SUMS.existing release/SHA256SUMS
+              rm -f release/SHA256SUMS.existing
+            fi
             gh release upload nightly \
               release/hato-nightly.tar.gz \
               release/SHA256SUMS \

@@ -45,6 +45,9 @@ export function MediaLightbox() {
         }
         return;
       }
+      if (bridge.kind === "tauri-desktop") {
+        return;
+      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "保存失败", "danger");
       return;

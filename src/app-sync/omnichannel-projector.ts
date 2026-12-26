@@ -3,6 +3,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { AppFeedItem } from "@hato/protocol";
 import type { SendPhotoToUserFn } from "../browser/runtime.js";
+import { isHiddenInternalTicketEvent } from "../db/repos/types.js";
+import { parsePureErrorInterruptionNotice } from "../persona/interruption.js";
 import type { HatoRepository, RawMessageChangeEvent, TicketChangeEvent } from "../db/repo.js";
 import type { ChannelName } from "../gateway/types.js";
 import { detectSafeRasterImageMime } from "../web-console/http-utils.js";
@@ -57,11 +59,21 @@ export class AppOmnichannelProjector {
 
   private handleMessageChange(ev: RawMessageChangeEvent): void {
     const { record } = ev;
-    if (record.role === "executed_event") return;
+    if (isHiddenInternalTicketEvent(record)) return;
+    if (record.role === "assistant" && parsePureErrorInterruptionNotice(record.content)) {
+      return;
+    }
     const msg = toAppMessage(record, {
       appRepo: this.deps.repo.app,
       bubbleCfg: this.deps.getBubbleCfg(),
-      lookupReplyPreview: (id) => this.deps.repo.getRawMessageById(record.canonicalUserId, id)?.content ?? null,
+      lookupReplyPreview: (id) => {
+        const direct = this.deps.repo.getRawMessageById(record.canonicalUserId, id);
+        if (direct) return direct.content;
+        const byPlatform = this.deps.repo.findMessageByPlatformId(record.channel, id);
+        return byPlatform && byPlatform.canonicalUserId === record.canonicalUserId
+          ? byPlatform.content
+          : null;
+      },
     });
     this.deps.eventHub.publish(record.canonicalUserId, {
       type: ev.kind === "created" ? "message.created" : "message.updated",
@@ -92,9 +104,11 @@ export class AppOmnichannelProjector {
       const outcome =
         ticket.status === "done" || ticket.status === "running"
           ? "approved"
-          : ticket.status === "cancelled"
-            ? "cancelled"
-            : "expired";
+          : ticket.status === "cancelled" && ticket.progressNote === "确认令牌已过期"
+            ? "expired"
+            : ticket.status === "cancelled"
+              ? "cancelled"
+              : "expired";
       this.deps.eventHub.publish(ticket.canonicalUserId, {
         type: "confirm.resolved",
         ticket_id: ticket.id,

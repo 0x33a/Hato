@@ -17,9 +17,9 @@ import {
 import {
   clearStoredPairing,
   createDeviceIdentity,
-  loadStoredPairing,
+  loadStoredPairingAsync,
   restoreDeviceKeypair,
-  saveStoredPairing,
+  saveStoredPairingAsync,
   verifyPairingReceiptSignature,
   type StoredPairingRecord,
 } from "../lib/identity.js";
@@ -57,35 +57,55 @@ function makeHandle(prefix: string): string {
   return `${prefix}_${b64urlEncode(randomBytes(16))}`;
 }
 
+const PENDING_TTL_MS = 5 * 60_000;
+const PENDING_MAX_ENTRIES = 16;
+
+function prunePendingMap<T extends { createdAt: number }>(map: Map<string, T>, now = Date.now()): void {
+  for (const [key, entry] of map) {
+    if (now - entry.createdAt > PENDING_TTL_MS) map.delete(key);
+  }
+  while (map.size >= PENDING_MAX_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (!oldest) break;
+    map.delete(oldest);
+  }
+}
+
 export class WebPlatformAdapter implements PlatformBridge {
   readonly kind = "web" as const;
   readonly clientPlatform = "web" as const;
 
   private readonly pendingPairings = new Map<
     string,
-    { seedB64: string; keypair: HybridIdentityKeypair; fingerprint: string }
+    { seedB64: string; keypair: HybridIdentityKeypair; fingerprint: string; createdAt: number }
   >();
   private readonly pendingKems = new Map<
     string,
-    { kem: ReturnType<typeof createEphemeralKem>; clientNonce: Uint8Array }
+    { kem: ReturnType<typeof createEphemeralKem>; clientNonce: Uint8Array; createdAt: number }
   >();
-  private readonly pendingSessions = new Map<string, { sessionKey: Uint8Array }>();
+  private readonly pendingSessions = new Map<
+    string,
+    { sessionKey: Uint8Array; createdAt: number }
+  >();
   private activeSession: {
     sessionKey: Uint8Array;
     sessionId: string;
+    sessionEpoch: number;
+    sessionExpiresAt: number;
     bearerToken: string;
   } | null = null;
 
   readonly identity: PlatformBridge["identity"] = {
     getPairingRecord: async (): Promise<PairingRecord | null> => {
-      const stored = loadStoredPairing();
+      const stored = await loadStoredPairingAsync();
       return stored ? toPublicPairingRecord(stored) : null;
     },
 
     preparePairingIdentity: async (): Promise<PreparedPairingIdentity> => {
       const created = createDeviceIdentity();
       const pendingHandle = makeHandle("pair");
-      this.pendingPairings.set(pendingHandle, created);
+      prunePendingMap(this.pendingPairings);
+      this.pendingPairings.set(pendingHandle, { ...created, createdAt: Date.now() });
       return {
         pendingHandle,
         deviceEd25519Pk: b64urlEncode(created.keypair.ed25519Pk),
@@ -95,6 +115,7 @@ export class WebPlatformAdapter implements PlatformBridge {
     },
 
     commitPairingIdentity: async (input: CommitPairingInput): Promise<PairingRecord> => {
+      prunePendingMap(this.pendingPairings);
       const pending = this.pendingPairings.get(input.pendingHandle);
       if (!pending) {
         throw new Error("配对会话已失效，请重试");
@@ -119,12 +140,15 @@ export class WebPlatformAdapter implements PlatformBridge {
       if (!verified.ok) {
         throw new Error(verified.error);
       }
+      if (input.serverId.trim() !== verified.serverPubkeyFp) {
+        throw new Error("服务端身份标识与公钥指纹不匹配");
+      }
 
       const stored: StoredPairingRecord = {
         serverUrl: input.serverUrl,
         deviceId: input.deviceId,
         deviceName: input.deviceName,
-        serverId: input.serverId,
+        serverId: verified.serverPubkeyFp,
         serverEd25519Pk: input.serverEd25519Pk,
         serverMldsa65Pk: input.serverMldsa65Pk,
         serverPubkeyFp: verified.serverPubkeyFp,
@@ -132,7 +156,7 @@ export class WebPlatformAdapter implements PlatformBridge {
         seedB64: pending.seedB64,
         pairedAt: Date.now(),
       };
-      saveStoredPairing(stored);
+      await saveStoredPairingAsync(stored);
       return toPublicPairingRecord(stored);
     },
 
@@ -148,7 +172,8 @@ export class WebPlatformAdapter implements PlatformBridge {
       const clientNonce = randomBytes(32);
       const kem = createEphemeralKem();
       const kemHandle = makeHandle("kem");
-      this.pendingKems.set(kemHandle, { kem, clientNonce });
+      prunePendingMap(this.pendingKems);
+      this.pendingKems.set(kemHandle, { kem, clientNonce, createdAt: Date.now() });
       return {
         kemHandle,
         clientNonce: b64urlEncode(clientNonce),
@@ -160,26 +185,35 @@ export class WebPlatformAdapter implements PlatformBridge {
     completeHandshakeChallenge: async (
       input: CompleteHandshakeChallengeInput,
     ): Promise<CompletedHandshakeChallenge> => {
+      prunePendingMap(this.pendingKems);
       const pending = this.pendingKems.get(input.kemHandle);
       if (!pending) {
         throw new Error("握手临时密钥不存在或已过期");
       }
       this.pendingKems.delete(input.kemHandle);
 
-      const stored = loadStoredPairing();
+      const stored = await loadStoredPairingAsync();
       if (!stored) {
         throw new Error("设备尚未配对");
+      }
+
+      const expectedHost = new URL(stored.serverUrl).host.toLowerCase();
+      if (input.host.trim().toLowerCase() !== expectedHost) {
+        throw new Error("握手域名与已配对服务器不匹配");
       }
 
       const serverEdPk = b64urlDecode(stored.serverEd25519Pk);
       const serverPqPk = b64urlDecode(stored.serverMldsa65Pk);
       const serverNonce = b64urlDecode(input.serverNonce);
+      if (serverNonce.length !== 32) {
+        throw new Error("服务端随机挑战长度无效");
+      }
       const serverEphX = b64urlDecode(input.serverEphX25519Pk);
       const mlkemCt = b64urlDecode(input.mlkem768Ct);
 
       const transcript = buildHandshakeTranscript({
         suite: PQC_SUITE,
-        host: input.host,
+        host: expectedHost,
         serverId: stored.serverId,
         deviceId: stored.deviceId,
         clientNonce: pending.clientNonce,
@@ -204,7 +238,8 @@ export class WebPlatformAdapter implements PlatformBridge {
       const deviceKeys = restoreDeviceKeypair(stored.seedB64);
       const sigs = signHybrid(deviceKeys, buildClientProveSigningMessage(transcript));
       const pendingSessionHandle = makeHandle("sess");
-      this.pendingSessions.set(pendingSessionHandle, { sessionKey });
+      prunePendingMap(this.pendingSessions);
+      this.pendingSessions.set(pendingSessionHandle, { sessionKey, createdAt: Date.now() });
 
       return {
         pendingSessionHandle,
@@ -214,6 +249,10 @@ export class WebPlatformAdapter implements PlatformBridge {
     },
 
     activateSession: async (input: ActivateSessionInput): Promise<{ bearerToken: string }> => {
+      if (input.sessionExpiresAt <= Date.now()) {
+        throw new Error("会话已过期");
+      }
+      prunePendingMap(this.pendingSessions);
       const pending = this.pendingSessions.get(input.pendingSessionHandle);
       if (!pending) {
         throw new Error("待激活会话不存在或已过期");
@@ -228,6 +267,8 @@ export class WebPlatformAdapter implements PlatformBridge {
       this.activeSession = {
         sessionKey: pending.sessionKey,
         sessionId: input.sessionId,
+        sessionEpoch: input.sessionEpoch,
+        sessionExpiresAt: input.sessionExpiresAt,
         bearerToken,
       };
       return { bearerToken };
@@ -239,16 +280,33 @@ export class WebPlatformAdapter implements PlatformBridge {
       if (!this.activeSession) {
         throw new Error("当前无活跃会话");
       }
+      const now = Date.now();
+      if (this.activeSession.sessionExpiresAt <= now) {
+        this.activeSession = null;
+        throw new Error("当前会话已过期");
+      }
+      if (input.sessionExpiresAt <= now) {
+        throw new Error("刷新后的会话已过期");
+      }
+      if (input.sessionEpoch <= this.activeSession.sessionEpoch) {
+        throw new Error("会话纪元必须单调递增");
+      }
       const bearerToken = deriveEpochBearerToken(
         this.activeSession.sessionKey,
         this.activeSession.sessionId,
         input.sessionEpoch,
       );
+      this.activeSession.sessionEpoch = input.sessionEpoch;
+      this.activeSession.sessionExpiresAt = input.sessionExpiresAt;
       this.activeSession.bearerToken = bearerToken;
       return { bearerToken };
     },
 
     getBearerToken: async (): Promise<string | null> => {
+      if (this.activeSession && this.activeSession.sessionExpiresAt <= Date.now()) {
+        this.activeSession = null;
+        return null;
+      }
       return this.activeSession?.bearerToken ?? null;
     },
   };
@@ -295,12 +353,19 @@ export class WebPlatformAdapter implements PlatformBridge {
     },
 
     openExternalUrl: async (url: string): Promise<void> => {
+      let parsed: URL;
+      try {
+        parsed = new URL(url.trim());
+      } catch {
+        return;
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return;
       const win = (
         globalThis as {
           window?: { open?: (url: string, target?: string, features?: string) => unknown };
         }
       ).window;
-      win?.open?.(url, "_blank", "noopener,noreferrer");
+      win?.open?.(parsed.href, "_blank", "noopener,noreferrer");
     },
 
     setZoom: async (scale: number): Promise<void> => {

@@ -187,11 +187,9 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
       });
       const summary = `[工单 ${result.ticket_id} · ${briefTitle}] (${result.status}): ${result.narration_hint}${caveatText}${secretsNote}`;
 
-      const narrationKey = outbound ? `${outbound.channel}:${outbound.targetId}` : null;
+      const narrationKey = outbound ? `${outbound.channel}:${outbound.targetId}` : `app:${canonicalUserId}`;
       const sentDuringNarration = new Set<string>();
-      if (narrationKey) {
-        narrationSentFilesByTarget.set(narrationKey, sentDuringNarration);
-      }
+      narrationSentFilesByTarget.set(narrationKey, sentDuringNarration);
       const cleanFallbackMessage = formatUserFacingTicketFallback({
         status: result.status,
         briefTitle,
@@ -226,9 +224,7 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
           ...(sendPhotoToUser ? { sendPhotoToUser } : {}),
         });
       } finally {
-        if (narrationKey) {
-          narrationSentFilesByTarget.delete(narrationKey);
-        }
+        narrationSentFilesByTarget.delete(narrationKey);
       }
       await deliverOutboundBubbles({
         outboundRouter,
@@ -242,7 +238,7 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
 
       // Wall 3: only send explicit code/diff blocks unprompted;
       // failure diagnostics and prose reports stay in DB / trace for on-demand inspection via inspect_tickets.
-      const webVerbatimParts: string[] = [];
+      const verbatimParts: string[] = [];
       for (const block of result.verbatim_blocks) {
         const shouldAutoEmit = block.format === "code" || block.title.includes("git diff");
         if (!shouldAutoEmit) continue;
@@ -250,7 +246,7 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
           block.format === "code"
             ? `**${block.title}**\n\`\`\`\n${block.content}\n\`\`\``
             : `**${block.title}**\n${block.content}`;
-        webVerbatimParts.push(text);
+        verbatimParts.push(text);
         if (outbound) {
           await outbound.adapter.sendText(outbound.targetId, text).catch((err) => {
             logWarn(
@@ -278,12 +274,12 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
       }
 
       // Gap 3: persist code/diff verbatim blocks for ALL channels (tg, qq, and app).
-      if (webVerbatimParts.length > 0) {
+      if (verbatimParts.length > 0) {
         repo.appendRawMessage({
           canonicalUserId,
           channel: deliveryChannel,
           role: "assistant",
-          content: webVerbatimParts.join("\n\n"),
+          content: verbatimParts.join("\n\n"),
           createdAt: Date.now(),
         });
         personaRuntime.refreshTranscriptFromDb();

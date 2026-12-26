@@ -12,7 +12,7 @@ import { useConnection } from "../state/ConnectionContext.js";
 export function OnboardingView() {
   const { completePairing, platformKind } = useConnection();
   const [serverUrl, setServerUrl] = useState(() => {
-    if (platformKind === "tauri-desktop" || window.location.port === "5174") {
+    if (platformKind === "tauri-desktop") {
       return "http://127.0.0.1:3820";
     }
     return window.location.hostname ? window.location.origin : "http://127.0.0.1:3820";
@@ -39,6 +39,8 @@ export function OnboardingView() {
       setError(null);
       return;
     }
+    setExpectedFp(undefined);
+    setProbedFp(null);
     setCode(value);
   };
 
@@ -96,7 +98,11 @@ export function OnboardingView() {
               id="hato-server-url"
               type="text"
               value={serverUrl}
-              onChange={(e) => setServerUrl(e.target.value)}
+              onChange={(e) => {
+                setServerUrl(e.target.value);
+                setExpectedFp(undefined);
+                setProbedFp(null);
+              }}
               placeholder="https://hato.example.com"
               className="h-9 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 text-xs text-[var(--text)] outline-none transition focus:border-[var(--accent)]"
             />

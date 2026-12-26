@@ -5,6 +5,7 @@ import { getPlatformBridge } from "../platform/index.js";
 export function QuickAskView() {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const bridge = getPlatformBridge();
 
@@ -19,9 +20,12 @@ export function QuickAskView() {
     const trimmed = text.trim();
     if (!trimmed || sending) return;
     setSending(true);
+    setError(null);
     try {
       await bridge.system.sendQuickAsk?.(trimmed, focusMain);
       setText("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "发送失败，请先打开主窗口");
     } finally {
       setSending(false);
     }
@@ -46,9 +50,12 @@ export function QuickAskView() {
           ref={inputRef}
           type="text"
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value);
+            if (error) setError(null);
+          }}
           onKeyDown={handleKeyDown}
-          placeholder="快速问一句（Enter 发送，Shift+Enter 发送并打开主窗口，Esc 隐藏）"
+          placeholder={error || "快速问一句（Enter 发送，Shift+Enter 发送并打开主窗口，Esc 隐藏）"}
           className="flex-1 bg-transparent text-sm text-[var(--text)] outline-none placeholder:text-[var(--text-muted)]"
         />
         <button

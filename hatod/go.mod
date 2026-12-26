@@ -1,6 +1,6 @@
 module github.com/0x33a/Hato/hatod
 
-go 1.26.12
+go 1.26.0
 
 require (
 	github.com/BurntSushi/toml v1.6.0

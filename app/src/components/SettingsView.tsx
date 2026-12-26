@@ -5,7 +5,11 @@ import {
   formatPlatformLabel,
   formatShortFingerprint,
 } from "../lib/format.js";
-import { isInsecureRemoteHttp } from "../lib/identity.js";
+import {
+  CONSOLE_URL_KEY,
+  isInsecureRemoteHttp,
+  readConfiguredConsoleUrl,
+} from "../lib/identity.js";
 import { useAppData } from "../state/AppDataContext.js";
 import {
   isDefaultAppearance,
@@ -63,6 +67,13 @@ export function SettingsView() {
     hasUpdate: boolean;
     releaseUrl: string;
   } | null>(null);
+  const [consoleUrlInput, setConsoleUrlInput] = useState(() => {
+    try {
+      return localStorage.getItem(CONSOLE_URL_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
 
   useEffect(() => {
     void refreshDevices();
@@ -75,8 +86,8 @@ export function SettingsView() {
     const next = !closeToTray;
     setCloseToTray(next);
     try {
-      localStorage.setItem(CLOSE_TO_TRAY_KEY, String(next));
       await bridge.system.setCloseToTray?.(next);
+      localStorage.setItem(CLOSE_TO_TRAY_KEY, String(next));
     } catch (err) {
       setCloseToTray(!next);
       pushToast(err instanceof Error ? err.message : "设置托盘行为失败", "danger");
@@ -87,8 +98,8 @@ export function SettingsView() {
     const next = !globalShortcutEnabled;
     setGlobalShortcutEnabled(next);
     try {
-      localStorage.setItem(GLOBAL_SHORTCUT_KEY, String(next));
       await bridge.system.setGlobalShortcut?.(next ? DEFAULT_GLOBAL_SHORTCUT : null);
+      localStorage.setItem(GLOBAL_SHORTCUT_KEY, String(next));
     } catch (err) {
       setGlobalShortcutEnabled(!next);
       pushToast(err instanceof Error ? err.message : "设置全局快捷键失败", "danger");
@@ -99,8 +110,8 @@ export function SettingsView() {
     const next = !quickAskShortcutEnabled;
     setQuickAskShortcutEnabled(next);
     try {
-      localStorage.setItem(QUICK_ASK_SHORTCUT_KEY, String(next));
       await bridge.system.setQuickAskShortcut?.(next ? DEFAULT_QUICK_ASK_SHORTCUT : null);
+      localStorage.setItem(QUICK_ASK_SHORTCUT_KEY, String(next));
     } catch (err) {
       setQuickAskShortcutEnabled(!next);
       pushToast(err instanceof Error ? err.message : "设置快速提问快捷键失败", "danger");
@@ -124,10 +135,36 @@ export function SettingsView() {
     }
   };
 
+  const handleSaveConsoleUrl = () => {
+    const trimmed = consoleUrlInput.trim();
+    if (!trimmed) {
+      try {
+        localStorage.removeItem(CONSOLE_URL_KEY);
+      } catch {
+        // Ignore storage errors.
+      }
+      pushToast("已清除运维控制台地址", "success");
+      return;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        throw new Error("仅支持 http:// 或 https:// 地址");
+      }
+      localStorage.setItem(CONSOLE_URL_KEY, parsed.href);
+      setConsoleUrlInput(parsed.href);
+      pushToast("已保存运维控制台地址", "success");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "控制台地址无效", "danger");
+    }
+  };
+
   const handleOpenConsole = () => {
-    const url = pairing?.serverUrl
-      ? `${pairing.serverUrl.replace(/\/+$/, "")}/console/`
-      : `${window.location.origin}/console/`;
+    const url = readConfiguredConsoleUrl();
+    if (!url) {
+      pushToast("请先填写有效的运维控制台地址", "info");
+      return;
+    }
     void bridge.system.openExternalUrl(url).catch((err) => {
       pushToast(err instanceof Error ? err.message : "打开控制台失败", "danger");
     });
@@ -394,7 +431,7 @@ export function SettingsView() {
                         <span>{formatMessageTimestamp(dev.last_seen_at)}</span>
                       </div>
                     </div>
-                    {!dev.is_current &&
+                    {dev.is_current &&
                       (confirmRevokeId === dev.device_id ? (
                         <div className="flex items-center gap-1.5">
                           <button
@@ -407,7 +444,9 @@ export function SettingsView() {
                           <button
                             type="button"
                             onClick={() => {
-                              void revokeDevice(dev.device_id);
+                              void revokeDevice(dev.device_id).then((ok) => {
+                                if (ok) void unpairLocal();
+                              });
                               setConfirmRevokeId(null);
                             }}
                             className="h-7 rounded-full bg-[var(--danger)] px-2.5 text-[11px] font-medium text-white"
@@ -428,6 +467,9 @@ export function SettingsView() {
                   </div>
                 ))
               )}
+              <div className="bg-[var(--panel)]/40 px-4 py-2 text-[11px] text-[var(--text-muted)]">
+                如需撤销其他设备，请前往运维控制台（默认端口 3821）操作。
+              </div>
             </div>
 
             <div className="flex items-center justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
@@ -615,15 +657,34 @@ export function SettingsView() {
           </section>
 
           {/* Ops console link */}
-          <section className="pt-2">
-            <button
-              type="button"
-              onClick={handleOpenConsole}
-              className="inline-flex items-center gap-1.5 px-1 text-xs text-[var(--text-muted)] transition hover:text-[var(--text-secondary)]"
-            >
-              <span>打开运维控制台</span>
-              <ExternalLink className="size-3" />
-            </button>
+          <section className="space-y-2 pt-2">
+            <h2 className="px-1 text-xs font-medium text-[var(--text-secondary)]">运维控制台</h2>
+            <div className="flex flex-col gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 sm:flex-row sm:items-center">
+              <input
+                type="url"
+                value={consoleUrlInput}
+                onChange={(e) => setConsoleUrlInput(e.target.value)}
+                placeholder="例如 http://127.0.0.1:3821"
+                className="h-8 flex-1 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2.5 font-mono text-xs text-[var(--text)] outline-none focus:border-[var(--accent)]"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSaveConsoleUrl}
+                  className="h-8 rounded-full border border-[var(--border)] px-3 text-xs text-[var(--text)] transition hover:bg-[var(--panel)]"
+                >
+                  保存地址
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenConsole}
+                  className="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--border)] px-3 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--panel)] hover:text-[var(--text)]"
+                >
+                  <span>打开</span>
+                  <ExternalLink className="size-3" />
+                </button>
+              </div>
+            </div>
           </section>
         </div>
       </div>

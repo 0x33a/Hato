@@ -432,7 +432,7 @@ export const HATO_CONFIG_DEFAULTS = {
     console: {
       enabled: true,
       host: "127.0.0.1",
-      port: 3820,
+      port: 3821,
     },
   },
   gateway: {
@@ -617,7 +617,14 @@ export function parseListenAddr(listen: string): { host: string; port: number } 
   }
 
   const port = Number(portStr);
-  if (!host || !Number.isInteger(port) || port < 0 || port > 65535) {
+  if (
+    !host ||
+    (host.includes(":") && !raw.startsWith("[")) ||
+    !/^\d+$/.test(portStr) ||
+    !Number.isInteger(port) ||
+    port < 0 ||
+    port > 65535
+  ) {
     throw new Error(`Invalid listen address: ${listen}`);
   }
   return { host, port };
@@ -1141,6 +1148,14 @@ export function validateHatoConfigObject(parsed: unknown, sourceLabel = "hato co
       .map((err) => `${err.path || "<root>"}: ${err.message}`)
       .join("; ");
     throw new Error(`Invalid Hato config (${sourceLabel}): ${errors}`);
+  }
+  const appListen = parsed.app?.listen?.trim();
+  if (appListen) {
+    parseListenAddr(appListen);
+  }
+  const consoleListen = parsed.console?.listen?.trim();
+  if (consoleListen) {
+    parseListenAddr(consoleListen);
   }
   return parsed;
 }

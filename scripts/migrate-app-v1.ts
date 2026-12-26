@@ -6,15 +6,21 @@
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  closeSync,
+  copyFileSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 
 const TARGET_SCHEMA_VERSION = 2;
 
@@ -110,6 +116,7 @@ export interface ScriptWarning {
 export interface MigrateAppV1Options {
   dbPath: string;
   configPath?: string;
+  dataDir?: string;
   backupDir?: string;
   skipBackup?: boolean;
   scanScriptDirs?: string[];
@@ -159,7 +166,94 @@ const WEB_CHANNEL_TABLES: ReadonlyArray<{
 ];
 
 function makeMediaId(): string {
-  return `med_${Date.now().toString(36)}_${randomBytes(3).toString("hex")}`;
+  return `med_${Date.now().toString(36)}_${randomBytes(6).toString("hex")}`;
+}
+
+const SENSITIVE_DIRS = new Set([".ssh", ".codex", ".claude", ".gemini", ".aws", ".gnupg"]);
+const AUTH_JSON_PARENT_DIRS = new Set([".codex", ".claude", ".gemini", ".hato", ".config"]);
+
+function isSensitiveMigrationPath(filePath: string): boolean {
+  const candidates = [resolve(filePath)];
+  try {
+    if (existsSync(candidates[0]!)) {
+      const real = realpathSync(candidates[0]!);
+      if (real !== candidates[0]) candidates.push(real);
+    }
+  } catch {
+    // ignore realpath errors
+  }
+  for (const candidate of candidates) {
+    const lower = basename(candidate).toLowerCase();
+    const segments = candidate.split(/[/\\]+/).map((s) => s.toLowerCase());
+    const parentSegments = segments.slice(0, -1);
+    if (
+      lower === ".env" ||
+      lower.startsWith(".env.") ||
+      lower === "hato.toml" ||
+      lower.startsWith("hato.toml.") ||
+      lower === "models.toml" ||
+      lower.startsWith("models.toml.") ||
+      lower === "mcp.toml" ||
+      lower.startsWith("mcp.toml.") ||
+      lower === "antigravity-oauth-token" ||
+      lower.startsWith("antigravity-oauth-token.") ||
+      lower === "id_rsa" ||
+      lower.startsWith("id_rsa.") ||
+      lower === "id_ed25519" ||
+      lower.startsWith("id_ed25519.") ||
+      lower === "id_ecdsa" ||
+      lower.startsWith("id_ecdsa.") ||
+      lower === "id_dsa" ||
+      lower.startsWith("id_dsa.") ||
+      lower === "server-identity.key" ||
+      lower === ".credentials.json" ||
+      lower === "oauth_creds.json" ||
+      (lower === "credentials.json" && parentSegments.some((s) => s.length > 1 && s.startsWith("."))) ||
+      (lower === "auth.json" && parentSegments.some((s) => AUTH_JSON_PARENT_DIRS.has(s))) ||
+      lower.endsWith(".key") ||
+      lower.endsWith(".pem") ||
+      lower.endsWith(".p12") ||
+      lower.endsWith(".pfx") ||
+      lower.endsWith(".db") ||
+      lower.endsWith(".db-wal") ||
+      lower.endsWith(".db-shm") ||
+      lower.endsWith(".sqlite") ||
+      lower.endsWith(".sqlite3") ||
+      lower.endsWith(".bak")
+    ) {
+      return true;
+    }
+    if (segments.some((s) => SENSITIVE_DIRS.has(s))) return true;
+  }
+  return false;
+}
+
+function resolveCandidateRoots(opts: { dbPath: string; configPath?: string; dataDir?: string }): string[] {
+  const roots: string[] = [];
+  const push = (p?: string) => {
+    if (!p) return;
+    const abs = resolve(p);
+    if (!roots.includes(abs)) roots.push(abs);
+  };
+  push(opts.dataDir);
+  push(dirname(opts.dbPath));
+  push(dirname(dirname(opts.dbPath)));
+  if (opts.configPath) push(dirname(resolve(opts.configPath)));
+  push(process.cwd());
+  return roots;
+}
+
+function resolveExistingRegularFile(rawPath: string, roots: string[]): string | null {
+  const candidates = isAbsolute(rawPath) ? [rawPath] : roots.map((r) => resolve(r, rawPath));
+  for (const c of candidates) {
+    if (!existsSync(c)) continue;
+    try {
+      if (statSync(c).isFile()) return c;
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 function tableExists(db: Database, name: string): boolean {
@@ -230,6 +324,8 @@ function sqlStringLiteral(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
+const CONFIRM_NESTED_KEYS = ["payload", "confirm_payload", "sensitive_file_confirm", "self_config_confirm"] as const;
+
 function updateTicketConfirmPayload(raw: string): { updated: string; changed: boolean } {
   let parsed: unknown;
   try {
@@ -247,11 +343,14 @@ function updateTicketConfirmPayload(raw: string): { updated: string; changed: bo
     obj.channel = "app";
     changed = true;
   }
-  if (obj.payload && typeof obj.payload === "object" && !Array.isArray(obj.payload)) {
-    const payload = obj.payload as Record<string, unknown>;
-    if (payload.channel === "web") {
-      payload.channel = "app";
-      changed = true;
+  for (const key of CONFIRM_NESTED_KEYS) {
+    const nested = obj[key];
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+      const rec = nested as Record<string, unknown>;
+      if (rec.channel === "web") {
+        rec.channel = "app";
+        changed = true;
+      }
     }
   }
   if (!changed) return { updated: raw, changed: false };
@@ -265,7 +364,8 @@ function inspectConfig(configPath: string, apply: boolean): { updated: boolean; 
     return { updated: false, hints };
   }
 
-  const original = readFileSync(configPath, "utf8");
+  const targetPath = realpathSync(configPath);
+  const original = readFileSync(targetPath, "utf8");
   const lines = original.split(/\r?\n/);
   let currentSection = "";
   let hasAppSection = false;
@@ -273,11 +373,11 @@ function inspectConfig(configPath: string, apply: boolean): { updated: boolean; 
   let changed = false;
 
   const nextLines = lines.map((line) => {
-    const sectionMatch = /^\s*\[([^\]]+)\]\s*$/.exec(line);
+    const sectionMatch = /^\s*\[([^\]]+)\]\s*(?:#.*)?$/.exec(line);
     if (sectionMatch) {
       currentSection = sectionMatch[1]!.trim();
       if (currentSection === "app") hasAppSection = true;
-      if (currentSection === "console") hasConsoleSection = true;
+      if (currentSection === "console" || currentSection === "web.console") hasConsoleSection = true;
       return line;
     }
     if (currentSection === "owner") {
@@ -287,21 +387,52 @@ function inspectConfig(configPath: string, apply: boolean): { updated: boolean; 
         return `${m[1]}${m[2]}app${m[2]}${m[3]}`;
       }
     }
+    if (currentSection === "web.console") {
+      const pm = /^(\s*port\s*=\s*)3820(\s*(?:#.*)?)$/.exec(line);
+      if (pm) {
+        changed = true;
+        return `${pm[1]}3821${pm[2]}`;
+      }
+    }
     return line;
   });
 
   if (!hasAppSection) {
-    hints.push("Add [app] section (listen, public_url, trusted_proxies) to hato.toml before public exposure.");
+    hints.push("Add [app] section (listen = \"127.0.0.1:3820\", public_url, trusted_proxies) to hato.toml before public exposure.");
   }
   if (!hasConsoleSection) {
-    hints.push("Add [console] section (listen = \"127.0.0.1:3821\") to keep Console isolated on trusted network.");
+    hints.push("Add [web.console] section (host = \"127.0.0.1\", port = 3821) to keep Console isolated on trusted network.");
   }
 
   if (changed && apply) {
     const eol = original.includes("\r\n") ? "\r\n" : "\n";
-    const tmpPath = `${configPath}.tmp.${process.pid}.${Date.now()}`;
-    writeFileSync(tmpPath, nextLines.join(eol), "utf8");
-    renameSync(tmpPath, configPath);
+    const mode = statSync(targetPath).mode & 0o777;
+    const backupPath = `${targetPath}.bak.${new Date().toISOString().replace(/[:.]/g, "-")}`;
+    copyFileSync(targetPath, backupPath);
+    const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
+    let fd: number | null = null;
+    try {
+      fd = openSync(tmpPath, "w", mode);
+      writeFileSync(fd, nextLines.join(eol), "utf8");
+      fsyncSync(fd);
+      closeSync(fd);
+      fd = null;
+      renameSync(tmpPath, targetPath);
+    } catch (err) {
+      if (fd !== null) {
+        try {
+          closeSync(fd);
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        if (existsSync(tmpPath)) unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
   }
 
   return { updated: changed, hints };
@@ -436,6 +567,11 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
   };
 
   const scriptPathsToScan = [...(opts.scanScriptDirs ?? [])];
+  const candidateRoots = resolveCandidateRoots({
+    dbPath,
+    configPath: opts.configPath,
+    dataDir: opts.dataDir,
+  });
 
   // Open read-only first to inspect state and collect script paths safely.
   const probeDb = new Database(dbPath, { readonly: true });
@@ -443,6 +579,11 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
   try {
     const vRow = probeDb.query<{ user_version: number }, []>("PRAGMA user_version").get();
     report.beforeUserVersion = Number(vRow?.user_version ?? 0);
+    if (report.beforeUserVersion > TARGET_SCHEMA_VERSION) {
+      throw new Error(
+        `Database user_version (${report.beforeUserVersion}) is newer than target schema version (${TARGET_SCHEMA_VERSION}); refusing to downgrade.`,
+      );
+    }
 
     for (const spec of WEB_CHANNEL_TABLES) {
       if (!tableExists(probeDb, spec.table)) continue;
@@ -470,11 +611,22 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
         .query<{ script_path: string }, []>("SELECT script_path FROM script_registry")
         .all();
       for (const r of sRows) {
-        if (r.script_path) scriptPathsToScan.push(r.script_path);
+        if (!r.script_path) continue;
+        const resolvedScript = resolveExistingRegularFile(r.script_path, candidateRoots);
+        scriptPathsToScan.push(resolvedScript ?? r.script_path);
       }
     }
 
     const hasAppMediaTable = tableExists(probeDb, "app_media");
+    const hasExistingMessageMedia = (sourceId: string, sha256: string): boolean => {
+      if (!hasAppMediaTable) return false;
+      const row = probeDb
+        .query<{ id: string }, [string, string]>(
+          "SELECT id FROM app_media WHERE source_type IN ('message', 'inbound') AND source_id = ? AND sha256 = ? LIMIT 1",
+        )
+        .get(sourceId, sha256.toLowerCase());
+      return Boolean(row);
+    };
     const hasExistingMedia = (sourceType: string, sourceId: string, sha256: string): boolean => {
       if (!hasAppMediaTable) return false;
       const row = probeDb
@@ -505,13 +657,18 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
           if (typeof att.mediaId === "string" && att.mediaId.trim()) continue;
           const lp = typeof att.localPath === "string" ? att.localPath.trim() : "";
           if (!lp) continue;
-          if (!existsSync(lp)) {
+          const resolvedLp = resolveExistingRegularFile(lp, candidateRoots);
+          if (!resolvedLp) {
             missingMediaFiles.push(lp);
             continue;
           }
-          const { sha256 } = hashFileSha256(lp);
-          if (!hasExistingMedia("inbound", r.id, sha256)) {
+          if (isSensitiveMigrationPath(resolvedLp)) continue;
+          const { sha256 } = hashFileSha256(resolvedLp);
+          if (!hasExistingMessageMedia(r.id, sha256)) {
             report.appMediaBackfilled.messages += 1;
+            hasPendingMedia = true;
+          } else {
+            // Existing app_media row without mediaId reference in raw_messages still needs backfill.
             hasPendingMedia = true;
           }
         }
@@ -527,10 +684,12 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
       for (const r of stkRows) {
         const lp = r.local_path?.trim();
         if (!lp) continue;
-        if (!existsSync(lp)) {
+        const resolvedLp = resolveExistingRegularFile(lp, candidateRoots);
+        if (!resolvedLp) {
           missingMediaFiles.push(lp);
           continue;
         }
+        if (isSensitiveMigrationPath(resolvedLp)) continue;
         if (!hasExistingMedia("sticker", r.id, r.sha256)) {
           report.appMediaBackfilled.stickers += 1;
           hasPendingMedia = true;
@@ -546,11 +705,13 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
         .all();
       for (const r of nbRows) {
         const lp = r.image_path.trim();
-        if (!existsSync(lp)) {
+        const resolvedLp = resolveExistingRegularFile(lp, candidateRoots);
+        if (!resolvedLp) {
           missingMediaFiles.push(lp);
           continue;
         }
-        const sha = r.image_sha256?.trim() || hashFileSha256(lp).sha256;
+        if (isSensitiveMigrationPath(resolvedLp)) continue;
+        const sha = r.image_sha256?.trim() || hashFileSha256(resolvedLp).sha256;
         if (!hasExistingMedia("notebook", r.id, sha)) {
           report.appMediaBackfilled.notebook += 1;
           hasPendingMedia = true;
@@ -576,12 +737,22 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
   report.configUpdated = configProbe.updated;
   report.configHints = configProbe.hints;
 
-  const requiredTablesPresent = (() => {
+  const requiredSchemaPresent = (() => {
     const checkDb = new Database(dbPath, { readonly: true });
     try {
-      return ["app_devices", "app_pairing_tokens", "app_events", "app_media", "app_feed_items"].every((t) =>
+      const hasTables = ["app_devices", "app_pairing_tokens", "app_events", "app_media", "app_feed_items"].every((t) =>
         tableExists(checkDb, t),
       );
+      if (!hasTables) return false;
+      if (tableExists(checkDb, "raw_messages")) {
+        const idx = checkDb
+          .query<{ name: string }, []>(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_raw_messages_app_client_msg'",
+          )
+          .get();
+        if (!idx) return false;
+      }
+      return true;
     } finally {
       checkDb.close();
     }
@@ -589,7 +760,7 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
 
   if (
     report.beforeUserVersion === TARGET_SCHEMA_VERSION &&
-    requiredTablesPresent &&
+    requiredSchemaPresent &&
     webRowTotal === 0 &&
     !hasPendingMedia &&
     !configProbe.updated
@@ -649,6 +820,22 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
         report.migratedRows[spec.key] = Number(res.changes ?? 0);
       }
 
+      if (tableExists(rwDb, "raw_messages")) {
+        const dups = rwDb
+          .query<{ canonical_user_id: string; platform_msg_id: string; cnt: number }, []>(
+            "SELECT canonical_user_id, platform_msg_id, COUNT(*) AS cnt FROM raw_messages WHERE channel = 'app' AND role = 'user' AND platform_msg_id IS NOT NULL GROUP BY canonical_user_id, platform_msg_id HAVING cnt > 1 LIMIT 5",
+          )
+          .all();
+        if (dups.length > 0) {
+          throw new Error(
+            `Duplicate (canonical_user_id, platform_msg_id) rows found in raw_messages for channel='app': ${dups.map((d) => `${d.canonical_user_id}/${d.platform_msg_id} (x${d.cnt})`).join(", ")}. Reconcile duplicates before creating unique index.`,
+          );
+        }
+        rwDb.exec(
+          "CREATE UNIQUE INDEX IF NOT EXISTS idx_raw_messages_app_client_msg ON raw_messages (canonical_user_id, platform_msg_id) WHERE channel = 'app' AND role = 'user' AND platform_msg_id IS NOT NULL;",
+        );
+      }
+
       if (tableExists(rwDb, "tickets")) {
         let confirmUpdated = 0;
         const rows = rwDb
@@ -667,7 +854,7 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
         report.migratedRows.ticketConfirmPayloads = confirmUpdated;
       }
 
-      // Step 6: Zero-residue assertion across all 6 tables.
+      // Step 6: Zero-residue assertion across all 6 tables + awaiting_confirm tickets.result_json.
       for (const spec of WEB_CHANNEL_TABLES) {
         if (!tableExists(rwDb, spec.table)) continue;
         const cntRow = rwDb
@@ -678,8 +865,25 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
           throw new Error(`Zero-residue assertion failed: ${spec.table}.${spec.column} still has ${cnt} 'web' rows`);
         }
       }
+      if (tableExists(rwDb, "tickets")) {
+        const leftoverRows = rwDb
+          .query<{ id: string; result_json: string }, []>(
+            "SELECT id, result_json FROM tickets WHERE status = 'awaiting_confirm' AND result_json IS NOT NULL",
+          )
+          .all();
+        for (const r of leftoverRows) {
+          if (updateTicketConfirmPayload(r.result_json).changed) {
+            throw new Error(
+              `Zero-residue assertion failed: tickets.result_json for ${r.id} still contains channel='web'`,
+            );
+          }
+        }
+      }
 
       // Step 7: Backfill app_media index for historical messages, stickers, and notebook entries.
+      const findMessageMediaStmt = rwDb.prepare(
+        "SELECT id FROM app_media WHERE canonical_user_id = ? AND source_type IN ('message', 'inbound') AND source_id = ? AND sha256 = ? LIMIT 1",
+      );
       const findMediaStmt = rwDb.prepare(
         "SELECT id FROM app_media WHERE canonical_user_id = ? AND source_type = ? AND source_id = ? AND sha256 = ? LIMIT 1",
       );
@@ -714,12 +918,14 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
             if (typeof att.mediaId === "string" && att.mediaId.trim()) continue;
             const lp = typeof att.localPath === "string" ? att.localPath.trim() : "";
             if (!lp) continue;
-            if (!existsSync(lp)) {
+            const resolvedLp = resolveExistingRegularFile(lp, candidateRoots);
+            if (!resolvedLp) {
               appliedMissing.add(lp);
               continue;
             }
-            const { sha256, byteSize } = hashFileSha256(lp);
-            const existing = findMediaStmt.get(r.canonical_user_id, "inbound", r.id, sha256) as { id: string } | null;
+            if (isSensitiveMigrationPath(resolvedLp)) continue;
+            const { sha256, byteSize } = hashFileSha256(resolvedLp);
+            const existing = findMessageMediaStmt.get(r.canonical_user_id, r.id, sha256) as { id: string } | null;
             let mediaId: string;
             if (existing) {
               mediaId = existing.id;
@@ -728,10 +934,18 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
               const mimeType =
                 typeof att.mimeType === "string" && att.mimeType.trim()
                   ? att.mimeType.trim()
-                  : inferMimeFromPath(lp);
-              const kind = inferMediaKind(mimeType, typeof att.type === "string" ? att.type : undefined);
+                  : inferMimeFromPath(resolvedLp);
+              const rawKind =
+                typeof att.kind === "string"
+                  ? att.kind
+                  : typeof att.type === "string"
+                    ? att.type
+                    : undefined;
+              const kind = inferMediaKind(mimeType, rawKind);
               const filename =
-                typeof att.filename === "string" && att.filename.trim() ? att.filename.trim() : basename(lp);
+                typeof att.filename === "string" && att.filename.trim()
+                  ? att.filename.trim()
+                  : basename(resolvedLp);
               insertMediaStmt.run(
                 mediaId,
                 r.canonical_user_id,
@@ -743,9 +957,9 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
                 typeof att.width === "number" ? att.width : null,
                 typeof att.height === "number" ? att.height : null,
                 typeof att.durationMs === "number" ? att.durationMs : null,
-                lp,
+                resolvedLp,
                 null,
-                "inbound",
+                "message",
                 r.id,
                 r.created_at,
               );
@@ -762,6 +976,7 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
       }
 
       if (tableExists(rwDb, "stickers")) {
+        const updStickerPathStmt = rwDb.prepare("UPDATE stickers SET local_path = ? WHERE id = ?");
         const stkRows = rwDb
           .query<{ id: string; canonical_user_id: string; local_path: string; mime_type: string; sha256: string; created_at: number }, []>(
             "SELECT id, canonical_user_id, local_path, mime_type, sha256, created_at FROM stickers",
@@ -770,11 +985,16 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
         for (const r of stkRows) {
           const lp = r.local_path?.trim();
           if (!lp) continue;
-          if (!existsSync(lp)) {
+          const resolvedLp = resolveExistingRegularFile(lp, candidateRoots);
+          if (!resolvedLp) {
             appliedMissing.add(lp);
             continue;
           }
-          const { sha256: fileSha, byteSize } = hashFileSha256(lp);
+          if (isSensitiveMigrationPath(resolvedLp)) continue;
+          if (!isAbsolute(lp) && resolvedLp !== lp) {
+            updStickerPathStmt.run(resolvedLp, r.id);
+          }
+          const { sha256: fileSha, byteSize } = hashFileSha256(resolvedLp);
           const sha = r.sha256?.trim().toLowerCase() || fileSha;
           const existing = findMediaStmt.get(r.canonical_user_id, "sticker", r.id, sha) as { id: string } | null;
           if (!existing) {
@@ -782,14 +1002,14 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
               makeMediaId(),
               r.canonical_user_id,
               "sticker",
-              basename(lp),
-              r.mime_type || inferMimeFromPath(lp, "image/webp"),
+              basename(resolvedLp),
+              r.mime_type || inferMimeFromPath(resolvedLp, "image/webp"),
               byteSize,
               sha,
               null,
               null,
               null,
-              lp,
+              resolvedLp,
               null,
               "sticker",
               r.id,
@@ -801,6 +1021,7 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
       }
 
       if (tableExists(rwDb, "notebook_entries")) {
+        const updNotebookPathStmt = rwDb.prepare("UPDATE notebook_entries SET image_path = ? WHERE id = ?");
         const nbRows = rwDb
           .query<{ id: string; canonical_user_id: string; image_path: string; image_mime_type: string | null; image_sha256: string | null; created_at: number }, []>(
             "SELECT id, canonical_user_id, image_path, image_mime_type, image_sha256, created_at FROM notebook_entries WHERE image_path IS NOT NULL AND image_path != ''",
@@ -808,27 +1029,32 @@ export function runMigrateAppV1(opts: MigrateAppV1Options): MigrateAppV1Report {
           .all();
         for (const r of nbRows) {
           const lp = r.image_path.trim();
-          if (!existsSync(lp)) {
+          const resolvedLp = resolveExistingRegularFile(lp, candidateRoots);
+          if (!resolvedLp) {
             appliedMissing.add(lp);
             continue;
           }
-          const { sha256: fileSha, byteSize } = hashFileSha256(lp);
+          if (isSensitiveMigrationPath(resolvedLp)) continue;
+          if (!isAbsolute(lp) && resolvedLp !== lp) {
+            updNotebookPathStmt.run(resolvedLp, r.id);
+          }
+          const { sha256: fileSha, byteSize } = hashFileSha256(resolvedLp);
           const sha = r.image_sha256?.trim().toLowerCase() || fileSha;
           const existing = findMediaStmt.get(r.canonical_user_id, "notebook", r.id, sha) as { id: string } | null;
           if (!existing) {
-            const mimeType = r.image_mime_type?.trim() || inferMimeFromPath(lp, "image/png");
+            const mimeType = r.image_mime_type?.trim() || inferMimeFromPath(resolvedLp, "image/png");
             insertMediaStmt.run(
               makeMediaId(),
               r.canonical_user_id,
               inferMediaKind(mimeType, "image"),
-              basename(lp),
+              basename(resolvedLp),
               mimeType,
               byteSize,
               sha,
               null,
               null,
               null,
-              lp,
+              resolvedLp,
               null,
               "notebook",
               r.id,
@@ -883,6 +1109,7 @@ function printHelp(): void {
 Options:
   --db <path>             Path to hato.db (required)
   --config <path>         Path to hato.toml (updates [owner].proactive_channel = "web" -> "app")
+  --data-dir <dir>        Root directory for resolving relative media/script paths
   --backup-dir <dir>      Directory for pre-migration VACUUM INTO snapshot (default: <db-dir>/backups)
   --skip-backup           Skip creating pre-migration snapshot (use when hatod backup already ran)
   --scan-scripts <dir>    Directory or file to scan for legacy /api/internal/events "web" usage (repeatable)
@@ -895,6 +1122,7 @@ Options:
 function parseArgs(argv: string[]): MigrateAppV1Options | "help" {
   let dbPath = "";
   let configPath: string | undefined;
+  let dataDir: string | undefined;
   let backupDir: string | undefined;
   let skipBackup = false;
   let dryRun = false;
@@ -908,6 +1136,8 @@ function parseArgs(argv: string[]): MigrateAppV1Options | "help" {
       dbPath = argv[++i] ?? "";
     } else if (arg === "--config") {
       configPath = argv[++i];
+    } else if (arg === "--data-dir") {
+      dataDir = argv[++i];
     } else if (arg === "--backup-dir") {
       backupDir = argv[++i];
     } else if (arg === "--skip-backup") {
@@ -931,6 +1161,7 @@ function parseArgs(argv: string[]): MigrateAppV1Options | "help" {
   return {
     dbPath,
     configPath,
+    dataDir,
     backupDir,
     skipBackup,
     scanScriptDirs,

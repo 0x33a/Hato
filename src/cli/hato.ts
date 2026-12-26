@@ -1,8 +1,7 @@
 #!/usr/bin/env bun
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import { logError } from "../utils/logger.js";
+import { resolvePackageRoot } from "../version.js";
 import {
   checkForUpdates,
   getCachedUpdateStatus,
@@ -10,8 +9,7 @@ import {
   type ReleaseChannel,
 } from "../utils/update-check.js";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const PACKAGE_ROOT = resolve(__dirname, "../..");
+const PACKAGE_ROOT = resolvePackageRoot(import.meta.url);
 
 function readVersion(): string {
   return readCurrentHatoVersion(PACKAGE_ROOT);
@@ -22,7 +20,7 @@ function printHelp(): string {
     `hato v${readVersion()} - Personal companion & delegated task agent`,
     "",
     "用法:",
-    "  hato [start]           启动 Hato 服务（Telegram 网关 + Web Console）",
+    "  hato [start]           启动 Hato 服务（Telegram/QQ 网关 + App Listener + Web Console）",
     "  hato setup [子命令]    运行交互式配置向导（quick 简易模式 / full 全量模式 / provider / slots / proxy / check）",
     "  hato pair [选项]       生成一次性 Hato App 配对码（hybrid-pqc-v1）",
     "  hato statics [选项]    查看运行与 Token 用量统计（别名: stats）",
@@ -36,6 +34,11 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = args[0] ?? "start";
   const rest = args.slice(1);
+
+  if (cmd === "__context-server") {
+    await import("../dispatch/context-server.js");
+    return;
+  }
 
   if (cmd === "-h" || cmd === "--help" || cmd === "help") {
     console.log(printHelp());
@@ -82,6 +85,16 @@ async function main(): Promise<void> {
     return;
   }
 
+  const originalCwd = process.cwd();
+  const pairArgs =
+    cmd === "pair"
+      ? rest.map((arg, idx) =>
+          idx > 0 && rest[idx - 1] === "--config" && arg.trim() && !arg.startsWith("-")
+            ? resolve(originalCwd, arg)
+            : arg,
+        )
+      : rest;
+
   process.chdir(PACKAGE_ROOT);
 
   if (cmd === "start") {
@@ -103,7 +116,7 @@ async function main(): Promise<void> {
 
   if (cmd === "pair") {
     const { runPairCli } = await import("./pair.js");
-    console.log(runPairCli(rest));
+    console.log(runPairCli(pairArgs));
     return;
   }
 

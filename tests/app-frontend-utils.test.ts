@@ -27,6 +27,7 @@ import {
   formatPlatformLabel,
   formatUserErrorMessage,
 } from "../app/src/lib/format.js";
+import { saveStoredPairingAsync } from "../app/src/lib/identity.js";
 import {
   isInsecureRemoteHttp,
   normalizeServerUrl,
@@ -66,11 +67,28 @@ describe("Hato App frontend utils", () => {
 
     // Flush emits final bubble
     expect(flushStream(state)).toEqual(["你好", "第二句"]);
+
+    // [SPLIT] inside fenced code blocks must NOT split bubbles
+    let fenced = createStreamSplitState();
+    const fenceRes = consumeStreamDelta(fenced, "前文\n```txt\na [SPLIT] b\n```\n[SPLIT] 后文");
+    fenced = fenceRes.state;
+    expect(fenced.committedBubbles).toEqual(["前文\n```txt\na [SPLIT] b\n```"]);
+    expect(fenceRes.visibleBubble).toBe("后文");
+
+    // [NO_REPLY] prefix stays suppressed
+    let silent = createStreamSplitState();
+    const sr1 = consumeStreamDelta(silent, "[NO_R");
+    silent = sr1.state;
+    expect(sr1.visibleBubble).toBe("");
+    const sr2 = consumeStreamDelta(silent, "EPLY]");
+    silent = sr2.state;
+    expect(sr2.visibleBubble).toBe("");
+    expect(flushStream(silent)).toEqual([]);
   });
 
   test("parsePairingInput parses valid hato://pair URI and rejects invalid strings", () => {
     const kp = deriveHybridIdentityKeypair(generateHybridIdentitySeed());
-    const fp = computeHybridKeyFingerprintHex(kp.ed25519Pk, kp.mldsa65Pk);
+    const fp = computeHybridPubkeyFingerprint(kp.ed25519Pk, kp.mldsa65Pk);
     const uri = buildPairingQrUri({
       publicUrl: "https://hato.example.com/",
       code: "ABCD-EFGH",
@@ -203,7 +221,7 @@ describe("Hato App frontend utils", () => {
       const codeHashHex = hashPairingCodeHex("ABCDEFGH");
       const issuedAt = Date.now();
       const receiptTranscript = buildPairingReceiptTranscript({
-        serverId: "srv_1",
+        serverId: serverFp,
         deviceId: "dev_1",
         deviceKeyFingerprintHex: prepared.devicePubkeyFp,
         codeHashHex,
@@ -216,7 +234,7 @@ describe("Hato App frontend utils", () => {
         serverUrl: "https://hato.example.com",
         deviceId: "dev_1",
         deviceName: "Test Web",
-        serverId: "srv_1",
+        serverId: serverFp,
         serverEd25519Pk: b64urlEncode(serverKp.ed25519Pk),
         serverMldsa65Pk: b64urlEncode(serverKp.mldsa65Pk),
         serverPubkeyFp: serverFp,
@@ -245,7 +263,7 @@ describe("Hato App frontend utils", () => {
       const transcript = buildHandshakeTranscript({
         suite: PQC_SUITE,
         host: "hato.example.com",
-        serverId: "srv_1",
+        serverId: serverFp,
         deviceId: "dev_1",
         clientNonce: b64urlDecode(kemInit.clientNonce),
         serverNonce,
@@ -335,5 +353,44 @@ describe("Hato App frontend utils", () => {
     expect(formatUserErrorMessage("自定义报错")).toBe("自定义报错");
     expect(formatUserErrorMessage("", "操作失败")).toBe("操作失败");
     expect(formatUserErrorMessage(null, "兜底提示")).toBe("兜底提示");
+  });
+
+  test("round2: browser mode fails closed when IndexedDB/WebCrypto keystore is unavailable", async () => {
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    const prevStorage = g.localStorage;
+    const prevIndexedDb = g.indexedDB;
+    const store = new Map<string, string>();
+    try {
+      g.window = {};
+      g.document = {};
+      g.indexedDB = undefined;
+      g.localStorage = {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, v),
+        removeItem: (k: string) => void store.delete(k),
+      };
+      await expect(
+        saveStoredPairingAsync({
+          serverUrl: "https://hato.example.com",
+          serverId: "srv_1",
+          serverPubkeyFp: "srv_fp_1",
+          serverEd25519Pk: "ed_pk",
+          serverMldsa65Pk: "ml_pk",
+          deviceId: "dev_1",
+          deviceName: "Browser",
+          devicePubkeyFp: "dev_fp_1",
+          seedB64: b64urlEncode(generateHybridIdentitySeed()),
+          pairedAt: Date.now(),
+        }),
+      ).rejects.toThrow(/IndexedDB\/WebCrypto/);
+      expect(store.size).toBe(0);
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+      g.localStorage = prevStorage;
+      g.indexedDB = prevIndexedDb;
+    }
   });
 });

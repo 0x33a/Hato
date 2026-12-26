@@ -45,7 +45,7 @@ function ToastStrip() {
 }
 
 function AppShell() {
-  const { pairing, platformKind, bridge } = useConnection();
+  const { pairing, pairingLoaded, platformKind, bridge } = useConnection();
   const { activeView, setActiveView } = useHatoUi();
   const { unreadFeedCount, pendingConfirmations, sendMessage } = useAppData();
   const isDesktop = platformKind === "tauri-desktop";
@@ -55,6 +55,25 @@ function AppShell() {
     const badgeCount = pairing ? unreadFeedCount + pendingConfirmations.length : 0;
     void bridge.system.setBadgeCount?.(badgeCount).catch(() => undefined);
   }, [bridge, pairing, unreadFeedCount, pendingConfirmations.length]);
+
+  // Re-apply persisted desktop tray and global shortcut preferences on boot
+  useEffect(() => {
+    if (!isDesktop) return;
+    try {
+      const trayRaw = localStorage.getItem("hato.app.desktop.closeToTray");
+      if (trayRaw !== null) {
+        void bridge.system.setCloseToTray?.(trayRaw === "true").catch(() => undefined);
+      }
+      if (localStorage.getItem("hato.app.desktop.globalShortcut") === "true") {
+        void bridge.system.setGlobalShortcut?.("CmdOrCtrl+Shift+H").catch(() => undefined);
+      }
+      if (localStorage.getItem("hato.app.desktop.quickAskShortcut") === "true") {
+        void bridge.system.setQuickAskShortcut?.("CmdOrCtrl+Shift+Space").catch(() => undefined);
+      }
+    } catch {
+      // Ignore storage access errors.
+    }
+  }, [bridge, isDesktop]);
 
   // Listen for Quick Ask mini-window submissions on the single WS connection
   useEffect(() => {
@@ -78,6 +97,14 @@ function AppShell() {
       unlisten?.();
     };
   }, [pairing, sendMessage, setActiveView]);
+
+  if (!pairingLoaded) {
+    return (
+      <div className="flex h-dvh w-full items-center justify-center bg-[var(--canvas)] text-xs text-[var(--text-muted)]">
+        正在加载…
+      </div>
+    );
+  }
 
   if (!pairing) {
     return (

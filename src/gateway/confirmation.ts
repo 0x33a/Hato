@@ -226,9 +226,6 @@ export class ConfirmationService {
       briefTitle,
       originChannel: params.channel,
       progressNote: params.progressNote,
-    });
-
-    this.deps.repo.updateTicket(ticketId, {
       resultJson: JSON.stringify({
         ticket_id: ticketId,
         status: "awaiting_confirm",

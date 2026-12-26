@@ -202,7 +202,7 @@ export function TracesSessionsPanel({
                           {msg.images.map((url, idx) => (
                             <img
                               key={`${msg.id}-img-${idx}`}
-                              src={api.withAuthToken(url)}
+                              src={url}
                               alt={`attachment-${idx + 1}`}
                               loading="lazy"
                               className="max-h-48 max-w-full rounded-lg border border-border/60 object-cover"

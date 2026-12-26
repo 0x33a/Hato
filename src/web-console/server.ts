@@ -70,6 +70,7 @@ import {
   formatMediaSessionSetCookieHeader,
   hasConsoleAuthorization,
   readJsonBody,
+  safeDecodeUriComponent,
   sendJson,
   serveStaticAsset,
   timingSafeTokenEqual,
@@ -350,7 +351,14 @@ export class WebConsoleServer {
 
     try {
       if (pathname.startsWith("/api/")) {
-        const csrfCheck = validateRequestOriginAndHost(req, method, boundHost);
+        const consoleCfg = resolveWebConsoleConfig(this.deps.getConfig());
+        const policy = consoleAuthPolicy(consoleCfg, boundHost);
+        const csrfCheck = validateRequestOriginAndHost(
+          req,
+          method,
+          boundHost,
+          pathname !== "/api/health" && pathname !== "/api/internal/events" && !policy.required,
+        );
         if (!csrfCheck.ok) {
           sendJson(res, 403, { ok: false, error: csrfCheck.error });
           return;
@@ -414,7 +422,12 @@ export class WebConsoleServer {
           return;
         }
         if (pathname.startsWith("/api/app-pairing/devices/") && method === "DELETE") {
-          const deviceId = decodeURIComponent(pathname.slice("/api/app-pairing/devices/".length));
+          const encodedDeviceId = pathname.slice("/api/app-pairing/devices/".length);
+          const deviceId = safeDecodeUriComponent(encodedDeviceId);
+          if (!deviceId || deviceId.includes("/")) {
+            sendJson(res, 400, { ok: false, error: "Invalid device ID" });
+            return;
+          }
           handleRevokeAppDevice(this.deps, deviceId, res);
           return;
         }
@@ -458,7 +471,7 @@ export class WebConsoleServer {
             sendJson(res, 400, { ok: false, error: "Invalid session ID" });
             return;
           }
-          handleGetSessionMessages(this.homeRoutesDeps, decodeURIComponent(encodedId), res);
+          handleGetSessionMessages(this.homeRoutesDeps, safeDecodeUriComponent(encodedId), res);
           return;
         }
         if (pathname === "/api/config" && method === "GET") {
@@ -621,10 +634,6 @@ export class WebConsoleServer {
         }
         if (pathname === "/api/browser/input" && method === "POST") {
           await handleBrowserInput(this.deps, req, res);
-          return;
-        }
-        if (pathname === "/api/internal/events" && method === "POST") {
-          await this.handleInternalEvent(req, res);
           return;
         }
 

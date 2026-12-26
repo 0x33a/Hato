@@ -4,12 +4,10 @@ import {
   PQC_SUITE,
   PROTOCOL_VERSION,
   b64urlDecode,
-  buildPairingReceiptTranscript,
   computeHybridKeyFingerprintHex,
   hashPairingCodeHex,
   normalizePairingCode,
   randomBytes,
-  signHybrid,
   type AppMetaResponse,
   type AppPairRequest,
   type AppPairResponse,
@@ -88,7 +86,7 @@ export class AppServer {
     this.sessionStore = opts.sessionStore ?? new AppSessionStore();
     this.allowedOrigins = opts.allowedOrigins ?? [];
     this.sessionTtlMs = opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
-    this.mediaMaxUploadMb = opts.mediaMaxUploadMb ?? 25;
+    this.mediaMaxUploadMb = opts.mediaMaxUploadMb ?? 50;
     this.liveTurnBridge = opts.liveTurnBridge ?? new LiveTurnBridge();
     this.liveTurnBridge.setBroadcaster((frame) => this.broadcastEphemeral(frame));
 
@@ -167,6 +165,7 @@ export class AppServer {
     this.server = Bun.serve<WsData>({
       hostname: this.opts.host,
       port: this.opts.port,
+      maxRequestBodySize: ((this.opts.mediaMaxUploadMb ?? 50) + 2) * 1024 * 1024,
       fetch: (req, server) => this.handleHttp(req, server),
       websocket: {
         maxPayloadLength: 1024 * 1024,
@@ -212,18 +211,26 @@ export class AppServer {
     const auth = req.headers.get("authorization") ?? "";
     if (!auth.startsWith("Bearer ")) return null;
     const token = auth.slice(7).trim();
-    return token ? this.sessionStore.verifyBearerToken(token) : null;
+    const session = token ? this.sessionStore.verifyBearerToken(token) : null;
+    if (!session || session.canonicalUserId !== this.opts.canonicalUserId) return null;
+    return session;
   }
 
   private authenticateMedia(req: Request): VerifiedSession | null {
     const bearer = this.authenticateBearer(req);
     if (bearer) return bearer;
     const cookieVal = parseCookieValue(req.headers.get("cookie") ?? "", MEDIA_COOKIE_NAME);
-    return cookieVal ? this.sessionStore.verifyMediaCookie(cookieVal) : null;
+    const session = cookieVal ? this.sessionStore.verifyMediaCookie(cookieVal) : null;
+    if (!session || session.canonicalUserId !== this.opts.canonicalUserId) return null;
+    return session;
   }
 
-  private buildCorsHeaders(origin: string | null, requestHost: string): Record<string, string> {
-    if (!origin || !isAllowedAppOrigin(origin, requestHost, this.allowedOrigins)) return {};
+  private buildCorsHeaders(
+    origin: string | null,
+    requestHost: string,
+    isHttps: boolean,
+  ): Record<string, string> {
+    if (!origin || !isAllowedAppOrigin(origin, requestHost, this.allowedOrigins, isHttps)) return {};
     return {
       "Access-Control-Allow-Origin": origin,
       "Access-Control-Allow-Credentials": "true",
@@ -237,16 +244,34 @@ export class AppServer {
     const url = new URL(req.url);
     const pathname = url.pathname;
     const requestHost = req.headers.get("host") ?? url.host;
-    const peerIp = server.requestIP(req)?.address ?? "127.0.0.1";
+    const peerIp = server.requestIP(req)?.address ?? "unknown";
     const meta = resolveClientRequestMeta(req, peerIp, this.opts.trustedProxies);
     const origin = req.headers.get("origin");
-    const cors = this.buildCorsHeaders(origin, requestHost);
+    const cors = this.buildCorsHeaders(origin, requestHost, meta.isHttps);
 
     if (req.method === "OPTIONS" && pathname.startsWith("/api/app/v1/")) {
-      if (origin && !isAllowedAppOrigin(origin, requestHost, this.allowedOrigins)) {
+      if (origin && !isAllowedAppOrigin(origin, requestHost, this.allowedOrigins, meta.isHttps)) {
         return appError("UNAUTHORIZED", "Origin not allowed", 403);
       }
       return new Response(null, { status: 204, headers: cors });
+    }
+
+    if (pathname.startsWith("/api/app/v1/") && origin && !isAllowedAppOrigin(origin, requestHost, this.allowedOrigins, meta.isHttps)) {
+      this.opts.onSecurityAlert?.({ kind: "origin_rejected", clientIp: meta.clientIp });
+      return appError("UNAUTHORIZED", "Origin not allowed", 403);
+    }
+
+    if (
+      pathname.startsWith("/api/app/v1/") &&
+      pathname !== "/api/app/v1/media/upload" &&
+      (req.method === "POST" || req.method === "PATCH" || req.method === "PUT")
+    ) {
+      const ct = (req.headers.get("content-type") ?? "").trim().toLowerCase();
+      const cl = Number(req.headers.get("content-length") ?? "0");
+      const hasBody = (Number.isFinite(cl) && cl > 0) || req.headers.has("transfer-encoding");
+      if (hasBody && !ct.startsWith("application/json")) {
+        return appError("INVALID_REQUEST", "Expected Content-Type: application/json", 415);
+      }
     }
 
     if (pathname === "/api/health" && req.method === "GET") {
@@ -267,9 +292,8 @@ export class AppServer {
       if (url.searchParams.has("token") || url.searchParams.has("access_token")) {
         return appError("UNAUTHORIZED", "URL token query parameters are forbidden on WebSocket upgrade", 401);
       }
-      if (origin && !isAllowedAppOrigin(origin, requestHost, this.allowedOrigins)) {
-        this.opts.onSecurityAlert?.({ kind: "origin_rejected", clientIp: meta.clientIp });
-        return appError("UNAUTHORIZED", "WebSocket origin rejected", 403);
+      if (!this.wsHandler.allowUpgrade(meta.clientIp)) {
+        return appError("RATE_LIMITED", "Too many WebSocket connections; try again later", 429);
       }
       const upgraded = server.upgrade(req, {
         data: {
@@ -365,6 +389,9 @@ export class AppServer {
           handler: async (_ctx, params, session) => {
             const s = session!;
             const targetId = params.deviceId!;
+            if (targetId !== s.deviceId) {
+              return appError("UNAUTHORIZED", "App devices may only update themselves; manage other devices in Console", 403, cors);
+            }
             const existing = this.opts.appRepo.getDeviceById(targetId);
             if (!existing || existing.canonicalUserId !== s.canonicalUserId || existing.revokedAt !== null) {
               return appError("NOT_FOUND", "Device not found", 404, cors);
@@ -388,12 +415,26 @@ export class AppServer {
           handler: (_ctx, params, session) => {
             const s = session!;
             const targetId = params.deviceId!;
+            if (targetId !== s.deviceId) {
+              return appError("UNAUTHORIZED", "App devices may only revoke themselves; revoke other devices in Console", 403, cors);
+            }
             const existing = this.opts.appRepo.getDeviceById(targetId);
             if (!existing || existing.canonicalUserId !== s.canonicalUserId || existing.revokedAt !== null) {
               return appError("NOT_FOUND", "Device not found", 404, cors);
             }
             this.revokeDevice(targetId, meta.clientIp);
-            return appJson({ ok: true, device_id: targetId, revoked: true }, 200, cors);
+            const clearCookieAttrs = [
+              `${MEDIA_COOKIE_NAME}=`,
+              "HttpOnly",
+              "SameSite=Strict",
+              "Path=/api/app/v1/media/",
+              "Max-Age=0",
+            ];
+            if (meta.isHttps) clearCookieAttrs.push("Secure");
+            return appJson({ ok: true, device_id: targetId, revoked: true }, 200, {
+              ...cors,
+              "Set-Cookie": clearCookieAttrs.join("; "),
+            });
           },
         },
       ];
@@ -455,16 +496,22 @@ export class AppServer {
     }
 
     const body = await readAppJsonBody<Partial<AppPairRequest>>(req);
+    const rawCode = typeof body.code === "string" ? body.code : "";
+    const rawDeviceName = typeof body.device_name === "string" ? body.device_name : "";
+    const rawAppVersion = typeof body.app_version === "string" ? body.app_version : "";
+    const rawEdPk = typeof body.device_ed25519_pk === "string" ? body.device_ed25519_pk : "";
+    const rawPqPk = typeof body.device_mldsa65_pk === "string" ? body.device_mldsa65_pk : "";
+    const rawPlatform = typeof body.platform === "string" ? body.platform : "web";
 
-    const normalizedCode = normalizePairingCode(body.code ?? "");
+    const normalizedCode = normalizePairingCode(rawCode);
     if (!normalizedCode) return appError("INVALID_REQUEST", "Invalid pairing code format", 400, cors);
     if (body.suite !== PQC_SUITE) return appError("SUITE_UNSUPPORTED", `Expected suite ${PQC_SUITE}`, 400, cors);
 
     let edPk: Uint8Array;
     let pqPk: Uint8Array;
     try {
-      edPk = b64urlDecode(body.device_ed25519_pk ?? "");
-      pqPk = b64urlDecode(body.device_mldsa65_pk ?? "");
+      edPk = b64urlDecode(rawEdPk);
+      pqPk = b64urlDecode(rawPqPk);
     } catch {
       return appError("INVALID_REQUEST", "Invalid base64url public keys", 400, cors);
     }
@@ -476,13 +523,14 @@ export class AppServer {
     const keyFingerprint = computeHybridKeyFingerprintHex(edPk, pqPk);
     const consumed = this.opts.appRepo.consumePairingTokenAndCreateDevice({
       codeHash,
+      expectedCanonicalUserId: this.opts.canonicalUserId,
       device: {
-        name: (body.device_name ?? "").trim().slice(0, 80) || "Hato App",
-        platform: body.platform ?? "web",
-        appVersion: (body.app_version ?? "").trim().slice(0, 40),
+        name: rawDeviceName.trim().slice(0, 80) || "Hato App",
+        platform: rawPlatform,
+        appVersion: rawAppVersion.trim().slice(0, 40),
         suite: PQC_SUITE,
-        ed25519Pk: body.device_ed25519_pk!,
-        mldsa65Pk: body.device_mldsa65_pk!,
+        ed25519Pk: rawEdPk,
+        mldsa65Pk: rawPqPk,
         keyFingerprint,
       },
     });
@@ -490,8 +538,8 @@ export class AppServer {
       this.opts.onSecurityAlert?.({
         kind: "pair_invalid_code",
         clientIp,
-        deviceName: body.device_name,
-        platform: body.platform,
+        deviceName: rawDeviceName,
+        platform: rawPlatform,
       });
       return appError("UNAUTHORIZED", "Pairing code is invalid, expired, or already used", 401, cors);
     }
@@ -505,14 +553,12 @@ export class AppServer {
       platform: device.platform,
     });
     const issuedAt = device.createdAt;
-    const receiptMsg = buildPairingReceiptTranscript({
+    const sigs = this.opts.serverIdentity.signPairingReceipt({
       codeHashHex: codeHash,
       deviceKeyFingerprintHex: keyFingerprint,
-      serverId: this.opts.serverIdentity.serverId,
       deviceId: device.deviceId,
       issuedAt,
     });
-    const sigs = signHybrid(this.opts.serverIdentity.keypair, receiptMsg);
 
     const payload: AppPairResponse = {
       device_id: device.deviceId,

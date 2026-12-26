@@ -232,7 +232,11 @@ export function ChatView() {
               msg.created_at - prev.created_at > 5 * 60_000 ||
               prev.origin_channel !== msg.origin_channel;
             return (
-              <MessageBubbleRow key={msg.id} message={msg} showTimestamp={showTs} />
+              <MessageBubbleRow
+                key={msg.client_msg_id || msg.id}
+                message={msg}
+                showTimestamp={showTs}
+              />
             );
           })}
 

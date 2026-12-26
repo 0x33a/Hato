@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
 import type { ApiErrorPayload, AppErrorCode } from "@hato/protocol";
 import { inferMimeFromFilename } from "../app-sync/mappers.js";
 
@@ -19,6 +19,8 @@ export class AppApiError extends Error {
 
 export class SlidingWindowRateLimiter {
   private readonly hits = new Map<string, number[]>();
+  private readonly maxKeys = 10_000;
+  private opsSincePrune = 0;
 
   constructor(
     private readonly maxHits: number,
@@ -27,15 +29,35 @@ export class SlidingWindowRateLimiter {
 
   allow(key: string, now = Date.now()): boolean {
     const cutoff = now - this.windowMs;
+    this.opsSincePrune += 1;
+    if (this.opsSincePrune >= 256 || this.hits.size >= this.maxKeys) {
+      this.prune(cutoff);
+      this.opsSincePrune = 0;
+    }
     const prev = this.hits.get(key) ?? [];
     const kept = prev.filter((ts) => ts > cutoff);
     if (kept.length >= this.maxHits) {
+      this.hits.delete(key);
       this.hits.set(key, kept);
       return false;
     }
     kept.push(now);
+    this.hits.delete(key);
     this.hits.set(key, kept);
+    while (this.hits.size > this.maxKeys) {
+      const oldest = this.hits.keys().next().value;
+      if (oldest === undefined) break;
+      this.hits.delete(oldest);
+    }
     return true;
+  }
+
+  private prune(cutoff: number): void {
+    for (const [k, list] of this.hits) {
+      if (list.length === 0 || list[list.length - 1]! <= cutoff) {
+        this.hits.delete(k);
+      }
+    }
   }
 }
 
@@ -66,19 +88,43 @@ export function appError(
   return appJson(payload, status, extraHeaders);
 }
 
-export async function readAppJsonBody<T = Record<string, unknown>>(req: Request): Promise<T> {
+async function readBoundedText(req: Request, maxBytes: number): Promise<string> {
   const contentLength = Number(req.headers.get("content-length") ?? "0");
-  if (contentLength > MAX_JSON_BODY_BYTES) {
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
     throw new AppApiError(413, "PAYLOAD_TOO_LARGE", "Request body too large");
   }
-  const text = await req.text();
-  if (text.length > MAX_JSON_BODY_BYTES) {
-    throw new AppApiError(413, "PAYLOAD_TOO_LARGE", "Request body too large");
+  if (!req.body) {
+    return "";
   }
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new AppApiError(413, "PAYLOAD_TOO_LARGE", "Request body too large");
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (totalBytes === 0) return "";
+  return Buffer.concat(chunks, totalBytes).toString("utf8");
+}
+
+export async function readAppJsonBody<T = Record<string, unknown>>(req: Request): Promise<T> {
+  const text = await readBoundedText(req, MAX_JSON_BODY_BYTES);
   try {
     return JSON.parse(text) as T;
   } catch {
-    throw new AppApiError(400, "INVALID_JSON", "Invalid JSON body");
+    throw new AppApiError(400, "INVALID_REQUEST", "Invalid JSON body");
   }
 }
 
@@ -86,21 +132,14 @@ export async function readAppJsonBody<T = Record<string, unknown>>(req: Request)
  * Parse an optional JSON body: empty body yields `{}`, while oversized or malformed JSON fails fast.
  */
 export async function readOptionalAppJsonBody<T = Record<string, unknown>>(req: Request): Promise<T> {
-  const contentLength = Number(req.headers.get("content-length") ?? "0");
-  if (contentLength > MAX_JSON_BODY_BYTES) {
-    throw new AppApiError(413, "PAYLOAD_TOO_LARGE", "Request body too large");
-  }
-  const text = await req.text();
-  if (text.length > MAX_JSON_BODY_BYTES) {
-    throw new AppApiError(413, "PAYLOAD_TOO_LARGE", "Request body too large");
-  }
+  const text = await readBoundedText(req, MAX_JSON_BODY_BYTES);
   if (!text.trim()) {
     return {} as T;
   }
   try {
     return JSON.parse(text) as T;
   } catch {
-    throw new AppApiError(400, "INVALID_JSON", "Invalid JSON body");
+    throw new AppApiError(400, "INVALID_REQUEST", "Invalid JSON body");
   }
 }
 
@@ -130,9 +169,15 @@ export function serveAppStaticAsset(appDistDir: string | undefined, pathname: st
   const root = resolve(appDistDir);
   const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
   const candidate = resolve(root, rel);
-  const safePath = candidate.startsWith(root) && existsSync(candidate) && statSync(candidate).isFile()
-    ? candidate
-    : join(root, "index.html");
+  let isSafeFile = false;
+  if (candidate === root || candidate.startsWith(`${root}${sep}`)) {
+    try {
+      isSafeFile = existsSync(candidate) && statSync(candidate).isFile();
+    } catch {
+      isSafeFile = false;
+    }
+  }
+  const safePath = isSafeFile ? candidate : join(root, "index.html");
 
   if (!existsSync(safePath)) {
     return new Response("Hato App frontend is not built yet.", {

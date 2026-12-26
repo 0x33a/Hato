@@ -60,7 +60,7 @@ export const APP_CONTENT_ROUTES: ReadonlyArray<AppRouteDef<AppBusinessRouteConte
       const stickerService = ctx.business.getStickerService?.();
       if (!stickerService) return appError("UNAVAILABLE", "Sticker service not configured", 503, ctx.cors);
       const payload = await readAppJsonBody<{ media_id?: string; note?: string }>(ctx.req);
-      if (!payload.media_id) return appError("INVALID_ARGUMENT", "media_id is required", 400, ctx.cors);
+      if (!payload.media_id) return appError("INVALID_REQUEST", "media_id is required", 400, ctx.cors);
       const media = ctx.business.repo.app.getMediaById(payload.media_id);
       if (!media || media.canonicalUserId !== uid) return appError("NOT_FOUND", "Media not found", 404, ctx.cors);
 
@@ -260,8 +260,19 @@ export const APP_CONTENT_ROUTES: ReadonlyArray<AppRouteDef<AppBusinessRouteConte
       const uid = session!.canonicalUserId;
       const payload = await readOptionalAppJsonBody<{ until_ts?: number }>(ctx.req);
       const untilTs = Number.isFinite(payload.until_ts) ? Number(payload.until_ts) : Date.now();
-      const marked = ctx.business.repo.app.markAllFeedRead(uid, untilTs);
-      return appJson({ ok: true, marked, unread_count: ctx.business.repo.app.countUnreadFeed(uid) }, 200, ctx.cors);
+      const markedIds = ctx.business.repo.app.markAllFeedReadIds(uid, untilTs);
+      const unreadCount = ctx.business.repo.app.countUnreadFeed(uid);
+      for (const id of markedIds) {
+        const rec = ctx.business.repo.app.getFeedItemById(uid, id);
+        if (rec) {
+          ctx.eventHub.publish(uid, {
+            type: "feed.item.updated",
+            item: toAppFeedItem(rec, ctx.business.repo.app),
+            unread_count: unreadCount,
+          });
+        }
+      }
+      return appJson({ ok: true, marked: markedIds.length, unread_count: unreadCount }, 200, ctx.cors);
     },
   },
   {

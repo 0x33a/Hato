@@ -10,7 +10,7 @@ interface MediaImageProps {
 }
 
 export function MediaImage({ mediaId, alt, variant, className = "", onClick }: MediaImageProps) {
-  const { api } = useConnection();
+  const { api, sessionVersion } = useConnection();
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -29,7 +29,7 @@ export function MediaImage({ mediaId, alt, variant, className = "", onClick }: M
     return () => {
       active = false;
     };
-  }, [api, mediaId, variant]);
+  }, [api, mediaId, variant, sessionVersion]);
 
   if (failed) {
     return (
@@ -56,6 +56,7 @@ export function MediaImage({ mediaId, alt, variant, className = "", onClick }: M
       alt={alt}
       loading="lazy"
       onClick={onClick}
+      onError={() => setFailed(true)}
       className={className}
     />
   );

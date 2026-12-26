@@ -1,5 +1,6 @@
 import { Grid2X2, List, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import type { AppLibraryItem } from "@hato/protocol";
 import { useAppData } from "../state/AppDataContext.js";
 import { useConnection } from "../state/ConnectionContext.js";
 import { useHatoUi } from "../state/UiContext.js";
@@ -13,6 +14,7 @@ export function LibraryView() {
 
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<"all" | "image" | "mixed" | "text">("all");
+  const [filteredItems, setFilteredItems] = useState<AppLibraryItem[] | null>(null);
   const [mode, setMode] = useState<"grid" | "list">("grid");
   const [editing, setEditing] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -21,14 +23,42 @@ export function LibraryView() {
   const [summaryDraft, setSummaryDraft] = useState("");
   const [contentDraft, setContentDraft] = useState("");
 
-  useEffect(() => {
-    const t = window.setTimeout(() => {
-      void refreshLibrary(query.trim() || undefined, kind);
-    }, 180);
-    return () => window.clearTimeout(t);
-  }, [query, kind, refreshLibrary]);
+  const hasLocalFilter = query.trim().length > 0 || kind !== "all";
 
-  const selected = libraryItems.find((x) => x.id === selectedLibraryId) ?? null;
+  useEffect(() => {
+    if (!hasLocalFilter) {
+      setFilteredItems(null);
+      return;
+    }
+    if (!api) return;
+    let active = true;
+    const t = window.setTimeout(() => {
+      void api
+        .getLibrary({ q: query.trim() || undefined, kind })
+        .then((res) => {
+          if (active) setFilteredItems(res.items);
+        })
+        .catch(() => undefined);
+    }, 180);
+    return () => {
+      active = false;
+      window.clearTimeout(t);
+    };
+  }, [api, hasLocalFilter, query, kind]);
+
+  const displayedItems = hasLocalFilter ? (filteredItems ?? []) : libraryItems;
+  const selected =
+    displayedItems.find((x) => x.id === selectedLibraryId) ??
+    libraryItems.find((x) => x.id === selectedLibraryId) ??
+    null;
+
+  const refreshActiveList = async () => {
+    await refreshLibrary();
+    if (hasLocalFilter && api) {
+      const res = await api.getLibrary({ q: query.trim() || undefined, kind }).catch(() => null);
+      if (res) setFilteredItems(res.items);
+    }
+  };
 
   const openEdit = () => {
     if (!selected) return;
@@ -61,7 +91,7 @@ export function LibraryView() {
           summary: summaryDraft.trim(),
           content: contentDraft,
         });
-        await refreshLibrary(query.trim() || undefined, kind);
+        await refreshActiveList();
         setCreating(false);
         setSelectedLibraryId(res.item.id);
         pushToast("已新建笔记", "success");
@@ -71,7 +101,7 @@ export function LibraryView() {
           summary: summaryDraft.trim(),
           content: contentDraft,
         });
-        await refreshLibrary(query.trim() || undefined, kind);
+        await refreshActiveList();
         setEditing(false);
         pushToast("已保存更改", "success");
       }
@@ -84,7 +114,7 @@ export function LibraryView() {
     if (!api || !selected) return;
     try {
       await api.deleteLibraryItem(selected.id);
-      await refreshLibrary(query.trim() || undefined, kind);
+      await refreshActiveList();
       setSelectedLibraryId(null);
       setConfirmDelete(false);
       pushToast("已删除笔记", "success");
@@ -281,11 +311,11 @@ export function LibraryView() {
               </div>
             )}
           </div>
-        ) : libraryItems.length === 0 ? (
+        ) : displayedItems.length === 0 ? (
           <div className="py-20 text-center text-xs text-[var(--text-muted)]">暂无收藏内容</div>
         ) : mode === "grid" ? (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-            {libraryItems.map((item) => (
+            {displayedItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -313,7 +343,7 @@ export function LibraryView() {
           </div>
         ) : (
           <div className="divide-y divide-[var(--border)] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]/70">
-            {libraryItems.map((item) => (
+            {displayedItems.map((item) => (
               <button
                 key={item.id}
                 type="button"

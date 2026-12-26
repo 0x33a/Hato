@@ -32,10 +32,12 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun install --cwd web --frozen-lockfile
+          bun install --cwd app --frozen-lockfile
 
       - name: Typecheck
         run: |
           bun run typecheck
+          bun run typecheck:protocol
           bun run typecheck:tests
 
       - name: Run tests
@@ -50,6 +52,7 @@ jobs:
         run: |
           bash -n scripts/install.sh
           bash -n scripts/pack-release.sh
+          bash -n hatod/scripts/pack-binary-release.sh
 
       - name: Verify release archive packaging and sidecar backfill
         run: |
@@ -100,6 +103,11 @@ jobs:
 
           (
             cd "$PKG_DIR"
+            test -s app/dist/index.html
+            test -s packages/protocol/package.json
+            bun scripts/migrate-app-v1.ts --help >/dev/null
+            bun install --frozen-lockfile --production
+            bun src/cli/hato.ts --version >/dev/null
             bun scripts/memory-maintenance.ts scrub-erased --db "$TMP_DB" --dry-run
             bun scripts/backfill-memory-endpoints.ts --help >/dev/null
             OUT="$(bun scripts/backfill-memory-endpoints.ts --db "$TMP_DB" --provider memoryecho --endpoint https://mem-a.example.com --dry-run)"
@@ -118,3 +126,23 @@ jobs:
               db.close();
             ' "$OUT" "$TMP_DB"
           )
+
+  hatod-verify:
+    name: hatod Go Vet & Race Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hatod
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: hatod/go.mod
+
+      - name: Vet & Race Test
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...

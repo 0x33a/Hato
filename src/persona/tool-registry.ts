@@ -264,7 +264,7 @@ export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] 
               caption: input.caption,
               signal: input.signal,
             });
-            if (res.ok && input.filePath && input.channel !== "app") {
+            if (res.ok && input.filePath) {
               deps.onSentFile({
                 canonicalUserId,
                 channel: input.channel,

@@ -28,10 +28,11 @@ if [[ "${HATO_PACK_SKIP_CHECKS:-0}" == "1" ]]; then
 else
   echo "[release] 1/4 类型检查..."
   bun --bun run typecheck
+  bun --bun run typecheck:protocol
   bun --bun run typecheck:tests
 
   echo "[release] 2/4 运行自动化测试..."
-  bun test --timeout 20000 tests/
+  bun test --timeout 20000 tests/ web/tests/
 
   echo "[release] 3/4 构建 Web Console 与 Hato App..."
   bun --bun run build:web
@@ -54,6 +55,7 @@ cp -R "${ROOT_DIR}/src" "${PKG_DIR}/src"
 cp -R "${ROOT_DIR}/web/dist" "${PKG_DIR}/web/dist"
 cp -R "${ROOT_DIR}/app/dist" "${PKG_DIR}/app/dist"
 cp -R "${ROOT_DIR}/packages/protocol" "${PKG_DIR}/packages/protocol"
+rm -rf "${PKG_DIR}/packages/protocol/node_modules"
 cp -R "${ROOT_DIR}/prompts" "${PKG_DIR}/prompts"
 
 cp "${ROOT_DIR}/package.json" "${PKG_DIR}/package.json"
@@ -95,10 +97,22 @@ mkdir -p "$RELEASE_DIR"
 COPYFILE_DISABLE=1 tar -czf "${RELEASE_DIR}/${ARCHIVE_NAME}" -C "$STAGE_DIR" "hato-${TAG}"
 
 if command -v shasum >/dev/null 2>&1; then
-  (cd "$RELEASE_DIR" && shasum -a 256 "${ARCHIVE_NAME}" > SHA256SUMS)
+  SUM_LINE="$(cd "$RELEASE_DIR" && shasum -a 256 "${ARCHIVE_NAME}")"
 elif command -v sha256sum >/dev/null 2>&1; then
-  (cd "$RELEASE_DIR" && sha256sum "${ARCHIVE_NAME}" > SHA256SUMS)
+  SUM_LINE="$(cd "$RELEASE_DIR" && sha256sum "${ARCHIVE_NAME}")"
+else
+  echo "[release] 错误: 缺少 shasum 或 sha256sum，无法生成 SHA256SUMS" >&2
+  exit 1
 fi
+
+SUM_TMP="${RELEASE_DIR}/.SHA256SUMS.tmp.$$"
+if [[ -f "${RELEASE_DIR}/SHA256SUMS" ]]; then
+  awk -v file="$ARCHIVE_NAME" '$2 != file && $2 != ("*" file)' "${RELEASE_DIR}/SHA256SUMS" > "$SUM_TMP"
+else
+  : > "$SUM_TMP"
+fi
+printf '%s\n' "$SUM_LINE" >> "$SUM_TMP"
+mv "$SUM_TMP" "${RELEASE_DIR}/SHA256SUMS"
 
 echo "[release] 发行版生成完成:"
 ls -lh "${RELEASE_DIR}/${ARCHIVE_NAME}" "${RELEASE_DIR}/SHA256SUMS"

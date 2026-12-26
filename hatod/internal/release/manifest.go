@@ -21,8 +21,9 @@ type Manifest struct {
 	Tag             string   `json:"tag,omitempty"`
 	Channel         string   `json:"channel,omitempty"`
 	Commit          string   `json:"commit,omitempty"`
-	DBSchemaVersion int      `json:"db_schema_version,omitempty"`
-	Entrypoint      string   `json:"entrypoint,omitempty"`
+	DBSchemaVersion    int      `json:"db_schema_version,omitempty"`
+	AppProtocolVersion int      `json:"app_protocol_version,omitempty"`
+	Entrypoint         string   `json:"entrypoint,omitempty"`
 	Args            []string `json:"args,omitempty"`
 	VersionArgs     []string `json:"version_args,omitempty"`
 	Platform        string   `json:"platform,omitempty"`

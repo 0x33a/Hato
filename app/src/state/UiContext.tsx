@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -100,6 +101,8 @@ export function UiProvider({ children }: { children: ReactNode }) {
   const [selectedLibraryId, setSelectedLibraryId] = useState<string | null>(null);
   const [replyTo, setReplyTo] = useState<{ msg_id: string; preview: string } | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastsRef = useRef<ToastItem[]>([]);
+  toastsRef.current = toasts;
   const [httpWarningDismissed, setHttpWarningDismissed] = useState<boolean>(
     readInitialHttpWarnDismissed,
   );
@@ -117,20 +120,22 @@ export function UiProvider({ children }: { children: ReactNode }) {
     const normalized =
       tone === "danger" ? formatUserErrorMessage(title, "操作失败") : title.trim();
     if (!normalized) return;
+    if (toastsRef.current.some((item) => item.title === normalized && item.tone === tone)) {
+      return;
+    }
     const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    let added = false;
+    const nextItem: ToastItem = { id, title: normalized, tone };
+    toastsRef.current = [...toastsRef.current.slice(-2), nextItem];
     setToasts((prev) => {
       if (prev.some((item) => item.title === normalized && item.tone === tone)) {
         return prev;
       }
-      added = true;
-      return [...prev.slice(-2), { id, title: normalized, tone }];
+      return [...prev.slice(-2), nextItem];
     });
-    if (added) {
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((item) => item.id !== id));
-      }, tone === "danger" ? 4500 : 2600);
-    }
+    window.setTimeout(() => {
+      toastsRef.current = toastsRef.current.filter((item) => item.id !== id);
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, tone === "danger" ? 4500 : 2600);
   }, []);
 
   const setTheme = useCallback((next: ThemePref) => {
@@ -148,6 +153,17 @@ export function UiProvider({ children }: { children: ReactNode }) {
         : next;
     document.documentElement.setAttribute("data-theme", resolved);
   }, []);
+
+  useEffect(() => {
+    if (theme !== "system" || typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const apply = () => {
+      document.documentElement.setAttribute("data-theme", mq.matches ? "light" : "dark");
+    };
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [theme]);
 
   const setPanelOpen = useCallback((open: boolean) => {
     setPanelOpenState(open);

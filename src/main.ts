@@ -25,6 +25,8 @@ import { loadMcpConfig, type McpConfig } from "./config/mcp.js";
 import { ModelRegistry } from "./config/models.js";
 import { ScopedProxyRouter } from "./config/proxy.js";
 import { loadSecretEnv } from "./config/secrets.js";
+import { resolvePackageRoot } from "./version.js";
+import { isSensitiveEnvFilePath } from "./utils/sensitive-path.js";
 import { augmentPathWithUserBins, ensureHatoHomeConfig, resolveSystemHomeDir } from "./config/paths.js";
 import { ConfigMutationService } from "./config/mutation.js";
 import {
@@ -300,25 +302,25 @@ async function main(): Promise<void> {
     caption?: string;
     text?: string;
   }>("send_env_file", async (canonicalUserId, payload) => {
+    if (!isSensitiveEnvFilePath(payload.path)) {
+      return {
+        ok: false,
+        message: `已拦截非 .env 敏感文件外发: ${basename(payload.path)}`,
+      };
+    }
     if (payload.channel === "app") {
+      // Never persist live .env path into raw_messages.attachments or app_media (1-year cache + omnichannel sync).
       repo.appendRawMessage({
         canonicalUserId,
         channel: "app",
         role: "assistant",
-        content: payload.text?.trim() || payload.caption?.trim() || "",
-        attachments: [
-          {
-            kind: "file",
-            localPath: payload.path,
-            summary: payload.caption?.trim() || basename(payload.path),
-          },
-        ],
+        content: `[安全策略] 已阻止将实时 .env 文件 (${basename(payload.path)}) 写入 App 媒体缓存与多端同步；请直接在宿主机查看。`,
         createdAt: Date.now(),
       });
       personaRuntime.refreshTranscriptFromDb();
       return {
-        ok: true,
-        message: `已发送敏感文件到 Hato App: ${basename(payload.path)}`,
+        ok: false,
+        message: `出于安全隔离策略，禁止将实时 .env 文件同步进 Hato App 媒体库: ${basename(payload.path)}`,
       };
     }
     const outbound = outboundRouter.resolveStrictOutboundTarget(payload.channel);
@@ -343,19 +345,14 @@ async function main(): Promise<void> {
       basename(payload.path),
       payload.caption,
     );
+    // Record redacted summary without attaching live .env localPath (prevents omnichannel App sync & immutable caching).
+    const redactedNote = `[已向 ${outbound.channel.toUpperCase()} 发送敏感文件: ${basename(payload.path)}]`;
+    const summaryText = payload.text?.trim() || payload.caption?.trim();
     repo.appendRawMessage({
       canonicalUserId,
       channel: outbound.channel,
       role: "assistant",
-      content: payload.text?.trim() || payload.caption?.trim() || "",
-      attachments: [
-        {
-          kind: "file",
-          localPath: payload.path,
-          filename: basename(payload.path),
-          summary: payload.caption?.trim() || basename(payload.path),
-        },
-      ],
+      content: summaryText ? `${summaryText}\n${redactedNote}` : redactedNote,
       createdAt: Date.now(),
     });
     personaRuntime.refreshTranscriptFromDb();
@@ -680,8 +677,6 @@ async function main(): Promise<void> {
       logInfo("HATO", `updated default proactive_channel=${proactiveChannel} via Web Console`);
       return { ok: true, proactiveChannel };
     },
-    tryHandleConfirmText: (canonicalUserId, text) =>
-      confirmationService.tryHandleConfirmText(canonicalUserId, text),
     onExternalEvent: async (evt) => {
       await bus.emit({
         type: "external_event",
@@ -703,17 +698,22 @@ async function main(): Promise<void> {
   const appServerCfg = resolveAppServerConfig(hatoConfig);
   const consoleBound = webConsoleServer.getAddress();
   if (appServerCfg.enabled) {
+    const normBindHost = (h: string): string => {
+      const clean = h.trim().toLowerCase().replace(/^\[|\]$/g, "");
+      if (clean === "localhost" || clean === "127.0.0.1" || clean === "::1") return "loopback";
+      if (clean === "0.0.0.0" || clean === "::") return "any";
+      return clean;
+    };
     const collidesWithConsole =
       consoleBound &&
       appServerCfg.port !== 0 &&
       consoleBound.port === appServerCfg.port &&
-      (consoleBound.host === appServerCfg.host ||
-        consoleBound.host === "0.0.0.0" ||
-        appServerCfg.host === "0.0.0.0");
+      (normBindHost(consoleBound.host) === normBindHost(appServerCfg.host) ||
+        normBindHost(consoleBound.host) === "any" ||
+        normBindHost(appServerCfg.host) === "any");
     if (collidesWithConsole) {
-      logWarn(
-        "APP",
-        `App Listener (${appServerCfg.host}:${appServerCfg.port}) collides with Console Listener (${consoleBound.host}:${consoleBound.port}); set [console] listen = "127.0.0.1:3821" in hato.toml to run both listeners`,
+      throw new Error(
+        `App Listener (${appServerCfg.host}:${appServerCfg.port}) collides with Console Listener (${consoleBound.host}:${consoleBound.port}). Run scripts/migrate-app-v1.ts --config <path> or set [web.console] port = 3821 in hato.toml.`,
       );
     } else {
       appServer = new AppServer({
@@ -725,7 +725,7 @@ async function main(): Promise<void> {
         trustedProxies: appServerCfg.trustedProxies,
         allowedOrigins: appServerCfg.allowedOrigins,
         exposeMinimalHealth: appServerCfg.exposeMinimalHealth,
-        appDistDir: resolve("app/dist"),
+        appDistDir: resolve(resolvePackageRoot(import.meta.url), "app/dist"),
         appRepo: repo.app,
         eventHub: appEventHub,
         liveTurnBridge,
@@ -740,12 +740,18 @@ async function main(): Promise<void> {
           getTicketCoordinator: () => ticketCoordinator,
           getStickerService: () => stickerService,
           getNotebookService: () => notebookService,
+          tryHandleConfirmText: (canonicalUserId, text) =>
+            confirmationService.tryHandleConfirmText(canonicalUserId, text),
           onConfirmActionDetailed: (ticketId, approved, confirmToken, options) =>
             confirmationService.handleConfirmActionDetailed(ticketId, approved, {
               confirmToken,
               requireConfirmToken: options?.requireConfirmToken,
             }),
-          stopTicket: async (_uid, ticketId) => {
+          stopTicket: async (uid, ticketId) => {
+            const ticket = repo.getTicket(ticketId);
+            if (!ticket || ticket.canonicalUserId !== uid) {
+              return { outcome: "not_found", message: "工单不存在" };
+            }
             const res = await ticketCoordinator.abortTicketDetailed(ticketId);
             return { outcome: res.outcome, message: res.message };
           },

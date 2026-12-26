@@ -57,6 +57,7 @@ export class AppRepo {
 
   consumePairingTokenAndCreateDevice(params: {
     codeHash: string;
+    expectedCanonicalUserId?: string;
     now?: number;
     device: {
       deviceId?: string;
@@ -93,6 +94,10 @@ export class AppRepo {
       if (token.expiresAt <= now) {
         sqlite.exec("ROLLBACK");
         return { ok: false, reason: "expired" };
+      }
+      if (params.expectedCanonicalUserId && token.canonicalUserId !== params.expectedCanonicalUserId) {
+        sqlite.exec("ROLLBACK");
+        return { ok: false, reason: "invalid" };
       }
 
       const existingKey = this.db
@@ -495,11 +500,12 @@ export class AppRepo {
 
     if (opts?.beforeId) {
       const anchor = this.getFeedItemById(canonicalUserId, opts.beforeId);
-      if (anchor) {
-        conditions.push(
-          sql`(${appFeedItems.createdAt} < ${anchor.createdAt} OR (${appFeedItems.createdAt} = ${anchor.createdAt} AND ${appFeedItems.id} < ${anchor.id}))`,
-        );
+      if (!anchor) {
+        return { items: [], hasMore: false, nextBeforeId: null };
       }
+      conditions.push(
+        sql`(${appFeedItems.createdAt} < ${anchor.createdAt} OR (${appFeedItems.createdAt} = ${anchor.createdAt} AND ${appFeedItems.id} < ${anchor.id}))`,
+      );
     }
 
     const rows = this.db
@@ -552,6 +558,10 @@ export class AppRepo {
   }
 
   markAllFeedRead(canonicalUserId: string, untilTs: number, readAt = Date.now()): number {
+    return this.markAllFeedReadIds(canonicalUserId, untilTs, readAt).length;
+  }
+
+  markAllFeedReadIds(canonicalUserId: string, untilTs: number, readAt = Date.now()): string[] {
     const rows = this.db
       .update(appFeedItems)
       .set({ readAt })
@@ -565,7 +575,7 @@ export class AppRepo {
       )
       .returning({ id: appFeedItems.id })
       .all();
-    return rows.length;
+    return rows.map((r) => r.id);
   }
 
   setFeedArchived(

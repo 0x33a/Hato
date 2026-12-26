@@ -15,7 +15,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_denylist(&["quick-ask"])
+                .build(),
+        )
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("hato-media", |ctx, request, responder| {
             media_protocol::handle_media_protocol(ctx.app_handle(), request, responder);
@@ -35,10 +39,19 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let tray_state = window.state::<TrayState>();
-                if tray_state.close_to_tray() {
+                if window.label() == tray::QUICK_ASK_WINDOW_LABEL {
                     api.prevent_close();
                     let _ = window.hide();
+                    return;
+                }
+                if window.label() == tray::MAIN_WINDOW_LABEL {
+                    let tray_state = window.state::<TrayState>();
+                    if tray_state.close_to_tray() {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else {
+                        window.app_handle().exit(0);
+                    }
                 }
             }
         })
@@ -60,7 +73,6 @@ pub fn run() {
             commands::system_set_global_shortcut,
             commands::system_set_badge_count,
             commands::system_capture_screen,
-            commands::system_toggle_quick_ask,
             commands::system_hide_quick_ask,
             commands::system_send_quick_ask,
             commands::system_set_quick_ask_shortcut,

@@ -29,16 +29,37 @@ export interface LiveTurnHandle {
  * Bridges live streaming turn state (`turn.started`/`status`/`delta`/`bubble_commit`/`finished`)
  * from ANY channel (`app`, `qq`, `tg`) to connected App WebSocket clients.
  */
+const NO_REPLY_TOKEN = "[NO_REPLY]";
+
 export class LiveTurnBridge {
   private activeTurn: ActiveTurnSnapshot | null = null;
   private broadcaster: ((frame: ServerEphemeralFrame) => void) | null = null;
+  private bubbleCfg: { enabled: boolean; maxPerTurn: number; delimiter: string } = {
+    enabled: true,
+    maxPerTurn: 6,
+    delimiter: "[SPLIT]",
+  };
 
   setBroadcaster(fn: ((frame: ServerEphemeralFrame) => void) | null): void {
     this.broadcaster = fn;
   }
 
+  setBubbleConfig(cfg: { enabled: boolean; maxPerTurn: number; delimiter: string }): void {
+    this.bubbleCfg = { ...cfg };
+  }
+
   getActiveTurn(): ActiveTurnSnapshot | null {
     return this.activeTurn ? { ...this.activeTurn, committed_bubbles: [...this.activeTurn.committed_bubbles] } : null;
+  }
+
+  abortActiveTurn(turnId?: string): string | null {
+    if (!this.activeTurn) return null;
+    if (turnId && turnId !== "active" && this.activeTurn.turn_id !== turnId) return null;
+    const stoppedId = this.activeTurn.turn_id;
+    this.activeTurn = null;
+    this.emit({ type: "turn.aborted", turn_id: stoppedId });
+    this.emit({ type: "presence.state", status: "online" });
+    return stoppedId;
   }
 
   getPresenceStatus(hasActiveTasks: boolean): PresenceStatus {
@@ -82,14 +103,40 @@ export class LiveTurnBridge {
     });
 
     let closed = false;
+    let pendingBuffer = "";
+    let noReplyResolved = false;
+    let isSuppressedNoReply = false;
     const isCurrent = () => !closed && this.activeTurn?.turn_id === snapshot.turn_id;
 
     const clearAndResetPresence = () => {
       closed = true;
+      pendingBuffer = "";
+      snapshot.streaming_bubble = "";
       if (this.activeTurn?.turn_id === snapshot.turn_id) {
         this.activeTurn = null;
       }
       this.emit({ type: "presence.state", status: "online" });
+    };
+
+    const emitDelta = (text: string) => {
+      if (!text || !isCurrent()) return;
+      if (snapshot.phase !== "replying") {
+        snapshot.phase = "replying";
+        snapshot.label = "正在回复";
+        this.emit({
+          type: "turn.status",
+          turn_id: snapshot.turn_id,
+          phase: "replying",
+          label: "正在回复",
+        });
+      }
+      snapshot.streaming_bubble += text;
+      this.emit({
+        type: "turn.delta",
+        turn_id: snapshot.turn_id,
+        bubble_index: snapshot.committed_bubbles.length,
+        delta: text,
+      });
     };
 
     return {
@@ -113,32 +160,45 @@ export class LiveTurnBridge {
         });
       },
       pushDelta: (delta) => {
-        if (!isCurrent() || !delta) return;
-        if (snapshot.phase !== "replying") {
-          snapshot.phase = "replying";
-          snapshot.label = "正在回复";
-          this.emit({
-            type: "turn.status",
-            turn_id: snapshot.turn_id,
-            phase: "replying",
-            label: "正在回复",
-          });
+        if (!isCurrent() || !delta || isSuppressedNoReply) return;
+        pendingBuffer += delta;
+        if (!noReplyResolved) {
+          const trimmedStart = pendingBuffer.trimStart();
+          if (trimmedStart.length === 0) return;
+          if (NO_REPLY_TOKEN.startsWith(trimmedStart)) {
+            if (trimmedStart === NO_REPLY_TOKEN) {
+              isSuppressedNoReply = true;
+              pendingBuffer = "";
+            }
+            return;
+          }
+          if (trimmedStart.startsWith(NO_REPLY_TOKEN)) {
+            isSuppressedNoReply = true;
+            pendingBuffer = "";
+            return;
+          }
+          noReplyResolved = true;
         }
-        snapshot.streaming_bubble += delta;
-        this.emit({
-          type: "turn.delta",
-          turn_id: snapshot.turn_id,
-          bubble_index: snapshot.committed_bubbles.length,
-          delta,
-        });
+        const chunk = pendingBuffer;
+        pendingBuffer = "";
+        emitDelta(chunk);
       },
       commitBubble: (text) => {
         if (!isCurrent()) return;
         const trimmed = text.trim();
-        if (!trimmed) return;
+        if (!trimmed || trimmed === NO_REPLY_TOKEN) return;
+        const last = snapshot.committed_bubbles[snapshot.committed_bubbles.length - 1];
+        if (last === trimmed) {
+          pendingBuffer = "";
+          snapshot.streaming_bubble = "";
+          return;
+        }
         const idx = snapshot.committed_bubbles.length;
         snapshot.committed_bubbles.push(trimmed);
+        pendingBuffer = "";
         snapshot.streaming_bubble = "";
+        noReplyResolved = false;
+        isSuppressedNoReply = false;
         snapshot.phase = "replying";
         this.emit({
           type: "turn.bubble_commit",
@@ -149,6 +209,9 @@ export class LiveTurnBridge {
       },
       finish: (finalMsgId) => {
         if (closed) return;
+        if (!isSuppressedNoReply && pendingBuffer.trim() && pendingBuffer.trim() !== NO_REPLY_TOKEN) {
+          emitDelta(pendingBuffer);
+        }
         this.emit({
           type: "turn.finished",
           turn_id: snapshot.turn_id,

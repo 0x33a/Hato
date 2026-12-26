@@ -1,4 +1,4 @@
-import { BookmarkPlus, Check, Copy, CornerUpLeft } from "lucide-react";
+import { BookmarkPlus, Check, Copy, CornerUpLeft, Download } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { AppMessage } from "@hato/protocol";
 import { formatMessageTimestamp, splitMarkdownCodeBlocks } from "../lib/format.js";
@@ -13,7 +13,7 @@ interface MessageBubbleRowProps {
 }
 
 function AudioAttachmentPlayer({ mediaId, filename }: { mediaId: string; filename: string }) {
-  const { api } = useConnection();
+  const { api, sessionVersion } = useConnection();
   const [src, setSrc] = useState<string | null>(null);
 
   useEffect(() => {
@@ -30,12 +30,18 @@ function AudioAttachmentPlayer({ mediaId, filename }: { mediaId: string; filenam
     return () => {
       active = false;
     };
-  }, [api, mediaId]);
+  }, [api, mediaId, sessionVersion]);
 
   return (
     <div className="flex max-w-[280px] flex-col gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
       {src ? (
-        <audio controls preload="metadata" src={src} className="h-8 w-full max-w-[250px]" />
+        <audio
+          controls
+          preload="metadata"
+          src={src}
+          onError={() => setSrc(null)}
+          className="h-8 w-full max-w-[250px]"
+        />
       ) : (
         <div className="h-8 w-[200px] animate-pulse rounded-lg bg-[var(--panel)]" />
       )}
@@ -68,6 +74,40 @@ function CodeCard({ lang, content }: { lang?: string; content: string }) {
         <code>{content}</code>
       </pre>
     </div>
+  );
+}
+
+function FileAttachmentChip({ mediaId, filename }: { mediaId: string; filename: string }) {
+  const { api, bridge } = useConnection();
+  const { pushToast } = useHatoUi();
+  const [downloading, setDownloading] = useState(false);
+
+  const handleDownload = async () => {
+    if (!api || downloading) return;
+    setDownloading(true);
+    try {
+      const url = await api.resolveMediaUrl(mediaId, { variant: "orig" });
+      const saved = await bridge.media.saveToDisk(mediaId, filename || "attachment", url);
+      if (saved && bridge.kind === "tauri-desktop") {
+        pushToast("文件已保存", "success");
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "下载文件失败", "danger");
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      disabled={downloading}
+      onClick={() => void handleDownload()}
+      className="inline-flex max-w-[280px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--text)] transition hover:border-[var(--border-strong)] hover:bg-[var(--panel)] disabled:opacity-50"
+    >
+      <Download className="size-3.5 shrink-0 text-[var(--text-secondary)]" />
+      <span className="truncate">{downloading ? "下载中…" : filename}</span>
+    </button>
   );
 }
 
@@ -193,12 +233,11 @@ export function MessageBubbleRow({ message, showTimestamp }: MessageBubbleRowPro
                       filename={att.filename}
                     />
                   ) : (
-                    <div
+                    <FileAttachmentChip
                       key={att.media_id}
-                      className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--text)]"
-                    >
-                      {att.filename}
-                    </div>
+                      mediaId={att.media_id}
+                      filename={att.filename}
+                    />
                   ),
                 )}
               </div>

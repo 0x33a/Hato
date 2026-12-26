@@ -67,6 +67,10 @@ export class AppSessionStore {
     const session = this.sessions.get(sessionId);
     if (!session) return null;
     const now = opts?.now ?? Date.now();
+    if (session.expiresAt <= now) {
+      this.sessions.delete(sessionId);
+      return null;
+    }
     const ttlMs = opts?.ttlMs ?? DEFAULT_SESSION_TTL_MS;
     const graceMs = opts?.graceMs ?? DEFAULT_EPOCH_GRACE_MS;
 
@@ -87,25 +91,26 @@ export class AppSessionStore {
     if (!token) return null;
     const tokenBytes = utf8(token);
 
+    let matched: VerifiedSession | null = null;
     for (const [id, session] of this.sessions) {
       if (session.expiresAt <= now) {
         this.sessions.delete(id);
         continue;
       }
+      if (matched) continue;
       if (constantTimeEqual(utf8(session.bearerToken), tokenBytes)) {
-        return {
+        matched = {
           sessionId: session.sessionId,
           deviceId: session.deviceId,
           canonicalUserId: session.canonicalUserId,
           epoch: session.epoch,
         };
-      }
-      if (
+      } else if (
         session.prevBearerToken &&
         session.prevGraceUntil > now &&
         constantTimeEqual(utf8(session.prevBearerToken), tokenBytes)
       ) {
-        return {
+        matched = {
           sessionId: session.sessionId,
           deviceId: session.deviceId,
           canonicalUserId: session.canonicalUserId,
@@ -113,7 +118,7 @@ export class AppSessionStore {
         };
       }
     }
-    return null;
+    return matched;
   }
 
   signMediaCookie(sessionId: string, deviceId: string, expiresAt: number): string {

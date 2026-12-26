@@ -74,26 +74,38 @@ export class HatoRepository {
   constructor(private readonly db: HatoDb) {
     this.app = new AppRepo(this.db);
     this.settings = new SettingsRepo(this.db);
-    this.tickets = new TicketRepo(this.db);
+    const prepareAttachments = ({
+      canonicalUserId,
+      messageId,
+      attachments,
+    }: {
+      canonicalUserId: string;
+      messageId: string;
+      attachments: InboundAttachment[];
+    }) =>
+      attachments.map((att) => {
+        if (att.mediaId || !att.localPath?.trim()) return att;
+        const ref = resolveOrRegisterLocalMedia(this.app, canonicalUserId, {
+          sourceType: "message",
+          sourceId: messageId,
+          localPath: att.localPath,
+          kind: att.kind === "sticker" ? "sticker" : undefined,
+          filename: att.filename,
+          mimeType: att.mimeType,
+        });
+        return ref ? { ...att, mediaId: ref.media_id } : att;
+      });
     this.openLoops = new OpenLoopRepo(this.db);
     this.messages = new MessageRepo(
       this.db,
       this.settings,
       (uid) => this.traces.getLatestTurnTrace(uid),
-      ({ canonicalUserId, messageId, attachments }) =>
-        attachments.map((att) => {
-          if (att.mediaId || !att.localPath?.trim()) return att;
-          const ref = resolveOrRegisterLocalMedia(this.app, canonicalUserId, {
-            sourceType: "message",
-            sourceId: messageId,
-            localPath: att.localPath,
-            kind: att.kind === "sticker" ? "sticker" : undefined,
-            filename: att.filename,
-            mimeType: att.mimeType,
-          });
-          return ref ? { ...att, mediaId: ref.media_id } : att;
-        }),
+      prepareAttachments,
     );
+    this.tickets = new TicketRepo(this.db, {
+      prepareAttachments,
+      notifyMessageCreated: (record) => this.messages.notifyMessageChange({ kind: "created", record }),
+    });
     this.traces = new TraceRepo(this.db, this.messages, this.tickets);
     this.memory = new MemoryRepo(this.db, this.settings, this.messages);
   }

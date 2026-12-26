@@ -52,25 +52,35 @@ const FRAME_HANDLERS: FrameHandlerMap<WsDispatchData> = {
     ws.data.activeView = frame.active_view;
   },
   "chat.send": (ws, frame, deps) => {
+    const clientMsgId = typeof frame.client_msg_id === "string" ? frame.client_msg_id : "";
+    if (!clientMsgId.trim()) {
+      deps.sendWs(ws, {
+        type: "ws.error",
+        code: "INVALID_REQUEST",
+        message: "client_msg_id must be a non-empty string",
+        ref_type: frame.type,
+      });
+      return;
+    }
     const turnRunner = deps.getTurnRunner();
     const uid = ws.data.canonicalUserId;
     if (!turnRunner || !uid) {
       deps.sendWs(ws, {
         type: "chat.ack",
-        client_msg_id: frame.client_msg_id,
+        client_msg_id: clientMsgId,
         accepted: false,
-        error: { code: "UNAVAILABLE", message: "Chat backend not configured" },
+        error: { code: "SERVICE_UNAVAILABLE", message: "Chat backend not configured" },
       });
       return;
     }
     void turnRunner
       .sendMessage(uid, {
-        client_msg_id: frame.client_msg_id,
-        thread_id: frame.thread_id,
-        text: frame.text,
-        media_ids: frame.media_ids,
-        sticker_id: frame.sticker_id,
-        reply_to_msg_id: frame.reply_to_msg_id,
+        client_msg_id: clientMsgId,
+        thread_id: typeof frame.thread_id === "string" ? frame.thread_id : undefined,
+        text: typeof frame.text === "string" ? frame.text : undefined,
+        media_ids: Array.isArray(frame.media_ids) ? frame.media_ids : undefined,
+        sticker_id: typeof frame.sticker_id === "string" ? frame.sticker_id : undefined,
+        reply_to_msg_id: typeof frame.reply_to_msg_id === "string" ? frame.reply_to_msg_id : undefined,
       })
       .then((res) => {
         deps.sendWs(ws, {
@@ -94,9 +104,32 @@ const FRAME_HANDLERS: FrameHandlerMap<WsDispatchData> = {
   "chat.stop": (ws, frame, deps) => {
     const turnRunner = deps.getTurnRunner();
     const uid = ws.data.canonicalUserId;
-    if (turnRunner && uid) turnRunner.stopTurn(uid, frame.turn_id);
+    if (!turnRunner || !uid) return;
+    const res = turnRunner.stopTurn(uid, frame.turn_id);
+    if (!res.ok) {
+      deps.sendWs(ws, {
+        type: "ws.error",
+        code: "NOT_FOUND",
+        message: "No active turn matching turn_id",
+        ref_type: frame.type,
+      });
+    }
   },
   "confirm.respond": (ws, frame, deps) => {
+    if (
+      typeof frame.ticket_id !== "string" ||
+      !frame.ticket_id.trim() ||
+      typeof frame.approved !== "boolean" ||
+      typeof frame.confirm_token !== "string"
+    ) {
+      deps.sendWs(ws, {
+        type: "ws.error",
+        code: "INVALID_REQUEST",
+        message: "confirm.respond requires ticket_id (string), approved (boolean), confirm_token (string)",
+        ref_type: frame.type,
+      });
+      return;
+    }
     const business = deps.getBusiness();
     const uid = ws.data.canonicalUserId;
     if (!business || !uid) {
@@ -138,6 +171,15 @@ const FRAME_HANDLERS: FrameHandlerMap<WsDispatchData> = {
       });
   },
   "task.abort": (ws, frame, deps) => {
+    if (typeof frame.ticket_id !== "string" || !frame.ticket_id.trim()) {
+      deps.sendWs(ws, {
+        type: "ws.error",
+        code: "INVALID_REQUEST",
+        message: "task.abort requires ticket_id (string)",
+        ref_type: frame.type,
+      });
+      return;
+    }
     const business = deps.getBusiness();
     const uid = ws.data.canonicalUserId;
     if (!business || !uid) {
@@ -183,6 +225,14 @@ export function dispatchAuthenticatedWsFrame<TData extends WsDispatchData>(
   frame: AuthenticatedClientFrame,
   deps: WsDispatchDeps<TData>,
 ): void {
+  if (!Object.hasOwn(FRAME_HANDLERS, frame.type)) {
+    deps.sendWs(ws, {
+      type: "ws.error",
+      code: "UNSUPPORTED_FRAME",
+      message: `Unsupported frame type: ${String((frame as { type?: unknown }).type)}`,
+    });
+    return;
+  }
   const handler = FRAME_HANDLERS[frame.type] as unknown as
     | FrameHandler<TData, typeof frame.type>
     | undefined;

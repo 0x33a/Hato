@@ -19,7 +19,6 @@ import type {
 import { ApiError, authHeaders, consumeSseStream, requestJson } from "./client.js";
 
 export const systemApi = {
-  withAuthToken: (url: string) => url,
   getHealth: () => fetch("/api/health").then((r) => r.json() as Promise<HealthResponse>),
   getOverview: () => requestJson<OverviewResponse>("/api/overview"),
   getPairingCode: (opts?: { refresh?: boolean; channel?: HomeChannelPlatform }) => {

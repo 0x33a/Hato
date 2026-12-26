@@ -1,15 +1,36 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
 
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, UriSchemeResponder};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::pqc::{random_handle, sha256_bytes};
 use crate::vault::AppCryptoState;
 
 const CACHE_DIR_NAME: &str = "media-cache";
 const MAX_CACHE_BYTES: u64 = 500 * 1024 * 1024; // 500 MB LRU cap
+const MAX_DOWNLOAD_BYTES: usize = 128 * 1024 * 1024; // 128 MiB single object cap
+
+static CACHE_GEN: AtomicU64 = AtomicU64::new(0);
+static HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+fn shared_http_client() -> Result<&'static reqwest::Client, String> {
+    match HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| format!("Failed to build media HTTP client: {e}"))
+    }) {
+        Ok(client) => Ok(client),
+        Err(err) => Err(err.clone()),
+    }
+}
 
 pub fn media_cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let base = app
@@ -59,10 +80,29 @@ fn parse_media_request(uri: &str) -> Option<(String, Option<String>)> {
     Some((media_id.to_string(), variant))
 }
 
-fn cache_key(media_id: &str, variant: Option<&str>) -> String {
-    match variant {
-        Some(v) => format!("{media_id}__{v}"),
-        None => media_id.to_string(),
+fn cache_key(server_id: &str, media_id: &str, variant: Option<&str>) -> String {
+    let norm_variant = if variant == Some("thumb") { "thumb" } else { "orig" };
+    let input = format!("{server_id}\0{media_id}\0{norm_variant}");
+    hex::encode(sha256_bytes(input.as_bytes()))
+}
+
+fn sanitize_content_type(raw: &str) -> (&'static str, String, bool) {
+    let base = raw
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let is_active = base.is_empty()
+        || base.contains("html")
+        || base.contains("svg")
+        || base.contains("javascript")
+        || base.contains("ecmascript")
+        || base.contains("xml");
+    if is_active {
+        ("attachment", "application/octet-stream".to_string(), true)
+    } else {
+        ("inline", raw.trim().to_string(), false)
     }
 }
 
@@ -70,6 +110,9 @@ fn error_response(status: StatusCode, msg: &str) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, "sandbox")
+        .header(header::CACHE_CONTROL, "no-store")
         .body(msg.as_bytes().to_vec())
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
@@ -80,30 +123,52 @@ fn build_media_response(
     range_header: Option<&str>,
 ) -> Response<Vec<u8>> {
     let total = bytes.len();
-    if let Some(range) = range_header.and_then(|h| parse_range_header(h, total)) {
-        let (start, end) = range;
+    let (disposition, safe_ctype, force_attachment) = sanitize_content_type(content_type);
+
+    if let Some(raw_range) = range_header {
+        let Some((start, end)) = parse_range_header(raw_range, total) else {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                .header(header::CONTENT_SECURITY_POLICY, "sandbox")
+                .body(Vec::new())
+                .unwrap_or_else(|_| Response::new(Vec::new()));
+        };
         let slice = bytes[start..=end].to_vec();
         let len = slice.len();
-        return Response::builder()
+        let mut builder = Response::builder()
             .status(StatusCode::PARTIAL_CONTENT)
-            .header(header::CONTENT_TYPE, content_type)
+            .header(header::CONTENT_TYPE, safe_ctype)
             .header(header::CONTENT_LENGTH, len.to_string())
             .header(
                 header::CONTENT_RANGE,
                 format!("bytes {start}-{end}/{total}"),
             )
             .header(header::ACCEPT_RANGES, "bytes")
-            .header(header::CACHE_CONTROL, "immutable, max-age=31536000")
+            .header(header::CACHE_CONTROL, "private, max-age=3600")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(header::CONTENT_SECURITY_POLICY, "sandbox");
+        if force_attachment {
+            builder = builder.header(header::CONTENT_DISPOSITION, disposition);
+        }
+        return builder
             .body(slice)
             .unwrap_or_else(|_| Response::new(Vec::new()));
     }
 
-    Response::builder()
+    let mut builder = Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_TYPE, safe_ctype)
         .header(header::CONTENT_LENGTH, total.to_string())
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CACHE_CONTROL, "immutable, max-age=31536000")
+        .header(header::CACHE_CONTROL, "private, max-age=3600")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, "sandbox");
+    if force_attachment {
+        builder = builder.header(header::CONTENT_DISPOSITION, disposition);
+    }
+    builder
         .body(bytes)
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
@@ -112,13 +177,23 @@ fn parse_range_header(header_val: &str, total: usize) -> Option<(usize, usize)> 
     if total == 0 {
         return None;
     }
-    let spec = header_val.strip_prefix("bytes=")?;
-    let (start_s, end_s) = spec.split_once('-')?;
-    let start: usize = if start_s.is_empty() {
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
         return None;
-    } else {
-        start_s.parse().ok()?
-    };
+    }
+    let (start_s, end_s) = spec.split_once('-')?;
+    if start_s.is_empty() {
+        if end_s.is_empty() {
+            return None;
+        }
+        let suffix: usize = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(suffix);
+        return Some((start, total - 1));
+    }
+    let start: usize = start_s.parse().ok()?;
     let end: usize = if end_s.is_empty() {
         total - 1
     } else {
@@ -136,7 +211,13 @@ async fn fetch_or_read_cached(
     media_id: &str,
     variant: Option<&str>,
 ) -> Result<(Vec<u8>, String), (StatusCode, String)> {
-    let key = cache_key(media_id, variant);
+    // Verify active session & pinned server identity BEFORE reading cached bytes.
+    let gen = CACHE_GEN.load(Ordering::Acquire);
+    let (server_url, server_id, token) = state
+        .get_media_auth()
+        .map_err(|e| (StatusCode::UNAUTHORIZED, e))?;
+
+    let key = cache_key(&server_id, media_id, variant);
     let data_path = cache_dir.join(&key);
     let meta_path = cache_dir.join(format!("{key}.ctype"));
 
@@ -145,22 +226,22 @@ async fn fetch_or_read_cached(
             let ctype = tokio::fs::read_to_string(&meta_path)
                 .await
                 .unwrap_or_else(|_| "application/octet-stream".to_string());
-            let _ = touch_file(&data_path);
+            let touch_target = data_path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = touch_file(&touch_target);
+            })
+            .await;
             return Ok((bytes, ctype));
         }
     }
-
-    let (server_url, token) = state
-        .get_media_auth()
-        .map_err(|e| (StatusCode::UNAUTHORIZED, e))?;
 
     let mut url = format!("{server_url}/api/app/v1/media/{media_id}");
     if let Some(v) = variant {
         url.push_str(&format!("?variant={v}"));
     }
 
-    let client = reqwest::Client::new();
-    let resp = client
+    let client = shared_http_client().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut resp = client
         .get(&url)
         .bearer_auth(&token)
         .send()
@@ -173,6 +254,12 @@ async fn fetch_or_read_cached(
         return Err((mapped, format!("Upstream media returned HTTP {status}")));
     }
 
+    if let Some(cl) = resp.content_length() {
+        if cl as usize > MAX_DOWNLOAD_BYTES {
+            return Err((StatusCode::PAYLOAD_TOO_LARGE, "Media object exceeds 64 MiB limit".to_string()));
+        }
+    }
+
     let ctype = resp
         .headers()
         .get(header::CONTENT_TYPE)
@@ -180,15 +267,43 @@ async fn fetch_or_read_cached(
         .unwrap_or("application/octet-stream")
         .to_string();
 
-    let bytes = resp
-        .bytes()
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Failed reading media body: {e}")))?
-        .to_vec();
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_DOWNLOAD_BYTES {
+            return Err((StatusCode::PAYLOAD_TOO_LARGE, "Media object exceeds 64 MiB limit".to_string()));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
 
-    let _ = tokio::fs::write(&data_path, &bytes).await;
-    let _ = tokio::fs::write(&meta_path, ctype.as_bytes()).await;
-    let _ = evict_lru_if_needed(cache_dir, MAX_CACHE_BYTES);
+    if CACHE_GEN.load(Ordering::Acquire) == gen {
+        if let Ok(suffix) = random_handle("mc") {
+            let meta_tmp = cache_dir.join(format!("{key}.ctype.{suffix}"));
+            let data_tmp = cache_dir.join(format!("{key}.{suffix}"));
+            if tokio::fs::write(&meta_tmp, ctype.as_bytes()).await.is_ok()
+                && tokio::fs::rename(&meta_tmp, &meta_path).await.is_ok()
+            {
+                if tokio::fs::write(&data_tmp, &bytes).await.is_ok() {
+                    if tokio::fs::rename(&data_tmp, &data_path).await.is_err() {
+                        let _ = tokio::fs::remove_file(&data_tmp).await;
+                    }
+                } else {
+                    let _ = tokio::fs::remove_file(&data_tmp).await;
+                }
+            } else {
+                let _ = tokio::fs::remove_file(&meta_tmp).await;
+            }
+        }
+    }
+
+    let dir_owned = cache_dir.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = evict_lru_if_needed(&dir_owned, MAX_CACHE_BYTES);
+    })
+    .await;
 
     Ok((bytes, ctype))
 }
@@ -312,6 +427,7 @@ pub async fn save_media_to_disk(
 }
 
 pub fn clear_media_cache(app: &AppHandle) -> Result<u64, String> {
+    CACHE_GEN.fetch_add(1, Ordering::AcqRel);
     let dir = media_cache_dir(app)?;
     let mut freed: u64 = 0;
     let entries = fs::read_dir(&dir).map_err(|e| format!("Failed reading cache dir: {e}"))?;

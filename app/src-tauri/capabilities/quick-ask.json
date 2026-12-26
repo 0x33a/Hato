@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "quick-ask",
+  "description": "Minimal capabilities for Hato App Quick Ask window",
+  "windows": ["quick-ask"],
+  "permissions": ["core:default"]
+}

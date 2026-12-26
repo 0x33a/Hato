@@ -252,4 +252,24 @@ describe("@hato/protocol hybrid-pqc-v1", () => {
     expect(bytesToHex(encapsRepeat.mlkem768Ct)).toBe(bytesToHex(encaps.mlkem768Ct));
     expect(bytesToHex(encapsRepeat.sharedSecret)).toBe(bytesToHex(encaps.sharedSecret));
   });
+
+  test("canonical b64urlDecode and strict parsePairingQrUri reject malformed inputs", () => {
+    // Non-zero trailing padding bits: "AB" decodes to [0x00] only if 2nd char is A/Q/g/w
+    expect(() => b64urlDecode("AB")).toThrow(/Non-canonical/);
+    expect(() => b64urlDecode("ab+c")).toThrow();
+    expect(bytesToHex(b64urlDecode("AQ"))).toBe("01");
+
+    const kp = deriveHybridIdentityKeypair(makeFilledBytes(64, 0x77));
+    const validUri = buildPairingQrUri({
+      publicUrl: "https://hato.example.com",
+      code: "ABCD-EFGH",
+      serverPubkeyFp: kp.keyFingerprint,
+    });
+    expect(parsePairingQrUri(validUri)?.serverUrl).toBe("https://hato.example.com");
+
+    // Reject path/query/userinfo on server URL and non-32B fingerprint
+    expect(parsePairingQrUri(validUri.replace("https%3A%2F%2Fhato.example.com", "https%3A%2F%2Fhato.example.com%2Fsub"))).toBeNull();
+    expect(parsePairingQrUri(validUri.replace("https%3A%2F%2Fhato.example.com", "https%3A%2F%2Fuser%40hato.example.com"))).toBeNull();
+    expect(parsePairingQrUri(`hato://pair?v=2&s=https://hato.example.com&c=ABCDEFGH&fp=${kp.keyFingerprintHex}`)).toBeNull();
+  });
 });

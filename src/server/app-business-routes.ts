@@ -90,7 +90,7 @@ const APP_BUSINESS_ROUTES: ReadonlyArray<AppRouteDef<AppBusinessRouteContext>> =
     method: "GET",
     pattern: "/api/app/v1/media/:mediaId",
     auth: "media",
-    handler: (ctx, params) => handleAppMediaDownload(ctx, params.mediaId!),
+    handler: (ctx, params, session) => handleAppMediaDownload(ctx, params.mediaId!, session),
   },
   {
     method: "GET",
@@ -135,7 +135,12 @@ const APP_BUSINESS_ROUTES: ReadonlyArray<AppRouteDef<AppBusinessRouteContext>> =
           toAppMessage(m, {
             appRepo: ctx.business.repo.app,
             bubbleCfg,
-            lookupReplyPreview: (id) => ctx.business.repo.getRawMessageById(uid, id)?.content ?? null,
+            lookupReplyPreview: (id) => {
+              const direct = ctx.business.repo.getRawMessageById(uid, id);
+              if (direct) return direct.content;
+              const byPlatform = ctx.business.repo.findMessageByPlatformId(m.channel, id);
+              return byPlatform && byPlatform.canonicalUserId === uid ? byPlatform.content : null;
+            },
           }),
         ),
         has_more: page.hasMore,
@@ -192,7 +197,7 @@ const APP_BUSINESS_ROUTES: ReadonlyArray<AppRouteDef<AppBusinessRouteContext>> =
       }
       const payload = await readAppJsonBody<AppConfirmRespondRequest>(ctx.req);
       if (typeof payload.approved !== "boolean" || typeof payload.confirm_token !== "string") {
-        return appError("INVALID_ARGUMENT", "approved (boolean) and confirm_token (string) required", 400, ctx.cors);
+        return appError("INVALID_REQUEST", "approved (boolean) and confirm_token (string) required", 400, ctx.cors);
       }
       const res = await executeConfirmRespond({
         business: ctx.business,
@@ -228,7 +233,7 @@ const APP_BUSINESS_ROUTES: ReadonlyArray<AppRouteDef<AppBusinessRouteContext>> =
       const payload = await readAppJsonBody<{ seq?: number }>(ctx.req);
       const seq = Number(payload.seq);
       if (!Number.isFinite(seq) || seq < 0) {
-        return appError("INVALID_ARGUMENT", "seq must be a non-negative number", 400, ctx.cors);
+        return appError("INVALID_REQUEST", "seq must be a non-negative number", 400, ctx.cors);
       }
       ctx.business.repo.app.updateDeviceAckSeq(session!.deviceId, Math.floor(seq));
       return appJson({ ok: true, seq: Math.floor(seq) }, 200, ctx.cors);

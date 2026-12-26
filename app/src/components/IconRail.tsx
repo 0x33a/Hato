@@ -10,6 +10,7 @@ import {
   User,
 } from "lucide-react";
 import { useState } from "react";
+import { readConfiguredConsoleUrl } from "../lib/identity.js";
 import { useAppData } from "../state/AppDataContext.js";
 import { useConnection } from "../state/ConnectionContext.js";
 import { useHatoUi, type AppView } from "../state/UiContext.js";
@@ -49,12 +50,16 @@ export function IconRail() {
     setActiveView(id);
   };
 
+  const configuredConsoleUrl = readConfiguredConsoleUrl();
+
   const handleOpenConsole = () => {
     setMenuOpen(false);
-    const url = pairing?.serverUrl
-      ? `${pairing.serverUrl.replace(/\/+$/, "")}/console/`
-      : `${window.location.origin}/console/`;
-    void bridge.system.openExternalUrl(url).catch((err) => {
+    if (!configuredConsoleUrl) {
+      pushToast("请先在设置中填写运维控制台地址", "info");
+      setActiveView("settings");
+      return;
+    }
+    void bridge.system.openExternalUrl(configuredConsoleUrl).catch((err) => {
       pushToast(err instanceof Error ? err.message : "打开控制台失败", "danger");
     });
   };
@@ -220,17 +225,19 @@ export function IconRail() {
             <span className="font-mono text-[10px] text-[var(--text-muted)]">⌘,</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setConfirmUnpair(false);
-              handleOpenConsole();
-            }}
-            className="flex h-9 w-full items-center gap-2.5 rounded-xl px-2.5 text-xs text-[var(--text)] transition hover:bg-[var(--surface)]"
-          >
-            <ExternalLink className="size-3.5 text-[var(--text-secondary)]" />
-            <span className="flex-1 text-left">打开运维控制台</span>
-          </button>
+          {configuredConsoleUrl && (
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmUnpair(false);
+                handleOpenConsole();
+              }}
+              className="flex h-9 w-full items-center gap-2.5 rounded-xl px-2.5 text-xs text-[var(--text)] transition hover:bg-[var(--surface)]"
+            >
+              <ExternalLink className="size-3.5 text-[var(--text-secondary)]" />
+              <span className="flex-1 text-left">打开运维控制台</span>
+            </button>
+          )}
 
           <div className="my-1 border-t border-[var(--border)]" />
 

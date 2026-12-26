@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import {
   HYBRID_SEED_BYTES,
@@ -42,14 +42,24 @@ export function loadOrCreateServerIdentity(keyFilePath: string): ServerIdentity 
     seed = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength).slice();
   } else {
     mkdirSync(dirname(absPath), { recursive: true });
-    seed = generateHybridIdentitySeed();
-    const tmpPath = `${absPath}.tmp.${process.pid}.${Date.now()}`;
-    writeFileSync(tmpPath, seed, { mode: 0o600 });
-    renameSync(tmpPath, absPath);
+    const candidate = generateHybridIdentitySeed();
     try {
-      chmodSync(absPath, 0o600);
-    } catch {
-      // Ignore chmod errors on non-POSIX filesystems.
+      writeFileSync(absPath, candidate, { flag: "wx", mode: 0o600 });
+      seed = candidate;
+      try {
+        chmodSync(absPath, 0o600);
+      } catch {
+        // Ignore chmod errors on non-POSIX filesystems.
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+      const raw = readFileSync(absPath);
+      if (raw.byteLength !== HYBRID_SEED_BYTES) {
+        throw new Error(
+          `Invalid server identity key length at ${absPath}: expected ${HYBRID_SEED_BYTES} bytes, got ${raw.byteLength}`,
+        );
+      }
+      seed = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength).slice();
     }
   }
 

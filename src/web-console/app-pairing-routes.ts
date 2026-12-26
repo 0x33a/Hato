@@ -33,19 +33,15 @@ export async function handleCreateAppPairingCode(
 
   let label = "";
   let ttlSec = 300;
-  try {
-    const raw = await readJsonBody(req);
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      const obj = raw as Record<string, unknown>;
-      if (typeof obj.label === "string") {
-        label = obj.label.trim().slice(0, 80);
-      }
-      if (typeof obj.ttl_sec === "number" && Number.isFinite(obj.ttl_sec)) {
-        ttlSec = Math.max(60, Math.min(900, Math.round(obj.ttl_sec)));
-      }
+  const raw = await readJsonBody(req);
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.label === "string") {
+      label = obj.label.trim().slice(0, 80);
     }
-  } catch {
-    // Allow empty body with default label and TTL.
+    if (typeof obj.ttl_sec === "number" && Number.isFinite(obj.ttl_sec)) {
+      ttlSec = Math.max(60, Math.min(900, Math.round(obj.ttl_sec)));
+    }
   }
 
   const cfg = deps.getConfig();

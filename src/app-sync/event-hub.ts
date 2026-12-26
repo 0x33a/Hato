@@ -117,29 +117,47 @@ export class AppEventHub {
     };
     this.subscribers.add(sub);
 
-    const bounds = this.appRepo.getEventSeqBounds(canonicalUserId);
-    const snapshotSeq = bounds.currentSeq;
-
+    let bounds: { currentSeq: number; minRetainedSeq: number };
+    let snapshotSeq = 0;
     let syncMode: "live" | "delta" | "reset_required";
     let batch: ServerDurableEvent[] = [];
 
-    if (afterSeq <= 0 || afterSeq < bounds.minRetainedSeq - 1) {
-      syncMode = bounds.currentSeq === 0 && afterSeq === 0 ? "live" : "reset_required";
-    } else if (afterSeq >= snapshotSeq) {
-      syncMode = "live";
-    } else {
-      syncMode = "delta";
-      const rows = this.appRepo.listEventsAfterSeq(canonicalUserId, afterSeq, maxBatch);
-      batch = rows
-        .filter((r) => r.seq <= snapshotSeq)
-        .map((r) => {
-          const parsed = JSON.parse(r.payloadJson) as EventPayloadInput;
-          return {
-            ...parsed,
-            seq: r.seq,
-            ts: r.createdAt,
-          } as ServerDurableEvent;
-        });
+    try {
+      bounds = this.appRepo.getEventSeqBounds(canonicalUserId);
+      snapshotSeq = bounds.currentSeq;
+
+      const validCursor = Number.isInteger(afterSeq) && afterSeq >= 0;
+      if (
+        !validCursor ||
+        afterSeq > snapshotSeq ||
+        (afterSeq === 0 && snapshotSeq > 0) ||
+        (bounds.minRetainedSeq > 0 && afterSeq < bounds.minRetainedSeq - 1)
+      ) {
+        syncMode = snapshotSeq === 0 && afterSeq === 0 ? "live" : "reset_required";
+      } else if (afterSeq === snapshotSeq) {
+        syncMode = "live";
+      } else {
+        const rows = this.appRepo.listEventsAfterSeq(canonicalUserId, afterSeq, maxBatch + 1);
+        const withinSnapshot = rows.filter((r) => r.seq <= snapshotSeq);
+        if (withinSnapshot.length > maxBatch) {
+          // Never silently drop events between batch tail and snapshotSeq; require full reset.
+          syncMode = "reset_required";
+          batch = [];
+        } else {
+          syncMode = "delta";
+          batch = withinSnapshot.map((r) => {
+            const parsed = JSON.parse(r.payloadJson) as EventPayloadInput;
+            return {
+              ...parsed,
+              seq: r.seq,
+              ts: r.createdAt,
+            } as ServerDurableEvent;
+          });
+        }
+      }
+    } catch (err) {
+      this.subscribers.delete(sub);
+      throw err;
     }
 
     const releaseBuffer = () => {

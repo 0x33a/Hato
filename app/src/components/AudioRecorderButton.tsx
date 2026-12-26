@@ -28,6 +28,8 @@ export function AudioRecorderButton({ disabled, onRecorded, onError }: AudioReco
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const unmountedRef = useRef(false);
+  const startingRef = useRef(false);
 
   const supported =
     typeof window !== "undefined" &&
@@ -47,8 +49,13 @@ export function AudioRecorderButton({ disabled, onRecorded, onError }: AudioReco
   }, [recording]);
 
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
-      recorderRef.current?.stop();
+      unmountedRef.current = true;
+      const rec = recorderRef.current;
+      if (rec && rec.state !== "inactive") {
+        rec.stop();
+      }
       streamRef.current?.getTracks().forEach((t) => t.stop());
     };
   }, []);
@@ -64,32 +71,47 @@ export function AudioRecorderButton({ disabled, onRecorded, onError }: AudioReco
   };
 
   const startRecording = async () => {
+    if (startingRef.current || recording) return;
+    startingRef.current = true;
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (unmountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
       chunksRef.current = [];
       const { mimeType, ext } = pickSupportedAudioMime();
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       recorderRef.current = recorder;
 
+      const capturedStream = stream;
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
       };
       recorder.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
+        capturedStream.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
         recorderRef.current = null;
         const blobType = mimeType || recorder.mimeType || "audio/webm";
         const blob = new Blob(chunksRef.current, { type: blobType });
         chunksRef.current = [];
-        if (blob.size > 0) {
+        if (!unmountedRef.current && blob.size > 0) {
           onRecorded(new File([blob], `voice_${Date.now()}.${ext}`, { type: blobType }));
         }
       };
       recorder.start();
       setRecording(true);
     } catch {
-      onError("无法访问麦克风，请检查系统权限");
+      stream?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      recorderRef.current = null;
+      if (!unmountedRef.current) {
+        onError("无法访问麦克风，请检查系统权限");
+      }
+    } finally {
+      startingRef.current = false;
     }
   };
 

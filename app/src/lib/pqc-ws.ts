@@ -6,7 +6,7 @@ import {
   type ServerWsFrame,
 } from "@hato/protocol";
 import { getPlatformBridge, type PairingRecord, type PlatformBridge } from "../platform/index.js";
-import { getLastAckSeq, setLastAckSeq } from "./db.js";
+import { getLastAckSeq } from "./db.js";
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "revoked";
 
@@ -33,6 +33,7 @@ export class PqcWsTransport {
   private pongTimer: number | null = null;
   private lastTickAt = Date.now();
   private disposed = false;
+  private messageQueue: Promise<void> = Promise.resolve();
   private readonly onlineHandler: () => void;
   private readonly focusHandler: () => void;
   private readonly visibilityHandler: () => void;
@@ -42,8 +43,12 @@ export class PqcWsTransport {
     private readonly callbacks: PqcWsCallbacks,
     private readonly bridge: PlatformBridge = getPlatformBridge(),
   ) {
+    const canReconnect = () =>
+      !this.disposed &&
+      (!this.ws ||
+        (this.ws.readyState !== WebSocket.OPEN && this.ws.readyState !== WebSocket.CONNECTING));
     this.onlineHandler = () => {
-      if (!this.disposed && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
+      if (canReconnect()) {
         this.retryCount = 0;
         this.connect();
       }
@@ -52,7 +57,7 @@ export class PqcWsTransport {
       if (this.disposed) return;
       if (this.ws?.readyState === WebSocket.OPEN) {
         this.probeLiveness();
-      } else {
+      } else if (canReconnect()) {
         this.retryCount = 0;
         this.connect();
       }
@@ -61,7 +66,7 @@ export class PqcWsTransport {
       if (!this.disposed && document.visibilityState === "visible") {
         if (this.ws?.readyState === WebSocket.OPEN) {
           this.probeLiveness();
-        } else {
+        } else if (canReconnect()) {
           this.retryCount = 0;
           this.connect();
         }
@@ -77,7 +82,7 @@ export class PqcWsTransport {
   }
 
   private probeLiveness(): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || this.disposed) return;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.sessionId || this.disposed) return;
     if (this.pongTimer !== null) return;
     const activeWs = this.ws;
     this.sendFrame({ type: "ping", ts: Date.now() });
@@ -125,6 +130,9 @@ export class PqcWsTransport {
   connect(): void {
     if (this.disposed) return;
     this.clearTimers();
+    this.sessionId = null;
+    this.bearerToken = "";
+    this.messageQueue = Promise.resolve();
     if (this.ws) {
       try {
         this.ws.close();
@@ -138,7 +146,8 @@ export class PqcWsTransport {
 
     const parsed = new URL(this.pairing.serverUrl);
     const wsProto = parsed.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${wsProto}//${parsed.host}/api/app/v1/ws`);
+    const basePath = parsed.pathname.replace(/\/+$/, "");
+    const ws = new WebSocket(`${wsProto}//${parsed.host}${basePath}/api/app/v1/ws`);
     this.ws = ws;
 
     let kemHandle: string | null = null;
@@ -151,7 +160,7 @@ export class PqcWsTransport {
         .then((init) => {
           if (this.ws !== ws || this.disposed || ws.readyState !== WebSocket.OPEN) return;
           kemHandle = init.kemHandle;
-          this.sendFrame({
+          this.sendHandshakeFrame({
             type: "auth.hello",
             suite: PQC_SUITE,
             protocol_version: PROTOCOL_VERSION,
@@ -174,11 +183,11 @@ export class PqcWsTransport {
         });
     };
 
-    ws.onmessage = async (ev) => {
+    const handleMessage = async (rawData: unknown) => {
       if (this.ws !== ws || this.disposed) return;
       let frame: ServerWsFrame;
       try {
-        frame = JSON.parse(String(ev.data)) as ServerWsFrame;
+        frame = JSON.parse(String(rawData)) as ServerWsFrame;
         if (!frame || typeof frame !== "object" || typeof frame.type !== "string") {
           throw new Error("Invalid server frame shape");
         }
@@ -186,7 +195,7 @@ export class PqcWsTransport {
         if (!this.sessionId) {
           this.callbacks.onConnectionChange("disconnected", "服务端返回了无效握手帧");
           try {
-            ws.close(1003, "INVALID_JSON");
+            ws.close(4003, "INVALID_JSON");
           } catch {
             // Ignore close error.
           }
@@ -220,7 +229,7 @@ export class PqcWsTransport {
           const afterSeq = await getLastAckSeq().catch(() => 0);
           if (this.ws !== ws || this.disposed) return;
 
-          this.sendFrame({
+          this.sendHandshakeFrame({
             type: "auth.prove",
             sig_ed25519: res.deviceSigEd25519,
             sig_mldsa65: res.deviceSigMldsa65,
@@ -291,6 +300,13 @@ export class PqcWsTransport {
           this.callbacks.onSessionTokenReady?.();
         } catch (err) {
           console.warn("[pqc-ws] refreshSessionEpoch error", err);
+          if (this.ws === ws && !this.disposed) {
+            try {
+              ws.close(4001, "SESSION_REFRESH_FAILED");
+            } catch {
+              // Ignore close error.
+            }
+          }
         }
         return;
       }
@@ -301,23 +317,39 @@ export class PqcWsTransport {
           this.dispose();
           return;
         }
+        const isTerminal =
+          frame.code === "SUITE_UNSUPPORTED" ||
+          frame.code === "PROTOCOL_UNSUPPORTED";
         this.callbacks.onConnectionChange("disconnected", frame.message);
+        if (isTerminal) {
+          this.dispose();
+          return;
+        }
+        try {
+          ws.close(4001, frame.code);
+        } catch {
+          // Ignore close error.
+        }
         return;
-      }
-
-      if (frame.type === "sync.caught_up") {
-        void setLastAckSeq(frame.seq).catch(() => undefined);
-        this.sendFrame({ type: "sync.ack", seq: frame.seq });
-      } else if ("seq" in frame && typeof frame.seq === "number") {
-        void setLastAckSeq(frame.seq).catch(() => undefined);
       }
 
       this.callbacks.onFrame(frame);
     };
 
+    ws.onmessage = (ev) => {
+      if (this.ws !== ws || this.disposed) return;
+      this.messageQueue = this.messageQueue
+        .then(() => handleMessage(ev.data))
+        .catch((err) => {
+          console.warn("[pqc-ws] queued frame handler error", err);
+        });
+    };
+
     ws.onclose = () => {
       if (this.ws !== ws || this.disposed) return;
       this.ws = null;
+      this.sessionId = null;
+      this.bearerToken = "";
       this.clearHeartbeat();
       this.clearDriftTimer();
       this.clearPongTimer();
@@ -329,10 +361,21 @@ export class PqcWsTransport {
     };
   }
 
-  sendFrame(frame: ClientWsFrame): boolean {
+  private sendHandshakeFrame(frame: Extract<ClientWsFrame, { type: "auth.hello" | "auth.prove" }>): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     this.ws.send(JSON.stringify(frame));
     return true;
+  }
+
+  sendFrame(frame: ClientWsFrame): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.sessionId) return false;
+    this.ws.send(JSON.stringify(frame));
+    return true;
+  }
+
+  sendSyncAck(seq: number): boolean {
+    if (!Number.isFinite(seq) || seq < 0) return false;
+    return this.sendFrame({ type: "sync.ack", seq: Math.floor(seq) });
   }
 
   sendFocus(focused: boolean, activeView: ActiveView): void {

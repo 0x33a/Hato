@@ -38,6 +38,7 @@ import { NotebookService } from "../src/notebook/service.js";
 import { NotebookStore } from "../src/notebook/store.js";
 import type { IPersonaRuntime } from "../src/persona/runtime-interface.js";
 import { AppServer } from "../src/server/app-server.js";
+import { executeConfirmRespond, executeTaskAbort } from "../src/server/app-actions.js";
 import { loadOrCreateServerIdentity } from "../src/server/pqc-identity.js";
 import { StickerService } from "../src/stickers/service.js";
 import { StickerStore } from "../src/stickers/store.js";
@@ -118,6 +119,25 @@ function makeBusinessEnv() {
             tps: null,
           };
         }
+      }
+      if (batch.combinedText === "__early_and_final__") {
+        const early = ["先说一句"];
+        if (opts?.sendBubblesToUser) {
+          await opts.sendBubblesToUser(early);
+        }
+        return {
+          rawText: "再收尾",
+          bubbles: ["再收尾"],
+          earlyBubbles: early,
+          silent: false,
+          superseded: false,
+          usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          toolCalls: [],
+          latencyMs: 5,
+          ttftMs: 2,
+          cacheHitRate: 0,
+          tps: 100,
+        };
       }
       const reply = `回复:${batch.combinedText || "附件"}`;
       return {
@@ -661,5 +681,197 @@ describe("Phase 1.1 App business REST & WS API", () => {
     expect(toAppMediaRef(base).has_thumb).toBe(true);
     expect(toAppMediaRef({ ...base, mimeType: "image/gif" }).has_thumb).toBe(false);
     expect(toAppMediaRef({ ...base, thumbPath: "/tmp/pic.thumb.png" }).has_thumb).toBe(true);
+  });
+
+  test("regression: media download blocks sensitive .env, supports suffix Range, rejects bad Range with 416, and forces attachment on SVG/HTML", async () => {
+    const env = makeBusinessEnv();
+    const client = await pairAndHandshake(env);
+
+    // 1. Sensitive .env file registered directly in DB must return 403
+    const envFile = join(env.dir, ".env");
+    writeFileSync(envFile, "SECRET=123\n");
+    const envMedia = env.repo.app.registerMedia({
+      canonicalUserId: "owner",
+      sourceType: "message",
+      sourceId: "s_env",
+      kind: "file",
+      filename: ".env",
+      mimeType: "text/plain",
+      byteSize: 11,
+      sha256: "0".repeat(64),
+      localPath: envFile,
+    });
+    const envRes = await fetch(`${env.server.url}/api/app/v1/media/${envMedia.id}`, {
+      headers: client.authHeaders,
+    });
+    expect(envRes.status).toBe(403);
+
+    // 2. Suffix Range bytes=-4 and empty bytes=- -> 416
+    const txtFile = join(env.dir, "hello.txt");
+    writeFileSync(txtFile, "0123456789");
+    const txtMedia = env.repo.app.registerMedia({
+      canonicalUserId: "owner",
+      sourceType: "message",
+      sourceId: "s_txt",
+      kind: "file",
+      filename: "hello.txt",
+      mimeType: "text/plain",
+      byteSize: 10,
+      sha256: "1".repeat(64),
+      localPath: txtFile,
+    });
+    const suffixRes = await fetch(`${env.server.url}/api/app/v1/media/${txtMedia.id}`, {
+      headers: { ...client.authHeaders, Range: "bytes=-4" },
+    });
+    expect(suffixRes.status).toBe(206);
+    expect(await suffixRes.text()).toBe("6789");
+    const badRangeRes = await fetch(`${env.server.url}/api/app/v1/media/${txtMedia.id}`, {
+      headers: { ...client.authHeaders, Range: "bytes=-" },
+    });
+    expect(badRangeRes.status).toBe(416);
+
+    // 3. Unsafe SVG/HTML MIME forced to application/octet-stream + attachment
+    const svgFile = join(env.dir, "xss.svg");
+    writeFileSync(svgFile, "<svg onload=alert(1)></svg>");
+    const svgMedia = env.repo.app.registerMedia({
+      canonicalUserId: "owner",
+      sourceType: "message",
+      sourceId: "s_svg",
+      kind: "file",
+      filename: "xss.svg",
+      mimeType: "image/svg+xml",
+      byteSize: 27,
+      sha256: "2".repeat(64),
+      localPath: svgFile,
+    });
+    const svgRes = await fetch(`${env.server.url}/api/app/v1/media/${svgMedia.id}`, {
+      headers: client.authHeaders,
+    });
+    expect(svgRes.status).toBe(200);
+    expect(svgRes.headers.get("content-type")).toBe("application/octet-stream");
+    expect(svgRes.headers.get("content-disposition")).toContain("attachment");
+
+    client.ws.close();
+  });
+
+  test("round2: needs_input resume reuses persisted App message without unique-index failure", () => {
+    const env = makeBusinessEnv();
+    const userMsg = env.repo.appendRawMessage({
+      canonicalUserId: "owner",
+      channel: "app",
+      platformMsgId: "c_resume_1",
+      role: "user",
+      content: "继续执行，参数用 42",
+    });
+    const ticket = env.repo.createTicket({
+      canonicalUserId: "owner",
+      backend: "builtin-pi",
+      briefTitle: "等待补充参数",
+      originChannel: "app",
+      status: "needs_input",
+      contextFromMsgId: userMsg.id,
+      contextToMsgId: null,
+    });
+    const claimed = env.repo.claimNeedsInputTicket({
+      ticketId: ticket.id,
+      canonicalUserId: "owner",
+      expectedUpdatedAt: ticket.updatedAt,
+      expectedResultJson: ticket.resultJson ?? null,
+      expectedContextToMsgId: null,
+      existingReplyMsgId: userMsg.id,
+      replyMessage: {
+        channel: "app",
+        platformMsgId: "c_resume_1",
+        content: "继续执行，参数用 42",
+      },
+    });
+    expect(claimed).not.toBeNull();
+    expect(claimed!.ticket.status).toBe("routing");
+    expect(claimed!.ticket.contextToMsgId).toBe(userMsg.id);
+    expect(claimed!.replyMessage.id).toBe(userMsg.id);
+    const matchingRows = env.handle.sqlite
+      .query<{ c: number }, []>("SELECT COUNT(*) AS c FROM raw_messages WHERE platform_msg_id = 'c_resume_1'")
+      .get();
+    expect(matchingRows?.c).toBe(1);
+  });
+
+  test("round2: early bubble and trailing final bubble both emit turn.bubble_commit in order", async () => {
+    const env = makeBusinessEnv();
+    const client = await pairAndHandshake(env);
+
+    client.ws.send(
+      JSON.stringify({
+        type: "chat.send",
+        client_msg_id: "c_early_final",
+        thread_id: "main",
+        text: "__early_and_final__",
+      }),
+    );
+
+    const firstCommit = await client.waitForType("turn.bubble_commit");
+    const secondCommit = await client.waitForType("turn.bubble_commit");
+    await client.waitForType("turn.finished");
+    expect([
+      { bubble_index: firstCommit.bubble_index, text: firstCommit.text },
+      { bubble_index: secondCommit.bubble_index, text: secondCommit.text },
+    ]).toEqual([
+      { bubble_index: 0, text: "先说一句" },
+      { bubble_index: 1, text: "再收尾" },
+    ]);
+
+    client.ws.close();
+  });
+
+  test("round2: executeConfirmRespond and executeTaskAbort reject tickets owned by another user", async () => {
+    const env = makeBusinessEnv();
+    const foreignTicket = env.repo.createTicket({
+      canonicalUserId: "other-owner",
+      backend: "confirmation",
+      briefTitle: "他人审批",
+      originChannel: "app",
+      status: "awaiting_confirm",
+      resultJson: JSON.stringify({ confirm_token: "tok_1" }),
+    });
+    let confirmInvoked = false;
+    let stopInvoked = false;
+    const deps = {
+      getConfig: () => createDefaultHatoConfig(),
+      repo: env.repo,
+      actorLock: new ActorLock(),
+      getPersonaRuntime: () => ({} as never),
+      getStickerService: () => ({} as never),
+      getNotebookService: () => ({} as never),
+      onConfirmActionDetailed: async () => {
+        confirmInvoked = true;
+        return { outcome: "approved" as const, message: "ok" };
+      },
+      stopTicket: async () => {
+        stopInvoked = true;
+        return { outcome: "stopped" as const, message: "ok" };
+      },
+      dataDir: env.dir,
+    };
+
+    const confirmRes = await executeConfirmRespond({
+      business: deps,
+      eventHub: env.eventHub,
+      canonicalUserId: "owner",
+      ticketId: foreignTicket.id,
+      approved: true,
+      confirmToken: "tok_1",
+    });
+    expect(confirmRes.ok).toBe(false);
+    expect(confirmRes.outcome).toBe("failed");
+    expect(confirmInvoked).toBe(false);
+
+    const abortRes = await executeTaskAbort({
+      business: deps,
+      eventHub: env.eventHub,
+      canonicalUserId: "owner",
+      ticketId: foreignTicket.id,
+    });
+    expect(abortRes.ok).toBe(false);
+    expect(abortRes.outcome).toBe("not_found");
+    expect(stopInvoked).toBe(false);
   });
 });

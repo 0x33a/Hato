@@ -838,7 +838,7 @@ export function OverviewPanel({
                   消息与上下文统计
                 </CardTitle>
                 <Button type="button" variant="ghost" size="sm" onClick={() => onNavigateTab("traces")}>
-                  前往对话
+                  查看轨迹与会话
                 </Button>
               </div>
             </CardHeader>

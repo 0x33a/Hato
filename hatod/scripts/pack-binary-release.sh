@@ -8,11 +8,12 @@ set -euo pipefail
 #     bin/hato                       (bun build --compile --external playwright-core)
 #     bin/hato-context-server        (optional compiled MCP context server, if present)
 #     web/dist/                      (built Web Console SPA)
+#     app/dist/                      (built Hato App SPA)
 #     prompts/                       (bundled prompt templates)
 #     node_modules/playwright-core/  (externalized Playwright driver package)
 #     package.json
 #     config/mcp.example.toml
-#     scripts/
+#     scripts/                       (migration & maintenance sidecars)
 
 REPO_DIR=""
 OUT_DIR=""
@@ -27,7 +28,7 @@ BUN_TARGET=""
 usage() {
   cat <<'EOF'
 Usage:
-  bash scripts/pack-binary-release.sh --repo <hato-repo-dir> [options]
+  bash hatod/scripts/pack-binary-release.sh --repo <hato-repo-dir> [options]
 
 Options:
   --repo <dir>              Path to Hato repository (default: current directory)
@@ -37,7 +38,7 @@ Options:
   --db-schema-version <int> Database schema version written to manifest.json (default: 2)
   --target <bun-target>     Optional Bun compile target (e.g. bun-linux-x64, bun-linux-arm64)
   --skip-checks             Skip typecheck and bun test
-  --skip-web-build          Reuse existing web/dist without running build:web
+  --skip-web-build          Reuse existing web/dist & app/dist without rebuilding
   --with-context-server     Also compile standalone bin/hato-context-server (~105 MB extra; prefer an internal subcommand in bin/hato)
   -h, --help                Show help
 EOF
@@ -45,12 +46,24 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --repo) REPO_DIR="$2"; shift 2 ;;
-    --out) OUT_DIR="$2"; shift 2 ;;
-    --version) VERSION_ARG="$2"; shift 2 ;;
-    --channel) CHANNEL="$2"; shift 2 ;;
-    --db-schema-version) DB_SCHEMA_VERSION="$2"; shift 2 ;;
-    --target) BUN_TARGET="$2"; shift 2 ;;
+    --repo)
+      [[ $# -lt 2 ]] && { echo "Missing value for $1" >&2; usage; exit 1; }
+      REPO_DIR="$2"; shift 2 ;;
+    --out)
+      [[ $# -lt 2 ]] && { echo "Missing value for $1" >&2; usage; exit 1; }
+      OUT_DIR="$2"; shift 2 ;;
+    --version)
+      [[ $# -lt 2 ]] && { echo "Missing value for $1" >&2; usage; exit 1; }
+      VERSION_ARG="$2"; shift 2 ;;
+    --channel)
+      [[ $# -lt 2 ]] && { echo "Missing value for $1" >&2; usage; exit 1; }
+      CHANNEL="$2"; shift 2 ;;
+    --db-schema-version)
+      [[ $# -lt 2 ]] && { echo "Missing value for $1" >&2; usage; exit 1; }
+      DB_SCHEMA_VERSION="$2"; shift 2 ;;
+    --target)
+      [[ $# -lt 2 ]] && { echo "Missing value for $1" >&2; usage; exit 1; }
+      BUN_TARGET="$2"; shift 2 ;;
     --skip-checks) SKIP_CHECKS=1; shift ;;
     --skip-web-build) SKIP_WEB_BUILD=1; shift ;;
     --with-context-server) WITH_CONTEXT_SERVER=1; shift ;;
@@ -58,6 +71,11 @@ while [[ $# -gt 0 ]]; do
     *) echo "Unknown option: $1" >&2; usage; exit 1 ;;
   esac
 done
+
+if ! [[ "$DB_SCHEMA_VERSION" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[pack-binary] ERROR: --db-schema-version must be a positive integer, got '${DB_SCHEMA_VERSION}'" >&2
+  exit 1
+fi
 
 if [[ -z "$REPO_DIR" ]]; then
   REPO_DIR="$(pwd)"
@@ -117,7 +135,7 @@ echo "[pack-binary] repo=${REPO_DIR} tag=${TAG} version=${CLEAN_VER} platform=${
 
 if [[ "$SKIP_CHECKS" != "1" ]]; then
   echo "[pack-binary] 1/5 typecheck & tests..."
-  (cd "$REPO_DIR" && bun --bun run typecheck && bun --bun run typecheck:tests && bun test --timeout 20000 tests/)
+  (cd "$REPO_DIR" && bun --bun run typecheck && bun --bun run typecheck:protocol && bun --bun run typecheck:tests && bun test --timeout 20000 tests/ web/tests/)
 else
   echo "[pack-binary] 1/5 skipping typecheck & tests (--skip-checks)"
 fi
@@ -165,10 +183,18 @@ echo "[pack-binary] 4/5 assembling runtime assets & manifest.json..."
 cp -R "${REPO_DIR}/web/dist" "${PKG_DIR}/web/dist"
 cp -R "${REPO_DIR}/app/dist" "${PKG_DIR}/app/dist"
 cp -R "${REPO_DIR}/prompts" "${PKG_DIR}/prompts"
-if [[ -f "${REPO_DIR}/scripts/migrate-app-v1.ts" ]]; then
-  cp "${REPO_DIR}/scripts/migrate-app-v1.ts" "${PKG_DIR}/scripts/migrate-app-v1.ts"
-  chmod +x "${PKG_DIR}/scripts/migrate-app-v1.ts"
-fi
+for script_file in "scripts/migrate-app-v1.ts" "scripts/memory-maintenance.ts"; do
+  if [[ -f "${REPO_DIR}/${script_file}" ]]; then
+    cp "${REPO_DIR}/${script_file}" "${PKG_DIR}/${script_file}"
+    chmod +x "${PKG_DIR}/${script_file}"
+  fi
+done
+for bundle_script in "scripts/backfill-memory-endpoints.ts" "scripts/migrate-bubble-delimiter.ts"; do
+  if [[ -f "${REPO_DIR}/${bundle_script}" ]]; then
+    (cd "$REPO_DIR" && bun build --target=bun "${REPO_DIR}/${bundle_script}" --outfile "${PKG_DIR}/${bundle_script}")
+    chmod +x "${PKG_DIR}/${bundle_script}"
+  fi
+done
 cp "${REPO_DIR}/package.json" "${PKG_DIR}/package.json"
 if [[ -f "${REPO_DIR}/config/mcp.example.toml" ]]; then
   cp "${REPO_DIR}/config/mcp.example.toml" "${PKG_DIR}/config/mcp.example.toml"
@@ -185,32 +211,47 @@ else
   echo "[pack-binary] WARNING: ${REPO_DIR}/node_modules/playwright-core not found; browser features will require playwright-core at runtime" >&2
 fi
 
-cat > "${PKG_DIR}/manifest.json" <<EOF
-{
-  "manifest_version": 1,
-  "version": "${CLEAN_VER}",
-  "tag": "${TAG}",
-  "channel": "${CHANNEL}",
-  "commit": "${COMMIT_SHA}",
-  "db_schema_version": ${DB_SCHEMA_VERSION},
-  "app_protocol_version": 1,
-  "entrypoint": "bin/hato",
-  "args": ["start"],
-  "version_args": ["--version"],
-  "platform": "${PLATFORM}",
-  "built_at": "${BUILT_AT}",
-  "runtime_mode": "binary"
-}
-EOF
+bun -e '
+  const fs = require("node:fs");
+  const [outPath, version, tag, channel, commit, dbSchemaStr, platform, builtAt] = process.argv.slice(1);
+  const manifest = {
+    manifest_version: 1,
+    version,
+    tag,
+    channel,
+    commit,
+    db_schema_version: Number(dbSchemaStr),
+    app_protocol_version: 1,
+    entrypoint: "bin/hato",
+    args: ["start"],
+    version_args: ["--version"],
+    platform,
+    built_at: builtAt,
+    runtime_mode: "binary",
+  };
+  fs.writeFileSync(outPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+' "${PKG_DIR}/manifest.json" "$CLEAN_VER" "$TAG" "$CHANNEL" "$COMMIT_SHA" "$DB_SCHEMA_VERSION" "$PLATFORM" "$BUILT_AT"
 
 echo "[pack-binary] 5/5 packing ${OUT_DIR}/${ARCHIVE_NAME} and SHA256SUMS..."
 COPYFILE_DISABLE=1 tar -czf "${OUT_DIR}/${ARCHIVE_NAME}" -C "$STAGE_DIR" "$BUNDLE_NAME"
 
 if command -v sha256sum >/dev/null 2>&1; then
-  (cd "$OUT_DIR" && sha256sum "${ARCHIVE_NAME}" > SHA256SUMS)
+  SUM_LINE="$(cd "$OUT_DIR" && sha256sum "${ARCHIVE_NAME}")"
 elif command -v shasum >/dev/null 2>&1; then
-  (cd "$OUT_DIR" && shasum -a 256 "${ARCHIVE_NAME}" > SHA256SUMS)
+  SUM_LINE="$(cd "$OUT_DIR" && shasum -a 256 "${ARCHIVE_NAME}")"
+else
+  echo "[pack-binary] ERROR: neither sha256sum nor shasum is available" >&2
+  exit 1
 fi
+
+SUM_TMP="${OUT_DIR}/.SHA256SUMS.tmp.$$"
+if [[ -f "${OUT_DIR}/SHA256SUMS" ]]; then
+  awk -v file="$ARCHIVE_NAME" '$2 != file && $2 != ("*" file)' "${OUT_DIR}/SHA256SUMS" > "$SUM_TMP"
+else
+  : > "$SUM_TMP"
+fi
+printf '%s\n' "$SUM_LINE" >> "$SUM_TMP"
+mv "$SUM_TMP" "${OUT_DIR}/SHA256SUMS"
 
 echo "[pack-binary] done:"
 ls -lh "${OUT_DIR}/${ARCHIVE_NAME}" "${OUT_DIR}/SHA256SUMS"

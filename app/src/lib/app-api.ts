@@ -88,6 +88,10 @@ export async function pairWithServer(params: {
 export class HatoAppApi {
   private sameOriginCookieReady = false;
   private readonly blobCache = new Map<string, string>();
+  private readonly inFlightBlobs = new Map<string, Promise<string>>();
+  private readonly abortController = new AbortController();
+  private blobGen = 0;
+  private lastUnauthorizedAt = 0;
 
   constructor(
     readonly baseUrl: string,
@@ -95,6 +99,14 @@ export class HatoAppApi {
     private readonly onUnauthorized: () => void,
     private readonly bridge: PlatformBridge = getPlatformBridge(),
   ) {}
+
+  private notifyUnauthorized(failedToken: string): void {
+    if (!failedToken || this.getToken() !== failedToken) return;
+    const now = Date.now();
+    if (now - this.lastUnauthorizedAt < 1000) return;
+    this.lastUnauthorizedAt = now;
+    this.onUnauthorized();
+  }
 
   get isSameOrigin(): boolean {
     try {
@@ -104,17 +116,29 @@ export class HatoAppApi {
     }
   }
 
-  dispose(): void {
+  clearBlobCache(): void {
+    this.blobGen += 1;
     for (const url of this.blobCache.values()) {
       URL.revokeObjectURL(url);
     }
     this.blobCache.clear();
+    this.inFlightBlobs.clear();
+  }
+
+  dispose(): void {
+    this.abortController.abort();
+    this.clearBlobCache();
   }
 
   async refreshMediaCookie(): Promise<void> {
     if (this.bridge.kind === "tauri-desktop" || !this.isSameOrigin) return;
-    await this.request("/api/app/v1/auth/session-cookie", { method: "POST" });
-    this.sameOriginCookieReady = true;
+    try {
+      await this.request("/api/app/v1/auth/session-cookie", { method: "POST" });
+      this.sameOriginCookieReady = true;
+    } catch (err) {
+      this.sameOriginCookieReady = false;
+      throw err;
+    }
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -125,8 +149,11 @@ export class HatoAppApi {
     if (init?.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
-    const res = await fetch(`${this.baseUrl}${path}`, { ...init, headers });
-    if (res.status === 401) this.onUnauthorized();
+    const signal = init?.signal
+      ? AbortSignal.any([this.abortController.signal, init.signal])
+      : this.abortController.signal;
+    const res = await fetch(`${this.baseUrl}${path}`, { ...init, headers, signal });
+    if (res.status === 401) this.notifyUnauthorized(token);
     const data = (await res.json().catch(() => ({}))) as T & { error?: { message?: string } };
     if (!res.ok) throw new Error(data.error?.message || `请求失败（HTTP ${res.status}）`);
     return data;
@@ -188,26 +215,53 @@ export class HatoAppApi {
     }
     const cacheKey = opts?.variant === "thumb" ? `${mediaId}__thumb` : mediaId;
     const cached = this.blobCache.get(cacheKey);
-    if (cached) return cached;
-    const token = this.getToken();
-    if (!token) throw new Error("会话未就绪");
-    const res = await fetch(
-      `${this.baseUrl}/api/app/v1/media/${encodeURIComponent(mediaId)}${query}`,
-      {
-        headers: { Authorization: `Bearer ${token}` },
-      },
-    );
-    if (!res.ok) throw new Error(`媒体加载失败（HTTP ${res.status}）`);
-    const url = URL.createObjectURL(await res.blob());
-    if (this.blobCache.size > 120) {
-      const oldest = this.blobCache.keys().next().value;
-      if (oldest) {
-        URL.revokeObjectURL(this.blobCache.get(oldest)!);
-        this.blobCache.delete(oldest);
-      }
+    if (cached) {
+      this.blobCache.delete(cacheKey);
+      this.blobCache.set(cacheKey, cached);
+      return cached;
     }
-    this.blobCache.set(cacheKey, url);
-    return url;
+    const existingFlight = this.inFlightBlobs.get(cacheKey);
+    if (existingFlight) return existingFlight;
+
+    const reqGen = this.blobGen;
+    const task = (async () => {
+      const token = this.getToken();
+      if (!token) throw new Error("会话未就绪");
+      const res = await fetch(
+        `${this.baseUrl}/api/app/v1/media/${encodeURIComponent(mediaId)}${query}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: this.abortController.signal,
+        },
+      );
+      if (res.status === 401) this.notifyUnauthorized(token);
+      if (!res.ok) throw new Error(`媒体加载失败（HTTP ${res.status}）`);
+      const url = URL.createObjectURL(await res.blob());
+      if (reqGen !== this.blobGen || this.abortController.signal.aborted) {
+        URL.revokeObjectURL(url);
+        throw new Error("媒体请求已取消");
+      }
+      const prev = this.blobCache.get(cacheKey);
+      if (prev && prev !== url) {
+        URL.revokeObjectURL(prev);
+        this.blobCache.delete(cacheKey);
+      }
+      if (this.blobCache.size >= 120) {
+        const oldest = this.blobCache.keys().next().value;
+        if (oldest) {
+          URL.revokeObjectURL(this.blobCache.get(oldest)!);
+          this.blobCache.delete(oldest);
+        }
+      }
+      this.blobCache.set(cacheKey, url);
+      return url;
+    })().finally(() => {
+      if (this.inFlightBlobs.get(cacheKey) === task) {
+        this.inFlightBlobs.delete(cacheKey);
+      }
+    });
+    this.inFlightBlobs.set(cacheKey, task);
+    return task;
   }
 
   getStickers(opts?: { q?: string; emotion?: string; sort?: "recent" | "popular" | "newest" }): Promise<AppStickerListResponse> {

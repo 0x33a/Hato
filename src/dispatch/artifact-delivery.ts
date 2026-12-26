@@ -5,7 +5,7 @@ import { convertBufferToModelImage } from "../gateway/media.js";
 import type { ConfirmationService } from "../gateway/confirmation.js";
 import type { ChannelAdapter } from "../gateway/types.js";
 import { logWarn, summarizeError } from "../utils/logger.js";
-import { isSensitiveEnvFilePath } from "../utils/sensitive-path.js";
+import { isSensitiveEnvFilePath, isSensitiveFilePath } from "../utils/sensitive-path.js";
 import type { ResultArtifact } from "./schema.js";
 
 const IMAGE_ARTIFACT_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
@@ -137,7 +137,16 @@ export async function deliverTicketFiles(params: {
   let deliveredCount = 0;
   for (const artifact of artifacts) {
     try {
-      if (artifact.sensitive || isSensitiveEnvFilePath(artifact.path) || isSensitiveEnvFilePath(artifact.filename)) {
+      const isEnvFile = isSensitiveEnvFilePath(artifact.path) || isSensitiveEnvFilePath(artifact.filename);
+      const isOtherSensitive = !isEnvFile && (artifact.sensitive || isSensitiveFilePath(artifact.path));
+      if (isOtherSensitive) {
+        logWarn(
+          channelLabel,
+          `blocked delivery of non-.env sensitive artifact ${artifact.filename} (${artifact.path})`,
+        );
+        continue;
+      }
+      if (isEnvFile) {
         await confirmationService.requestConfirm({
           canonicalUserId,
           channel: deliveryChannel,

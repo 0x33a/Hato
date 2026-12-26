@@ -30,8 +30,8 @@
   Skills 与 MCP 按 `personal` / `worker` 物理隔离；默认的 `builtin-pi` 在 `isolated` 模式下只提供受限工具，宿主 Shell 和常驻脚本注册需要显式选择 `vm_unrestricted`。Worker 支持内置 `builtin-pi` 与外部 CLI（`codex-cli`、`claude-code`、`antigravity-cli`、`opencode-v2`、`external-pi`），通过 Overlay 隔离个人凭据，并支持过期隔离工作区自动回收（`workspace_ttl_days`）。
 - **长期记忆、主动关怀 & 常驻定时脚本**
   以 **MemoryEcho** 为主力云端记忆后端（`persona` / `tech` 双 Vault 隔离）配合 `MemoryCurator` 自动提炼与 `/forget` 级联遗忘；支持 `ProactiveCareScheduler`（`open_loops` + `quiet_hours` / 聊后顺延 / 未回复退避）、`schedule_care` / `set_schedule_override` 临时时区覆盖，以及 `ScriptScheduler` 5 段 Cron 常驻脚本调度与 `job_runs` 失败自动停用保护。
-- **内置 Web Console**
-  开箱即用的可视化控制台（默认 `http://127.0.0.1:3820`），支持实时对话、Prompt 分块预览编辑、Provider/模型管理、MCP 配置与 Token 用量统计。
+- **内置 Web Console 与分域 App 监听**
+  App 入口默认 `http://127.0.0.1:3820`，可视化运维控制台 Web Console 默认 `http://127.0.0.1:3821`（可选 `hatod` TCP 默认 `127.0.0.1:3822`），支持实时对话、Prompt 分块预览编辑、Provider/模型管理、MCP 配置与 Token 用量统计。
 
 ---
 
@@ -170,7 +170,7 @@ hato              # 启动服务
 - **关键入口**：
   - `src/cli/hato.ts`：全局 CLI 入口（`hato [start|setup|statics]`），启动前切换 `cwd` 至包根目录。
   - `src/main.ts`：主运行时（Gateway、EventBus/ActorLock、Persona、Router、Worker、Memory、Web Console）。
-  - `src/web-console/server.ts`：内置 Web Console HTTP/SSE 服务（默认 `127.0.0.1:3820`）。
+  - `src/web-console/server.ts`：内置 Web Console HTTP/SSE 服务（默认 `127.0.0.1:3821`；App 独立监听默认 `127.0.0.1:3820`，可选 `hatod` TCP `127.0.0.1:3822`）。
 - **核心架构约束（修改代码时需遵守）**：
   - **三道墙隔离**：`src/persona/` 不得获得宿主机执行权限；`src/dispatch/`（Neutral Router）只圈定 `[from_msg_id .. to_msg_id]` 与签发 `context_id`，不向 Worker 泄露 `prompts/persona.md` 与情感记忆；`src/worker/` 通过 `context_id` 按需拉取原文切片。
   - **双区隔离**：Skills 与 MCP 严格区分 `personal` / `worker` 区，外部 CLI 通过 Overlay 隔离个人凭据。

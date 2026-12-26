@@ -87,7 +87,7 @@ export class MessageRepo {
     };
   }
 
-  private notifyMessageChange(ev: RawMessageChangeEvent): void {
+  notifyMessageChange(ev: RawMessageChangeEvent): void {
     for (const listener of this.messageListeners) {
       try {
         listener(ev);
@@ -1139,25 +1139,48 @@ export class MessageRepo {
     }
 
     const fetchBatch = Math.min(400, Math.max(limit * 3, limit + 20));
-    const rows = this.db
-      .select()
-      .from(rawMessages)
-      .where(and(...conditions))
-      .orderBy(desc(rawMessages.createdAt), desc(rawMessages.id))
-      .limit(fetchBatch)
-      .all();
-
     const visible: RawMessageRecord[] = [];
-    for (const row of rows) {
-      const rec = toRawMessageRecord(row);
-      if (isHiddenInternalTicketEvent(rec)) {
-        continue;
+    let cursorCreatedAt: number | null = null;
+    let cursorId: string | null = null;
+    let exhausted = false;
+
+    while (visible.length <= limit) {
+      const pageConds = [...conditions];
+      if (cursorCreatedAt !== null && cursorId !== null) {
+        pageConds.push(
+          or(
+            lt(rawMessages.createdAt, cursorCreatedAt),
+            and(eq(rawMessages.createdAt, cursorCreatedAt), lt(rawMessages.id, cursorId)),
+          )!,
+        );
       }
-      visible.push(rec);
-      if (visible.length > limit) break;
+      const rows = this.db
+        .select()
+        .from(rawMessages)
+        .where(and(...pageConds))
+        .orderBy(desc(rawMessages.createdAt), desc(rawMessages.id))
+        .limit(fetchBatch)
+        .all();
+
+      for (const row of rows) {
+        const rec = toRawMessageRecord(row);
+        if (isHiddenInternalTicketEvent(rec)) {
+          continue;
+        }
+        visible.push(rec);
+        if (visible.length > limit) break;
+      }
+
+      if (rows.length < fetchBatch || visible.length > limit) {
+        exhausted = rows.length < fetchBatch;
+        break;
+      }
+      const tail = rows[rows.length - 1]!;
+      cursorCreatedAt = tail.createdAt;
+      cursorId = tail.id;
     }
 
-    const hasMore = visible.length > limit || (rows.length === fetchBatch && visible.length === limit);
+    const hasMore = visible.length > limit || !exhausted;
     const pageDesc = visible.slice(0, limit);
     const chronological = pageDesc.reverse();
     return {

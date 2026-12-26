@@ -38,10 +38,10 @@ export function matchRoutePattern(pattern: string, pathname: string): Record<str
       try {
         decoded = decodeURIComponent(actual);
       } catch {
-        throw new AppApiError(400, "INVALID_ARGUMENT", "Malformed URL encoding");
+        throw new AppApiError(400, "INVALID_REQUEST", "Malformed URL encoding");
       }
       if (!decoded) {
-        throw new AppApiError(400, "INVALID_ARGUMENT", "Invalid empty path parameter");
+        throw new AppApiError(400, "INVALID_REQUEST", "Invalid empty path parameter");
       }
       params[expected.slice(1)] = decoded;
     } else if (expected !== actual) {

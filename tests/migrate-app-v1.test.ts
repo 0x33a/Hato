@@ -343,4 +343,174 @@ describe("scripts/migrate-app-v1.ts", () => {
     expect(second.alreadyMigrated).toBe(true);
     expect(second.appMediaBackfilled).toEqual({ messages: 0, stickers: 0, notebook: 0 });
   });
+
+  test("regression: migrates nested confirm payloads, resolves relative paths via dataDir, uses source_type=message, and rejects user_version > 2", () => {
+    const dir = makeTmpDir();
+    const dbPath = join(dir, "hato.db");
+    const dataDir = join(dir, "data");
+    mkdirSync(join(dataDir, "media"), { recursive: true });
+    writeFileSync(join(dataDir, "media", "rel.png"), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE raw_messages (
+        id TEXT PRIMARY KEY, canonical_user_id TEXT NOT NULL, channel TEXT NOT NULL,
+        platform_msg_id TEXT, reply_to_id TEXT, role TEXT NOT NULL, content TEXT NOT NULL,
+        attachments_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL
+      );
+      CREATE TABLE tickets (
+        id TEXT PRIMARY KEY, canonical_user_id TEXT NOT NULL, status TEXT NOT NULL,
+        backend TEXT NOT NULL, brief_title TEXT NOT NULL, context_id TEXT,
+        context_from_msg_id TEXT, context_to_msg_id TEXT, max_lookback_msg_id TEXT,
+        external_session_id TEXT, progress_note TEXT, origin_channel TEXT NOT NULL,
+        mandate_json TEXT, model_snapshot_json TEXT, result_json TEXT,
+        workspace_expires_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      );
+      INSERT INTO raw_messages VALUES (
+        'm_rel', 'owner', 'web', NULL, NULL, 'user', 'img',
+        '${JSON.stringify([{ kind: "image", localPath: "media/rel.png", mimeType: "image/png" }])}',
+        1000
+      );
+      INSERT INTO tickets VALUES (
+        't_nested', 'owner', 'awaiting_confirm', 'confirmation', 'nested',
+        NULL, NULL, NULL, NULL, NULL, NULL, 'web', NULL, NULL,
+        '${JSON.stringify({ confirm_payload: { channel: "web" }, self_config_confirm: { channel: "web" } })}',
+        NULL, 1001, 1001
+      );
+    `);
+    db.close();
+
+    const migrated = runMigrateAppV1({ dbPath, dataDir, skipBackup: true });
+    expect(migrated.appMediaBackfilled.messages).toBe(1);
+    const check = new Database(dbPath, { readonly: true });
+    try {
+      const mediaRow = check.query<{ source_type: string }, []>("SELECT source_type FROM app_media LIMIT 1").get();
+      expect(mediaRow?.source_type).toBe("message");
+      const tRow = check.query<{ result_json: string }, []>("SELECT result_json FROM tickets WHERE id = 't_nested'").get();
+      const parsed = JSON.parse(tRow!.result_json);
+      expect(parsed.confirm_payload.channel).toBe("app");
+      expect(parsed.self_config_confirm.channel).toBe("app");
+    } finally {
+      check.close();
+    }
+
+    const futureDb = new Database(dbPath);
+    futureDb.exec("PRAGMA user_version = 99;");
+    futureDb.close();
+    expect(() => runMigrateAppV1({ dbPath, skipBackup: true })).toThrow(/newer than target schema version/);
+  });
+
+  test("round2: migrates [web.console] port 3820 -> 3821, canonicalizes relative sticker/notebook paths, enforces sensitive-path parity, and detects missing index/mediaId", () => {
+    const dir = makeTmpDir();
+    const dbPath = join(dir, "hato.db");
+    const dataDir = join(dir, "data");
+    const cfgPath = join(dir, "hato.toml");
+    mkdirSync(join(dataDir, "stickers"), { recursive: true });
+    mkdirSync(join(dataDir, "notebook"), { recursive: true });
+    writeFileSync(join(dataDir, "stickers", "s1.png"), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    writeFileSync(join(dataDir, "notebook", "n1.png"), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    writeFileSync(join(dataDir, "models.toml"), "secret = true\n");
+    writeFileSync(join(dataDir, "mcp.toml"), "token = true\n");
+    writeFileSync(join(dataDir, "hato.toml.bak.20260101"), "backup = true\n");
+    writeFileSync(
+      cfgPath,
+      [
+        "[web.console]",
+        "enabled = true",
+        'host = "127.0.0.1"',
+        "port = 3820",
+        "",
+        "[proactive]",
+        'proactive_channel = "web"',
+      ].join("\n"),
+    );
+
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE raw_messages (
+        id TEXT PRIMARY KEY, canonical_user_id TEXT NOT NULL, channel TEXT NOT NULL,
+        platform_msg_id TEXT, reply_to_id TEXT, role TEXT NOT NULL, content TEXT NOT NULL,
+        attachments_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL
+      );
+      CREATE TABLE stickers (
+        id TEXT PRIMARY KEY, canonical_user_id TEXT NOT NULL, source TEXT NOT NULL,
+        set_name TEXT, emoji TEXT, tg_file_id TEXT, tg_file_unique_id TEXT,
+        local_path TEXT NOT NULL, mime_type TEXT NOT NULL DEFAULT 'image/webp',
+        sha256 TEXT NOT NULL, is_animated INTEGER NOT NULL DEFAULT 0,
+        caption TEXT NOT NULL DEFAULT '', emotions_json TEXT NOT NULL DEFAULT '[]',
+        scenes_json TEXT NOT NULL DEFAULT '[]', style TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending', error_message TEXT,
+        use_count INTEGER NOT NULL DEFAULT 0, last_used_at INTEGER,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE notebook_entries (
+        id TEXT PRIMARY KEY, canonical_user_id TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL, reason TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]', content TEXT NOT NULL DEFAULT '',
+        image_path TEXT, image_mime_type TEXT, image_sha256 TEXT,
+        memory_provider TEXT, memory_vault_id TEXT, external_memory_id TEXT,
+        index_status TEXT NOT NULL DEFAULT 'local_only', index_error TEXT,
+        access_count INTEGER NOT NULL DEFAULT 0, last_accessed_at INTEGER,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      );
+      INSERT INTO raw_messages VALUES (
+        'm_sens', 'owner', 'app', NULL, NULL, 'user', 'sens',
+        '${JSON.stringify([
+          { kind: "file", localPath: join(dataDir, "models.toml") },
+          { kind: "file", localPath: join(dataDir, "mcp.toml") },
+          { kind: "file", localPath: join(dataDir, "hato.toml.bak.20260101") },
+        ])}',
+        1000
+      );
+      INSERT INTO stickers (
+        id, canonical_user_id, source, local_path, mime_type, sha256, caption, created_at, updated_at
+      ) VALUES (
+        'stk_rel', 'owner', 'user_send', 'stickers/s1.png', 'image/png', 'h_rel', 'hi', 1000, 1000
+      );
+      INSERT INTO notebook_entries (
+        id, canonical_user_id, title, summary, reason, content, image_path, image_mime_type, image_sha256, created_at, updated_at
+      ) VALUES (
+        'nb_rel', 'owner', 't', 's', 'r', 'c', 'notebook/n1.png', 'image/png', NULL, 1000, 1000
+      );
+    `);
+    db.close();
+
+    const first = runMigrateAppV1({ dbPath, dataDir, configPath: cfgPath, skipBackup: true });
+    expect(first.configUpdated).toBe(true);
+    expect(readFileSync(cfgPath, "utf8")).toContain("port = 3821");
+    expect(first.appMediaBackfilled.stickers).toBe(1);
+    expect(first.appMediaBackfilled.notebook).toBe(1);
+    expect(first.appMediaBackfilled.messages).toBe(0);
+
+    const check = new Database(dbPath, { readonly: true });
+    try {
+      const stk = check.query<{ local_path: string }, []>("SELECT local_path FROM stickers WHERE id = 'stk_rel'").get();
+      const nb = check.query<{ image_path: string }, []>("SELECT image_path FROM notebook_entries WHERE id = 'nb_rel'").get();
+      expect(stk?.local_path).toBe(join(dataDir, "stickers", "s1.png"));
+      expect(nb?.image_path).toBe(join(dataDir, "notebook", "n1.png"));
+      const mediaCount = check.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM app_media WHERE source_type = 'message'").get();
+      expect(mediaCount?.c).toBe(0);
+    } finally {
+      check.close();
+    }
+
+    // Drop partial unique index to verify alreadyMigrated detects missing index.
+    const dropIdx = new Database(dbPath);
+    dropIdx.exec("DROP INDEX IF EXISTS idx_raw_messages_app_client_msg;");
+    dropIdx.close();
+    const rerunIdx = runMigrateAppV1({ dbPath, dataDir, skipBackup: true });
+    expect(rerunIdx.alreadyMigrated).toBe(false);
+
+    // Strip mediaId from an attachment that already has an app_media row to verify pending-media detection.
+    const stripDb = new Database(dbPath);
+    stripDb.exec(
+      `INSERT INTO raw_messages VALUES ('m_nomid', 'owner', 'app', NULL, NULL, 'user', 'x', '${JSON.stringify([{ kind: "image", localPath: join(dataDir, "stickers", "s1.png"), mimeType: "image/png" }])}', 1005);`,
+    );
+    stripDb.exec(
+      `INSERT INTO app_media (id, canonical_user_id, source_type, source_id, kind, filename, mime_type, byte_size, sha256, local_path, created_at) VALUES ('am_nomid', 'owner', 'message', 'm_nomid', 'image', 's1.png', 'image/png', 8, 'deadbeef', '${join(dataDir, "stickers", "s1.png")}', 1005);`,
+    );
+    stripDb.close();
+    const rerunMedia = runMigrateAppV1({ dbPath, dataDir, skipBackup: true });
+    expect(rerunMedia.alreadyMigrated).toBe(false);
+  });
 });

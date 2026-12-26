@@ -31,6 +31,7 @@ import type { NotebookEntryRecord } from "../notebook/store.js";
 import { splitIntoBubbles } from "../persona/bubbles.js";
 import { isThumbnailableRaster } from "../server/app-media-thumb.js";
 import type { StickerRecord } from "../stickers/store.js";
+import { isSensitiveFilePath } from "../utils/sensitive-path.js";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -172,6 +173,9 @@ export function resolveOrRegisterLocalMedia(
     stickerId?: string;
   },
 ): AppMediaRef | null {
+  if (isSensitiveFilePath(input.localPath)) {
+    return null;
+  }
   const existingList = appRepo.listMediaBySource(canonicalUserId, input.sourceType, input.sourceId);
   const existing = existingList.find((m) => m.localPath === input.localPath);
   if (existing) {
@@ -322,9 +326,12 @@ export function toAppTaskCard(ticket: TicketRecord): AppTaskCard {
     "failed",
     "cancelled",
   ]);
-  const status: AppTaskCard["status"] = validStatuses.has(ticket.status as AppTaskCard["status"])
-    ? (ticket.status as AppTaskCard["status"])
-    : "running";
+  const status: AppTaskCard["status"] =
+    ticket.status === "routing" || ticket.status === "pending"
+      ? "queued"
+      : validStatuses.has(ticket.status as AppTaskCard["status"])
+        ? (ticket.status as AppTaskCard["status"])
+        : "running";
 
   const canAbort =
     status === "queued" ||
@@ -357,7 +364,7 @@ export function toAppConfirmCard(ticket: TicketRecord): AppConfirmCard | null {
   const status: AppConfirmCard["status"] =
     ticket.status === "awaiting_confirm"
       ? "pending"
-      : ticket.status === "done"
+      : ticket.status === "done" || ticket.status === "running"
         ? "approved"
         : ticket.status === "cancelled"
           ? "cancelled"
@@ -369,14 +376,29 @@ export function toAppConfirmCard(ticket: TicketRecord): AppConfirmCard | null {
     ticket.progressNote ||
     ticket.briefTitle;
 
-  const rawDiff = Array.isArray(result?.diff) ? result.diff : [];
+  const nestedPayload =
+    result?.confirm_payload && typeof result.confirm_payload === "object" && !Array.isArray(result.confirm_payload)
+      ? (result.confirm_payload as Record<string, unknown>)
+      : result?.self_config_confirm &&
+          typeof result.self_config_confirm === "object" &&
+          !Array.isArray(result.self_config_confirm)
+        ? (result.self_config_confirm as Record<string, unknown>)
+        : null;
+  const diffSource = nestedPayload?.diff ?? result?.diff;
+  const rawDiff = Array.isArray(diffSource) ? diffSource : [];
   const diff: AppConfirmDiffItem[] = [];
   for (const item of rawDiff) {
     if (item && typeof item === "object" && !Array.isArray(item)) {
       const rec = item as Record<string, unknown>;
-      if (typeof rec.field === "string") {
+      const field =
+        typeof rec.field === "string"
+          ? rec.field
+          : typeof rec.path === "string"
+            ? rec.path
+            : null;
+      if (field) {
         diff.push({
-          field: rec.field,
+          field,
           before: String(rec.before ?? ""),
           after: String(rec.after ?? ""),
         });
@@ -384,7 +406,8 @@ export function toAppConfirmCard(ticket: TicketRecord): AppConfirmCard | null {
     }
   }
 
-  const tier: 1 | 2 = meta.requireTextToken || result?.tier === 2 ? 2 : 1;
+  const rawTier = nestedPayload?.tier ?? result?.tier;
+  const tier: 1 | 2 = meta.requireTextToken || rawTier === 2 ? 2 : 1;
 
   return {
     ticket_id: ticket.id,

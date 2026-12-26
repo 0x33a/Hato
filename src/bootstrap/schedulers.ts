@@ -123,6 +123,23 @@ export function startSchedulers(deps: SchedulersDeps): SchedulersHandle {
     } catch (err) {
       logWarn("HATO", `${phase} runtime storage cleanup failed: ${summarizeError(err)}`);
     }
+
+    try {
+      const retentionDays = Math.max(1, hatoConfig.app?.event_retention_days ?? 30);
+      const prunedEvents = repo.app.pruneEvents(hatoConfig.owner.canonical_user_id, {
+        maxAgeMs: retentionDays * 86_400_000,
+        maxKeepCount: 50_000,
+      });
+      const prunedTokens = repo.app.pruneExpiredPairingTokens(Date.now());
+      if (prunedEvents > 0 || prunedTokens > 0) {
+        logInfo(
+          "HATO",
+          `pruned ${prunedEvents} expired app event(s) and ${prunedTokens} expired pairing token(s)`,
+        );
+      }
+    } catch (err) {
+      logWarn("HATO", `${phase} app event/token cleanup failed: ${summarizeError(err)}`);
+    }
   };
 
   const updatePeriodicTimer = setInterval(() => {

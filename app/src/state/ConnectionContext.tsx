@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ClientWsFrame, PresenceStatus, ServerWsFrame } from "@hato/protocol";
 import { HatoAppApi } from "../lib/app-api.js";
-import { clearAllAppCache } from "../lib/db.js";
+import { deleteActiveAppCache, setActiveCacheScope } from "../lib/db.js";
 import { PqcWsTransport, type ConnectionState } from "../lib/pqc-ws.js";
 import {
   getPlatformBridge,
@@ -17,6 +17,9 @@ export interface ConnectionContextValue {
   bridge: PlatformBridge;
   platformKind: PlatformKind;
   pairing: PairingRecord | null;
+  pairingLoaded: boolean;
+  sessionVersion: number;
+  cacheVersion: number;
   completePairing: (rec: PairingRecord) => void;
   unpairLocal: () => Promise<void>;
   clearCache: () => Promise<void>;
@@ -27,6 +30,7 @@ export interface ConnectionContextValue {
   companionAvatarMediaId: string | null;
   presence: PresenceStatus;
   sendFrame: (frame: ClientWsFrame) => boolean;
+  sendSyncAck: (seq: number) => boolean;
   subscribeFrames: (listener: FrameListener) => () => void;
 }
 
@@ -34,11 +38,21 @@ const ConnectionContext = createContext<ConnectionContextValue | null>(null);
 (import.meta as { hot?: { decline: () => void } }).hot?.decline();
 
 export function ConnectionProvider({ children }: { children: React.ReactNode }) {
-  const { activeView, pushToast } = useHatoUi();
+  const {
+    activeView,
+    pushToast,
+    setReplyTo,
+    setSelectedLibraryId,
+    setLightboxMedia,
+    setSearchOpen,
+  } = useHatoUi();
   const bridge = useMemo(() => getPlatformBridge(), []);
   const platformKind = bridge.kind;
 
   const [pairing, setPairing] = useState<PairingRecord | null>(null);
+  const [pairingLoaded, setPairingLoaded] = useState(false);
+  const [sessionVersion, setSessionVersion] = useState(0);
+  const [cacheVersion, setCacheVersion] = useState(0);
   const [api, setApi] = useState<HatoAppApi | null>(null);
   const [connState, setConnState] = useState<ConnectionState>("disconnected");
   const [connError, setConnError] = useState<string | null>(null);
@@ -56,11 +70,15 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
       .getPairingRecord()
       .then((rec) => {
         if (active && rec) {
+          setActiveCacheScope(`${rec.serverId}:${rec.deviceId}`);
           setPairing(rec);
         }
       })
       .catch((err) => {
         console.warn("[hato-app] failed to load pairing record", err);
+      })
+      .finally(() => {
+        if (active) setPairingLoaded(true);
       });
     return () => {
       active = false;
@@ -76,6 +94,10 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
 
   const sendFrame = useCallback((frame: ClientWsFrame): boolean => {
     return wsRef.current?.sendFrame(frame) ?? false;
+  }, []);
+
+  const sendSyncAck = useCallback((seq: number): boolean => {
+    return wsRef.current?.sendSyncAck(seq) ?? false;
   }, []);
 
   useEffect(() => {
@@ -107,10 +129,18 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
           }
         },
         onSessionTokenReady: () => {
-          if (bridge.kind === "tauri-desktop") return;
-          void nextApi.refreshMediaCookie().catch((err) => {
-            console.warn("[hato-app] media cookie refresh failed", err);
-          });
+          if (bridge.kind === "tauri-desktop") {
+            setSessionVersion((v) => v + 1);
+            return;
+          }
+          void nextApi
+            .refreshMediaCookie()
+            .catch((err) => {
+              console.warn("[hato-app] media cookie refresh failed", err);
+            })
+            .finally(() => {
+              setSessionVersion((v) => v + 1);
+            });
         },
         onFrame: (frame) => {
           if (frame.type === "auth.welcome") {
@@ -152,36 +182,63 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
   }, [connState, activeView]);
 
   const completePairing = useCallback((rec: PairingRecord) => {
+    setActiveCacheScope(`${rec.serverId}:${rec.deviceId}`);
     setPairing(rec);
   }, []);
 
   const unpairLocal = useCallback(async () => {
     wsRef.current?.dispose();
+    apiRef.current?.clearBlobCache();
     apiRef.current?.dispose();
     wsRef.current = null;
     apiRef.current = null;
     setApi(null);
+    try {
+      sessionStorage.removeItem("hato.app.draft");
+    } catch {
+      // Ignore storage failures.
+    }
+    setReplyTo(null);
+    setSelectedLibraryId(null);
+    setLightboxMedia(null);
+    setSearchOpen(false);
+    setCompanionName("小鸠");
+    setCompanionAvatarMediaId(null);
+    setPresence("online");
     await bridge.identity
       .clearIdentity()
       .catch((err) => console.warn("[hato-app] identity clear failed", err));
-    await clearAllAppCache().catch((err) => console.warn("[hato-app] cache clear failed", err));
-    setPairing(null);
-    setConnState("disconnected");
-  }, [bridge]);
-
-  const clearCache = useCallback(async () => {
-    await clearAllAppCache();
     await bridge.media.clearCache().catch((err) => {
       console.warn("[hato-app] native media cache clear failed", err);
     });
+    await deleteActiveAppCache().catch((err) =>
+      console.warn("[hato-app] cache clear failed", err),
+    );
+    setPairing(null);
+    setConnState("disconnected");
+  }, [bridge, setLightboxMedia, setReplyTo, setSearchOpen, setSelectedLibraryId]);
+
+  const clearCache = useCallback(async () => {
+    apiRef.current?.clearBlobCache();
+    await deleteActiveAppCache();
+    if (pairing) {
+      setActiveCacheScope(`${pairing.serverId}:${pairing.deviceId}`);
+    }
+    await bridge.media.clearCache().catch((err) => {
+      console.warn("[hato-app] native media cache clear failed", err);
+    });
+    setCacheVersion((v) => v + 1);
     pushToast("已清理本地缓存", "success");
-  }, [bridge, pushToast]);
+  }, [bridge, pairing, pushToast]);
 
   const value = useMemo<ConnectionContextValue>(
     () => ({
       bridge,
       platformKind,
       pairing,
+      pairingLoaded,
+      sessionVersion,
+      cacheVersion,
       completePairing,
       unpairLocal,
       clearCache,
@@ -192,12 +249,16 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
       companionAvatarMediaId,
       presence,
       sendFrame,
+      sendSyncAck,
       subscribeFrames,
     }),
     [
       bridge,
       platformKind,
       pairing,
+      pairingLoaded,
+      sessionVersion,
+      cacheVersion,
       completePairing,
       unpairLocal,
       clearCache,
@@ -208,6 +269,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
       companionAvatarMediaId,
       presence,
       sendFrame,
+      sendSyncAck,
       subscribeFrames,
     ],
   );

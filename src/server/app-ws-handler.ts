@@ -8,11 +8,9 @@ import {
   b64urlEncode,
   buildClientProveSigningMessage,
   buildHandshakeTranscript,
-  buildServerChallengeSigningMessage,
   deriveSessionKey,
   encapsulateHybrid,
   randomBytes,
-  signHybrid,
   verifyHybrid,
   type ActiveView,
   type ClientWsFrame,
@@ -25,6 +23,7 @@ import type { AppRepo } from "../db/repos/app-repo.js";
 import { logWarn } from "../utils/logger.js";
 import { buildActiveTasksSnapshot } from "./app-actions.js";
 import type { AppBusinessDeps } from "./app-business-routes.js";
+import { SlidingWindowRateLimiter } from "./app-http-utils.js";
 import type { AppSessionStore } from "./app-session-store.js";
 import type { AppTurnRunner } from "./app-turn-runner.js";
 import {
@@ -97,9 +96,22 @@ export interface AppWsHandlerOptions {
 }
 
 export class AppWsHandler {
+  private readonly allSockets = new Set<ServerWebSocket<WsData>>();
   private readonly socketsByDevice = new Map<string, Set<ServerWebSocket<WsData>>>();
+  private readonly upgradeLimiter = new SlidingWindowRateLimiter(30, 60_000);
+  private readonly helloLimiter = new SlidingWindowRateLimiter(20, 60_000);
+  private readonly maxUnauthenticatedSockets = 64;
 
   constructor(private readonly opts: AppWsHandlerOptions) {}
+
+  allowUpgrade(clientIp: string): boolean {
+    let unauthCount = 0;
+    for (const sock of this.allSockets) {
+      if (!sock.data.authenticated) unauthCount += 1;
+    }
+    if (unauthCount >= this.maxUnauthenticatedSockets) return false;
+    return this.upgradeLimiter.allow(clientIp);
+  }
 
   isDeviceOnline(deviceId: string): boolean {
     const set = this.socketsByDevice.get(deviceId);
@@ -136,20 +148,20 @@ export class AppWsHandler {
   }
 
   closeAll(): void {
-    for (const set of this.socketsByDevice.values()) {
-      for (const ws of set) {
-        this.cleanupWsData(ws.data);
-        try {
-          ws.close(1001, "server shutting down");
-        } catch {
-          // Ignore close errors during shutdown.
-        }
+    for (const ws of [...this.allSockets]) {
+      this.cleanupWsData(ws.data);
+      try {
+        ws.close(1001, "server shutting down");
+      } catch {
+        // Ignore close errors during shutdown.
       }
     }
+    this.allSockets.clear();
     this.socketsByDevice.clear();
   }
 
   handleOpen(ws: ServerWebSocket<WsData>): void {
+    this.allSockets.add(ws);
     ws.data.handshakeTimer = setTimeout(() => {
       if (!ws.data.authenticated) {
         this.sendWs(ws, {
@@ -157,6 +169,7 @@ export class AppWsHandler {
           code: "HANDSHAKE_FAILED",
           message: "Handshake timeout",
         });
+        this.cleanupWsData(ws.data);
         try {
           ws.close(4001, "HANDSHAKE_TIMEOUT");
         } catch {
@@ -167,6 +180,7 @@ export class AppWsHandler {
   }
 
   handleClose(ws: ServerWebSocket<WsData>): void {
+    this.allSockets.delete(ws);
     this.cleanupWsData(ws.data);
     if (ws.data.deviceId) {
       const set = this.socketsByDevice.get(ws.data.deviceId);
@@ -207,30 +221,39 @@ export class AppWsHandler {
     }
 
     const frame = parsed as ClientWsFrame;
-    if (!ws.data.authenticated) {
-      if (frame.type === "auth.hello") this.handleHello(ws, frame);
-      else if (frame.type === "auth.prove") this.handleProve(ws, frame);
-      else this.failAuth(ws, "UNAUTHORIZED", "Authentication required", 4001);
-      return;
-    }
+    try {
+      if (!ws.data.authenticated) {
+        if (frame.type === "auth.hello") this.handleHello(ws, frame);
+        else if (frame.type === "auth.prove") this.handleProve(ws, frame);
+        else this.failAuth(ws, "UNAUTHORIZED", "Authentication required", 4001);
+        return;
+      }
 
-    if (frame.type === "auth.hello" || frame.type === "auth.prove") {
-      this.sendWs(ws, {
-        type: "ws.error",
-        code: "ALREADY_AUTHENTICATED",
-        message: "Connection is already authenticated",
-        ref_type: frame.type,
+      if (frame.type === "auth.hello" || frame.type === "auth.prove") {
+        this.sendWs(ws, {
+          type: "ws.error",
+          code: "ALREADY_AUTHENTICATED",
+          message: "Connection is already authenticated",
+          ref_type: frame.type,
+        });
+        return;
+      }
+
+      dispatchAuthenticatedWsFrame(ws, frame as AuthenticatedClientFrame, {
+        appRepo: this.opts.appRepo,
+        eventHub: this.opts.eventHub,
+        getBusiness: this.opts.getBusiness,
+        getTurnRunner: this.opts.getTurnRunner,
+        sendWs: (sock, out) => this.sendWs(sock, out),
       });
-      return;
+    } catch (err) {
+      logWarn("app-ws", `unhandled frame error: ${err instanceof Error ? err.message : String(err)}`);
+      if (!ws.data.authenticated) {
+        this.failAuth(ws, "HANDSHAKE_FAILED", "Internal handshake error", 4001);
+      } else {
+        this.sendWs(ws, { type: "ws.error", code: "INTERNAL_ERROR", message: "Internal frame error" });
+      }
     }
-
-    dispatchAuthenticatedWsFrame(ws, frame as AuthenticatedClientFrame, {
-      appRepo: this.opts.appRepo,
-      eventHub: this.opts.eventHub,
-      getBusiness: this.opts.getBusiness,
-      getTurnRunner: this.opts.getTurnRunner,
-      sendWs: (sock, out) => this.sendWs(sock, out),
-    });
   }
 
   private handleHello(
@@ -249,8 +272,22 @@ export class AppWsHandler {
       this.failAuth(ws, "HANDSHAKE_FAILED", "Duplicate auth.hello", 4001);
       return;
     }
+    if (!this.helloLimiter.allow(ws.data.clientIp)) {
+      this.failAuth(ws, "HANDSHAKE_FAILED", "Too many handshake attempts", 4001);
+      return;
+    }
+    if (
+      typeof frame.device_id !== "string" ||
+      !frame.device_id.trim() ||
+      typeof frame.client_nonce !== "string" ||
+      typeof frame.eph_x25519_pk !== "string" ||
+      typeof frame.eph_mlkem768_ek !== "string"
+    ) {
+      this.failAuth(ws, "HANDSHAKE_FAILED", "Invalid auth.hello field types", 4001);
+      return;
+    }
     const device = this.opts.appRepo.getDeviceById(frame.device_id);
-    if (!device) {
+    if (!device || device.canonicalUserId !== this.opts.canonicalUserId) {
       this.failAuth(ws, "UNAUTHORIZED", "Unknown device", 4001);
       return;
     }
@@ -306,10 +343,7 @@ export class AppWsHandler {
       mlkem768Ct: encap.mlkem768Ct,
     });
 
-    const sigs = signHybrid(
-      this.opts.serverIdentity.keypair,
-      buildServerChallengeSigningMessage(transcriptHash),
-    );
+    const sigs = this.opts.serverIdentity.signChallenge(transcriptHash);
 
     ws.data.pendingHandshake = {
       deviceId: device.deviceId,
@@ -346,6 +380,19 @@ export class AppWsHandler {
       return;
     }
 
+    if (
+      typeof frame.sig_ed25519 !== "string" ||
+      typeof frame.sig_mldsa65 !== "string" ||
+      !Number.isInteger(frame.after_seq) ||
+      frame.after_seq < 0 ||
+      !frame.client ||
+      typeof frame.client !== "object" ||
+      typeof frame.client.app_version !== "string"
+    ) {
+      this.failAuth(ws, "HANDSHAKE_FAILED", "Invalid auth.prove fields", 4001, hs.deviceId);
+      return;
+    }
+
     const ok = verifyHybrid(
       { ed25519Pk: hs.deviceEd25519Pk, mldsa65Pk: hs.deviceMldsa65Pk },
       buildClientProveSigningMessage(hs.transcriptHash),
@@ -357,7 +404,7 @@ export class AppWsHandler {
     }
 
     const device = this.opts.appRepo.getDeviceById(hs.deviceId);
-    if (!device || device.revokedAt !== null) {
+    if (!device || device.revokedAt !== null || device.canonicalUserId !== this.opts.canonicalUserId) {
       this.failAuth(ws, "DEVICE_REVOKED", "Device has been revoked", 4003, hs.deviceId);
       return;
     }
@@ -455,6 +502,8 @@ export class AppWsHandler {
           session_epoch: rotated.epoch,
           session_expires_at: rotated.expiresAt,
         });
+      } else {
+        this.failAuth(ws, "UNAUTHORIZED", "Session expired", 4001, device.deviceId);
       }
     }, this.opts.sessionRefreshIntervalMs);
   }
@@ -508,7 +557,12 @@ export class AppWsHandler {
 
   private sendWs(ws: ServerWebSocket<WsData>, frame: ServerWsFrame): void {
     try {
-      ws.send(JSON.stringify(frame));
+      const sent = ws.send(JSON.stringify(frame));
+      if (sent === 0) {
+        logWarn("APP-WS", `backpressure dropped frame (${frame.type}); closing socket for cursor replay`);
+        this.cleanupWsData(ws.data);
+        ws.close(4008, "BACKPRESSURE");
+      }
     } catch {
       // Socket likely closed.
     }

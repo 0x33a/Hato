@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw, RotateCcw, Server, ShieldCheck } from "lucide-react";
 import { hatodOpsApi, type HatodStatusResponse } from "@/api/hatod-ops";
 import { Button } from "@/components/motion/button";
@@ -15,6 +15,15 @@ export function HatodOpsCard({
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
+  const [lastResult, setLastResult] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -50,9 +59,70 @@ export function HatodOpsCard({
                 ? await hatodOpsApi.restart()
                 : await hatodOpsApi.backup();
       if (res.ok) {
-        onToast({ title: res.message || `${label}已完成`, status: "success" });
+        let detail = res.message || "";
+        if (action === "check-update") {
+          const check = (res.result ?? res) as {
+            has_update?: boolean;
+            remote?: { tag?: string; version?: string };
+            current_version?: string;
+          };
+          if (check.has_update) {
+            const target = check.remote?.tag || check.remote?.version || "";
+            detail = `发现新版本 ${target}（当前 ${check.current_version || status?.current_release || "--"}）`;
+          } else {
+            detail = `当前已是最新版本（${check.current_version || status?.current_release || "--"}）`;
+          }
+        } else if (action === "backup") {
+          const backup = res.backup ?? (res.result as { id?: string; size_bytes?: number } | undefined);
+          if (backup?.id) {
+            const kb = typeof backup.size_bytes === "number" ? `（${Math.max(1, Math.round(backup.size_bytes / 1024))} KB）` : "";
+            detail = `快照已创建：${backup.id}${kb}`;
+          }
+        } else if (
+          (action === "upgrade" || action === "rollback" || action === "restart") &&
+          (res.operation?.status === "accepted" ||
+            res.operation?.status === "pending" ||
+            res.operation?.status === "running")
+        ) {
+          detail = `${label}已提交，正在后台执行…`;
+          setLastResult(detail);
+          onToast({ title: detail, status: "info" });
+          const deadline = Date.now() + 45_000;
+          while (mountedRef.current && Date.now() < deadline) {
+            await new Promise((r) => window.setTimeout(r, 2000));
+            if (!mountedRef.current) return;
+            try {
+              const polled = await hatodOpsApi.getStatus();
+              if (!mountedRef.current) return;
+              if (polled.ok) {
+                setStatus(polled);
+                if (polled.health?.healthy !== false) {
+                  setLastResult(`${label}完成（当前版本 ${polled.current_release || "--"}）`);
+                  onToast({ title: `${label}完成`, status: "success" });
+                  return;
+                }
+              }
+            } catch {
+              // Hato may be restarting transiently.
+            }
+          }
+          await loadStatus();
+          return;
+        } else if (res.operation?.to_release || res.operation?.status) {
+          detail = [
+            res.operation.status,
+            res.operation.from_release && res.operation.to_release
+              ? `${res.operation.from_release} → ${res.operation.to_release}`
+              : res.operation.to_release,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+        }
+        if (detail) setLastResult(detail);
+        onToast({ title: detail || `${label}已完成`, status: "success" });
         await loadStatus();
       } else {
+        setLastResult(res.error || `${label}失败`);
         onToast({ title: res.error || `${label}失败`, status: "error" });
       }
     } catch (err) {
@@ -190,6 +260,11 @@ export function HatodOpsCard({
                 </Button>
               </div>
             )}
+            {lastResult ? (
+              <div className="rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-muted-foreground">
+                {lastResult}
+              </div>
+            ) : null}
           </>
         )}
       </CardContent>

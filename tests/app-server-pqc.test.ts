@@ -282,8 +282,18 @@ describe("AppServer split-listener & hybrid-pqc-v1", () => {
     expect(untrusted.isHttps).toBe(false);
 
     const trusted = resolveClientRequestMeta(req, "127.0.0.1", ["127.0.0.1"]);
-    expect(trusted.clientIp).toBe("203.0.113.9");
+    expect(trusted.clientIp).toBe("10.0.0.1");
     expect(trusted.isHttps).toBe(true);
+
+    const multiHop = resolveClientRequestMeta(req, "127.0.0.1", ["127.0.0.1", "10.0.0.0/8"]);
+    expect(multiHop.clientIp).toBe("203.0.113.9");
+    expect(multiHop.isHttps).toBe(true);
+
+    // IPv6 CIDR matching and scheme-strict origin validation
+    expect(isIpInTrustedProxies("fd00::42", ["fd00::/16"])).toBe(true);
+    expect(isIpInTrustedProxies("fe80::1", ["fd00::/16"])).toBe(false);
+    expect(isAllowedAppOrigin("http://hato.example.com", "hato.example.com", [], true)).toBe(false);
+    expect(isAllowedAppOrigin("https://hato.example.com", "hato.example.com", [], true)).toBe(true);
   });
 
   test("physical route isolation blocks Console/internal paths and respects exposeMinimalHealth", async () => {
@@ -519,6 +529,45 @@ describe("AppServer split-listener & hybrid-pqc-v1", () => {
       expect(closeInfo.code).toBe(1003);
       const alertsAfter = env.alerts.filter((a) => a.kind === "handshake_failed").length;
       expect(alertsAfter).toBe(alertsBefore);
+    } finally {
+      env.handle.close();
+    }
+  });
+
+  test("regression: cross-device PATCH/DELETE returns 403 and EventHub signals reset_required", async () => {
+    const env = makeEnv();
+    try {
+      const host = `127.0.0.1:${env.server.port}`;
+      const wsUrl = `ws://${host}/api/app/v1/ws`;
+      const devA = await pairTestDevice(env.server.url, env.repo, env.identity.serverPubkeyFp, "devA");
+      const devB = await pairTestDevice(env.server.url, env.repo, env.identity.serverPubkeyFp, "devB");
+      const connA = await connectAndHandshake(wsUrl, host, devA, 0, false);
+
+      const patchOther = await fetch(`${env.server.url}/api/app/v1/devices/${devB.deviceId}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${connA.bearerToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name: "hijacked" }),
+      });
+      expect(patchOther.status).toBe(403);
+
+      const delOther = await fetch(`${env.server.url}/api/app/v1/devices/${devB.deviceId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${connA.bearerToken}` },
+      });
+      expect(delOther.status).toBe(403);
+
+      // Publish durable event so snapshotSeq > 0, then request after_seq=0 (and > snapshotSeq)
+      env.eventHub.publish("owner", {
+        type: "device.revoked",
+        device_id: "dev_old_dummy",
+      });
+      const zeroSeq = await connectAndHandshake(wsUrl, host, devB, 0, false);
+      expect(zeroSeq.welcome?.type === "auth.welcome" ? zeroSeq.welcome.sync_mode : null).toBe("reset_required");
+      const futureSeq = await connectAndHandshake(wsUrl, host, devB, 9999, false);
+      expect(futureSeq.welcome?.type === "auth.welcome" ? futureSeq.welcome.sync_mode : null).toBe("reset_required");
     } finally {
       env.handle.close();
     }

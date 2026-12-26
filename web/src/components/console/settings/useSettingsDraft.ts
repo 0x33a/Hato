@@ -118,7 +118,7 @@ export function useSettingsDraft(
   const consoleCfg = draft.web?.console ?? {
     enabled: true,
     host: "127.0.0.1",
-    port: 3820,
+    port: 3821,
   };
 
   const setConsoleCfg = (patch: Partial<typeof consoleCfg>) => {

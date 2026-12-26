@@ -56,8 +56,20 @@ interface CachedSendResult {
 const IDEMPOTENCY_TTL_MS = 10 * 60_000;
 const IDEMPOTENCY_MAX_ENTRIES = 500;
 
+function isUniqueConstraintError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: unknown; message?: unknown; cause?: unknown };
+  if (typeof e.code === "string" && e.code.includes("CONSTRAINT_UNIQUE")) return true;
+  if (typeof e.message === "string" && e.message.includes("UNIQUE constraint failed")) return true;
+  return e.cause ? isUniqueConstraintError(e.cause) : false;
+}
+
 export class AppTurnRunner {
   private readonly idempotency = new Map<string, CachedSendResult>();
+  private readonly inFlightSends = new Map<
+    string,
+    Promise<{ accepted: true; message: AppMessage; turnId: string; seq: number }>
+  >();
   private activeTurn: { turnId: string; controller: AbortController; handle?: LiveTurnHandle } | null = null;
 
   constructor(private readonly deps: AppTurnRunnerDeps) {}
@@ -100,21 +112,43 @@ export class AppTurnRunner {
     canonicalUserId: string,
     req: AppSendMessageRequest,
   ): Promise<{ accepted: true; message: AppMessage; turnId: string; seq: number }> {
-    const clientMsgId = (req.client_msg_id ?? "").trim();
+    if (!req || typeof req !== "object" || Array.isArray(req)) {
+      throw new AppApiError(400, "INVALID_REQUEST", "Request body must be a JSON object");
+    }
+    if (typeof req.client_msg_id !== "string") {
+      throw new AppApiError(400, "INVALID_REQUEST", "client_msg_id must be a string");
+    }
+    const clientMsgId = req.client_msg_id.trim();
     if (!clientMsgId) {
-      throw new AppApiError(400, "INVALID_ARGUMENT", "client_msg_id is required");
+      throw new AppApiError(400, "INVALID_REQUEST", "client_msg_id is required");
+    }
+    if (req.text !== undefined && typeof req.text !== "string") {
+      throw new AppApiError(400, "INVALID_REQUEST", "text must be a string");
+    }
+    if (req.media_ids !== undefined && (!Array.isArray(req.media_ids) || req.media_ids.some((id) => typeof id !== "string"))) {
+      throw new AppApiError(400, "INVALID_REQUEST", "media_ids must be an array of strings");
+    }
+    if (req.sticker_id !== undefined && typeof req.sticker_id !== "string") {
+      throw new AppApiError(400, "INVALID_REQUEST", "sticker_id must be a string");
+    }
+    if (req.thread_id !== undefined && typeof req.thread_id !== "string") {
+      throw new AppApiError(400, "INVALID_REQUEST", "thread_id must be a string");
+    }
+    if (req.reply_to_msg_id !== undefined && typeof req.reply_to_msg_id !== "string") {
+      throw new AppApiError(400, "INVALID_REQUEST", "reply_to_msg_id must be a string");
     }
 
     const trimmedText = (req.text ?? "").trim();
-    const mediaIds = Array.isArray(req.media_ids) ? req.media_ids.filter(Boolean) : [];
+    const mediaIds = (req.media_ids ?? []).map((id) => id.trim()).filter(Boolean);
     const stickerId = req.sticker_id?.trim() || "";
 
     if (!trimmedText && mediaIds.length === 0 && !stickerId) {
       throw new AppApiError(400, "EMPTY_MESSAGE", "Message must contain text, media_ids, or sticker_id");
     }
 
+    const idemKey = `${canonicalUserId}:${clientMsgId}`;
     this.pruneIdempotency();
-    const cached = this.idempotency.get(clientMsgId);
+    const cached = this.idempotency.get(idemKey);
     if (cached) {
       return {
         accepted: true,
@@ -122,6 +156,48 @@ export class AppTurnRunner {
         turnId: cached.turnId,
         seq: cached.seq,
       };
+    }
+
+    const inFlight = this.inFlightSends.get(idemKey);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const promise = this.performSendMessage(canonicalUserId, req, idemKey, clientMsgId, trimmedText, mediaIds, stickerId);
+    this.inFlightSends.set(idemKey, promise);
+    try {
+      return await promise;
+    } finally {
+      this.inFlightSends.delete(idemKey);
+    }
+  }
+
+  private async performSendMessage(
+    canonicalUserId: string,
+    req: AppSendMessageRequest,
+    idemKey: string,
+    clientMsgId: string,
+    trimmedText: string,
+    mediaIds: string[],
+    stickerId: string,
+  ): Promise<{ accepted: true; message: AppMessage; turnId: string; seq: number }> {
+    const existingRow = this.deps.repo.findMessageByPlatformId("app", clientMsgId);
+    if (existingRow && existingRow.canonicalUserId === canonicalUserId && existingRow.role === "user") {
+      const existingMsg = toAppMessage(existingRow, {
+        appRepo: this.deps.repo.app,
+        bubbleCfg: this.getBubbleCfg(),
+        clientMsgId,
+        lookupReplyPreview: (id) => this.deps.repo.getRawMessageById(canonicalUserId, id)?.content ?? null,
+      });
+      const seq = this.deps.eventHub.getSeqBounds(canonicalUserId).currentSeq;
+      const turnId = `turn_dup_${clientMsgId.slice(0, 12)}`;
+      this.idempotency.set(idemKey, {
+        message: existingMsg,
+        turnId,
+        seq,
+        expiresAt: Date.now() + IDEMPOTENCY_TTL_MS,
+      });
+      return { accepted: true, message: existingMsg, turnId, seq };
     }
 
     const attachments: InboundAttachment[] = [];
@@ -193,41 +269,84 @@ export class AppTurnRunner {
     }
 
     const now = Date.now();
-    const optimisticMsgId = `msg_app_${now.toString(36)}_${randomBytes(3).toString("hex")}`;
     const turnId = `turn_${randomBytes(6).toString("hex")}`;
 
+    let replyToId: string | null = null;
     let replyTo: AppMessage["reply_to"];
     let replyToText: string | undefined;
     if (req.reply_to_msg_id) {
       const quoted = this.deps.repo.getRawMessageById(canonicalUserId, req.reply_to_msg_id);
       if (quoted) {
+        replyToId = quoted.id;
         replyToText = quoted.content.slice(0, 120);
         replyTo = { msg_id: quoted.id, preview: replyToText };
       }
     }
 
-    const userMessage: AppMessage = {
-      id: optimisticMsgId,
-      client_msg_id: clientMsgId,
-      thread_id: req.thread_id || "main",
-      role: "user",
-      origin_channel: "app",
-      bubbles: trimmedText ? [trimmedText] : [],
-      attachments: appMediaRefs,
-      ...(replyTo ? { reply_to: replyTo } : {}),
-      created_at: now,
-    };
+    // Persist the user message once synchronously so AppOmnichannelProjector emits a single
+    // message.created with the canonical raw_messages.id (bare unit tests without projector fall back below).
+    const beforeSeq = this.deps.eventHub.getSeqBounds(canonicalUserId).currentSeq;
+    let persistedRow;
+    let duplicateRace = false;
+    try {
+      persistedRow = this.deps.repo.appendRawMessage({
+        canonicalUserId,
+        channel: "app",
+        platformMsgId: clientMsgId,
+        replyToId,
+        role: "user",
+        content: trimmedText,
+        attachments,
+        createdAt: now,
+      });
+    } catch (err) {
+      if (!isUniqueConstraintError(err)) throw err;
+      const raceRow = this.deps.repo.findMessageByPlatformId("app", clientMsgId);
+      if (!raceRow || raceRow.canonicalUserId !== canonicalUserId) throw err;
+      persistedRow = raceRow;
+      duplicateRace = true;
+    }
 
-    const ev = this.deps.eventHub.publish(canonicalUserId, {
-      type: "message.created",
-      thread_id: userMessage.thread_id,
-      message: userMessage,
+    const userMessage = toAppMessage(persistedRow, {
+      appRepo: this.deps.repo.app,
+      bubbleCfg: this.getBubbleCfg(),
+      clientMsgId,
+      lookupReplyPreview: (id) => this.deps.repo.getRawMessageById(canonicalUserId, id)?.content ?? null,
     });
+    if (userMessage.attachments.length === 0 && appMediaRefs.length > 0) {
+      userMessage.attachments = appMediaRefs;
+    }
+    if (req.thread_id) {
+      userMessage.thread_id = req.thread_id;
+    }
+    if (replyTo && !userMessage.reply_to) {
+      userMessage.reply_to = replyTo;
+    }
 
-    this.idempotency.set(clientMsgId, {
+    let seq = this.deps.eventHub.getSeqBounds(canonicalUserId).currentSeq;
+    if (duplicateRace) {
+      this.idempotency.set(idemKey, {
+        message: userMessage,
+        turnId,
+        seq,
+        expiresAt: now + IDEMPOTENCY_TTL_MS,
+      });
+      return { accepted: true, message: userMessage, turnId, seq };
+    }
+
+    if (seq === beforeSeq) {
+      const ev = this.deps.eventHub.publish(canonicalUserId, {
+        type: "message.created",
+        thread_id: userMessage.thread_id,
+        message: userMessage,
+      });
+      seq = ev.seq;
+    }
+
+    this.idempotency.set(idemKey, {
       message: userMessage,
       turnId,
-      seq: ev.seq,
+      seq,
       expiresAt: now + IDEMPOTENCY_TTL_MS,
     });
 
@@ -247,13 +366,17 @@ export class AppTurnRunner {
     };
 
     // Run asynchronously so HTTP 202 / WS chat.ack return immediately.
-    void this.executeTurnInBackground(canonicalUserId, batch, modelImages, turnId, userMessage);
+    void this.executeTurnInBackground(canonicalUserId, batch, modelImages, turnId, userMessage).catch(
+      (err) => {
+        logWarn("APP", `background turn execution failed: ${summarizeError(err)}`);
+      },
+    );
 
     return {
       accepted: true,
       message: userMessage,
       turnId,
-      seq: ev.seq,
+      seq,
     };
   }
 
@@ -268,14 +391,6 @@ export class AppTurnRunner {
       try {
         const handled = await this.deps.tryHandleConfirmText(canonicalUserId, batch.combinedText.trim());
         if (handled.handled) {
-          this.deps.repo.appendRawMessage({
-            canonicalUserId,
-            channel: "app",
-            role: "user",
-            content: batch.combinedText.trim(),
-            attachments: batch.attachments,
-            createdAt: batch.firstTimestampMs,
-          });
           if (handled.reply?.trim()) {
             this.deps.repo.appendRawMessage({
               canonicalUserId,
@@ -296,7 +411,7 @@ export class AppTurnRunner {
     const ticketCoordinator = this.deps.getTicketCoordinator?.();
     if (ticketCoordinator) {
       const routed = await ticketCoordinator
-        .tryRouteInboundToTicket(batch)
+        .tryRouteInboundToTicket(batch, { existingReplyMsgId: userMessage.id })
         .catch(() => ({ handledByTicket: false as const }));
       if (routed.handledByTicket) {
         this.deps.getPersonaRuntime().refreshTranscriptFromDb();
@@ -343,6 +458,14 @@ export class AppTurnRunner {
           });
         }
 
+        let liveTurnSettled = false;
+        const emitAbortOnce = () => {
+          if (liveTurnSettled) return;
+          liveTurnSettled = true;
+          if (liveTurn) liveTurn.abort();
+          else this.deps.broadcastEphemeral({ type: "turn.aborted", turn_id: turnId });
+        };
+
         try {
           const committedBubbles: string[] = [];
           const sendPhotoToUser = this.deps.dataDir
@@ -380,14 +503,13 @@ export class AppTurnRunner {
             });
 
           if (output.abortedByStop || controller.signal.aborted) {
-            if (liveTurn) liveTurn.abort();
-            else this.deps.broadcastEphemeral({ type: "turn.aborted", turn_id: turnId });
+            emitAbortOnce();
             return;
           }
 
           const finalBubbles = output.bubbles.filter((b) => b.trim().length > 0);
-          for (let i = committedBubbles.length; i < finalBubbles.length; i++) {
-            const text = finalBubbles[i]!;
+          for (const text of finalBubbles) {
+            const idx = committedBubbles.length;
             committedBubbles.push(text);
             if (liveTurn) {
               liveTurn.commitBubble(text);
@@ -395,7 +517,7 @@ export class AppTurnRunner {
               this.deps.broadcastEphemeral({
                 type: "turn.bubble_commit",
                 turn_id: turnId,
-                bubble_index: i,
+                bubble_index: idx,
                 text,
               });
             }
@@ -419,6 +541,7 @@ export class AppTurnRunner {
             finalMsgId = saved.id;
           }
 
+          liveTurnSettled = true;
           if (liveTurn) {
             liveTurn.finish(finalMsgId);
           } else {
@@ -430,9 +553,9 @@ export class AppTurnRunner {
           }
         } catch (err) {
           if (controller.signal.aborted) {
-            if (liveTurn) liveTurn.abort();
-            else this.deps.broadcastEphemeral({ type: "turn.aborted", turn_id: turnId });
+            emitAbortOnce();
           } else {
+            liveTurnSettled = true;
             const msg = summarizeError(err);
             if (liveTurn) liveTurn.fail(msg, true);
             else {
@@ -445,6 +568,9 @@ export class AppTurnRunner {
             }
           }
         } finally {
+          if (!liveTurnSettled) {
+            emitAbortOnce();
+          }
           if (this.activeTurn?.turnId === turnId) {
             this.activeTurn = null;
           }
@@ -462,21 +588,25 @@ export class AppTurnRunner {
   }
 
   stopTurn(canonicalUserId: string, turnId: string): { ok: boolean; turnId: string; status: string } {
-    if (!this.activeTurn) {
-      return { ok: false, turnId, status: "not_found" };
+    if (this.activeTurn && (turnId === "active" || this.activeTurn.turnId === turnId)) {
+      const stoppedId = this.activeTurn.turnId;
+      this.activeTurn.controller.abort();
+      this.deps.getPersonaRuntime().abortActiveTurn(canonicalUserId);
+      // Do not broadcast turn.aborted here; executeTurnInBackground emits it once via emitAbortOnce().
+      if (this.activeTurn.handle) {
+        this.activeTurn.handle.abort();
+      }
+      return { ok: true, turnId: stoppedId, status: "aborted" };
     }
-    if (turnId !== "active" && this.activeTurn.turnId !== turnId) {
-      return { ok: false, turnId, status: "not_found" };
+    const bridgeTurn = this.deps.liveTurnBridge?.getActiveTurn();
+    if (bridgeTurn && (turnId === "active" || bridgeTurn.turn_id === turnId)) {
+      const aborted = this.deps.getPersonaRuntime().abortActiveTurn(canonicalUserId);
+      if (aborted) {
+        this.deps.liveTurnBridge?.abortActiveTurn(bridgeTurn.turn_id);
+        return { ok: true, turnId: bridgeTurn.turn_id, status: "aborted" };
+      }
     }
-    const stoppedId = this.activeTurn.turnId;
-    this.activeTurn.controller.abort();
-    this.deps.getPersonaRuntime().abortActiveTurn(canonicalUserId);
-    if (this.activeTurn.handle) {
-      this.activeTurn.handle.abort();
-    } else {
-      this.deps.broadcastEphemeral({ type: "turn.aborted", turn_id: stoppedId });
-    }
-    return { ok: true, turnId: stoppedId, status: "aborted" };
+    return { ok: false, turnId, status: "not_found" };
   }
 
   stopAll(): void {

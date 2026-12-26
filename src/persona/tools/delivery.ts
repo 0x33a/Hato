@@ -216,7 +216,7 @@ export function buildDeliveryTools(params: PersonaReadOnlyToolsParams): AgentToo
       name: "send_file",
       label: "Send File",
       description:
-        "Send a local file to the current chat or a target channel (tg / qq). Call when the user requests a file or when delivering a generated artifact. If you provide a caption, do not repeat the same wording in your follow-up chat bubbles.",
+        "Send a local file to the current chat or a target channel (tg / qq / app). Call when the user requests a file or when delivering a generated artifact. If you provide a caption, do not repeat the same wording in your follow-up chat bubbles.",
       parameters: SendFileParams,
       async execute(_toolCallId, input, signal) {
         if (signal?.aborted) {

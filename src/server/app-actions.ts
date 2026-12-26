@@ -9,17 +9,14 @@ import type { HatoRepository } from "../db/repo.js";
 import type { ConfirmActionDetailedResult } from "../gateway/confirmation.js";
 import type { AppBusinessDeps } from "./app-business-routes.js";
 
-const ACTIVE_TICKET_STATUSES = new Set(["queued", "running", "awaiting_confirm", "needs_input"]);
-
 export function buildActiveTasksSnapshot(
   repo: HatoRepository,
   canonicalUserId: string,
 ): { activeTasks: AppTaskCard[]; pendingConfirmations: AppConfirmCard[] } {
-  const rows = repo.listTickets(canonicalUserId, 50);
+  const rows = repo.listAllActiveTickets(canonicalUserId);
   const activeTasks: AppTaskCard[] = [];
   const pendingConfirmations: AppConfirmCard[] = [];
   for (const row of rows) {
-    if (!ACTIVE_TICKET_STATUSES.has(row.status)) continue;
     activeTasks.push(toAppTaskCard(row));
     if (row.status === "awaiting_confirm") {
       const card = toAppConfirmCard(row);
@@ -50,6 +47,10 @@ export async function executeConfirmRespond(params: {
   approved: boolean;
   confirmToken: string;
 }): Promise<{ ok: boolean; outcome: AppConfirmRespondResponse["outcome"]; message: string }> {
+  const ticket = params.business.repo.getTicket(params.ticketId);
+  if (!ticket || ticket.canonicalUserId !== params.canonicalUserId) {
+    return { ok: false, outcome: "failed", message: "Ticket not found" };
+  }
   const handler = params.business.onConfirmActionDetailed;
   if (!handler) {
     return { ok: false, outcome: "failed", message: "Confirmation handler not configured" };
@@ -58,16 +59,8 @@ export async function executeConfirmRespond(params: {
     requireConfirmToken: true,
   });
   const outcome = mapConfirmOutcome(result.outcome);
-  // Only publish confirm.resolved directly when the ticket didn't transition in DB
-  // (e.g. expired/failed); real status transitions are projected by AppOmnichannelProjector.
-  if (outcome === "expired" || outcome === "failed") {
-    params.eventHub.publish(params.canonicalUserId, {
-      type: "confirm.resolved",
-      ticket_id: params.ticketId,
-      outcome,
-      summary: result.message,
-    });
-  }
+  // Real ticket status transitions (approved/cancelled/expired) are projected by
+  // AppOmnichannelProjector; never emit confirm.resolved on invalid token / failed checks.
   return {
     ok: outcome === "approved" || outcome === "cancelled",
     outcome,
@@ -85,6 +78,10 @@ export async function executeTaskAbort(params: {
   canonicalUserId: string;
   ticketId: string;
 }): Promise<{ ok: boolean; outcome?: string; message: string }> {
+  const ticket = params.business.repo.getTicket(params.ticketId);
+  if (!ticket || ticket.canonicalUserId !== params.canonicalUserId) {
+    return { ok: false, outcome: "not_found", message: "Ticket not found" };
+  }
   const handler = params.business.stopTicket;
   if (!handler) {
     return { ok: false, message: "Ticket stop handler not configured" };

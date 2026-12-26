@@ -77,23 +77,10 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
 
     sensitiveFileConfirm: async (input) => {
       if (input.channel === "app") {
-        return deps.confirmationService.requestConfirm({
-          canonicalUserId: input.canonicalUserId,
-          channel: "app",
-          kind: "send_env_file",
-          briefTitle: `确认发送敏感文件: ${basename(input.path)}`,
-          progressNote: "等待主人确认外发敏感 .env 文件",
-          promptText: `请求外发敏感凭据文件：${input.path}（目标通道：Hato App）。请确认是否允许发送该 .env 文件。`,
-          payload: {
-            kind: "send_env_file",
-            channel: "app",
-            strictChannel: true,
-            path: input.path,
-            caption: input.caption,
-            text: input.text,
-          },
-          returnMessage: `目标文件 ${basename(input.path)} 属于敏感 .env 凭据文件，已发送二次确认请求，需主人显式确认后才会发出。`,
-        });
+        return {
+          ok: false,
+          message: `出于安全策略，Hato App 通道不支持直接外发敏感 .env 文件（${basename(input.path)}）。请通过 SSH / 运维终端在服务器上安全查看或下载。`,
+        };
       }
       const strictTarget = deps.resolveStrictOutboundTarget(input.channel);
       if (!strictTarget) {
@@ -419,14 +406,16 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
 
     sendFile: async ({ channel, strictChannel, path, caption, signal }) => {
       if (channel === "app") {
+        const ownerUid = deps.getConfig().owner.canonical_user_id;
         deps.repo.appendRawMessage({
-          canonicalUserId: deps.getConfig().owner.canonical_user_id,
+          canonicalUserId: ownerUid,
           channel: "app",
           role: "assistant",
           content: caption?.trim() || "",
           attachments: [buildLocalAttachment(path, caption)],
           createdAt: Date.now(),
         });
+        deps.narrationSentFilesByTarget.get(`app:${ownerUid}`)?.add(resolve(path));
         deps.getPersonaRuntime().refreshTranscriptFromDb();
         return {
           ok: true,
@@ -471,6 +460,9 @@ export function createPersonaToolHost(deps: PersonaToolHostFactoryDeps): Persona
             ...(attachments ? { attachments } : {}),
             createdAt: Date.now(),
           });
+          if (filePath) {
+            deps.narrationSentFilesByTarget.get(`app:${canonicalUserId}`)?.add(resolve(filePath));
+          }
           deps.getPersonaRuntime().refreshTranscriptFromDb();
         }
         return {
