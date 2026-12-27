@@ -72,21 +72,21 @@ jobs:
             gh release download nightly -p SHA256SUMS -O release/SHA256SUMS.existing --clobber 2>/dev/null || true
             if [ -f release/SHA256SUMS.existing ]; then
               python3 -c '
-import pathlib, sys
-def parse(p):
-    out = {}
-    for line in pathlib.Path(p).read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        parts = line.split(None, 1)
-        if len(parts) == 2:
-            out[parts[1].lstrip("*")] = line
-    return out
-merged = parse(sys.argv[1])
-merged.update(parse(sys.argv[2]))
-pathlib.Path(sys.argv[2]).write_text("\n".join(merged[k] for k in sorted(merged)) + "\n", encoding="utf-8")
-' release/SHA256SUMS.existing release/SHA256SUMS
+          import pathlib, sys
+          def parse(p):
+              out = {}
+              for line in pathlib.Path(p).read_text(encoding="utf-8").splitlines():
+                  line = line.strip()
+                  if not line:
+                      continue
+                  parts = line.split(None, 1)
+                  if len(parts) == 2:
+                      out[parts[1].lstrip("*")] = line
+              return out
+          merged = parse(sys.argv[1])
+          merged.update(parse(sys.argv[2]))
+          pathlib.Path(sys.argv[2]).write_text("\n".join(merged[k] for k in sorted(merged)) + "\n", encoding="utf-8")
+          ' release/SHA256SUMS.existing release/SHA256SUMS
               rm -f release/SHA256SUMS.existing
             fi
             gh release upload nightly \
