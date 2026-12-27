@@ -117,6 +117,7 @@ export class HatoToolsHttpMcpServer {
   private coreToolsOnly: boolean;
   private turnSink: HatoToolsTurnSink | null = null;
   private callSeq = 0;
+  private handshakeSeq = 0;
 
   constructor(private readonly options: HatoToolsHttpMcpServerOptions) {
     this.coreToolsOnly = options.coreToolsOnly ?? true;
@@ -156,6 +157,26 @@ export class HatoToolsHttpMcpServer {
 
   setCoreToolsOnly(value: boolean): void {
     this.coreToolsOnly = value;
+  }
+
+  getHandshakeSeq(): number {
+    return this.handshakeSeq;
+  }
+
+  getActiveTransportCount(): number {
+    return this.transports.size;
+  }
+
+  async closeTransports(): Promise<void> {
+    const entries = [...this.transports.values()];
+    this.transports.clear();
+    for (const transport of entries) {
+      try {
+        await transport.close();
+      } catch {
+        // ignore
+      }
+    }
   }
 
   getAcpMcpServerSpec(): McpServer {
@@ -220,6 +241,7 @@ export class HatoToolsHttpMcpServer {
       sessionIdGenerator: () => randomUUID(),
       enableJsonResponse: true,
       onsessioninitialized: (newSid) => {
+        this.handshakeSeq += 1;
         this.transports.set(newSid, transport);
       },
       onsessionclosed: (closedSid) => {
@@ -401,14 +423,7 @@ export class HatoToolsHttpMcpServer {
 
   async close(): Promise<void> {
     this.abortInFlightTools(new Error("MCP server closed"));
-    for (const transport of this.transports.values()) {
-      try {
-        await transport.close();
-      } catch {
-        // ignore
-      }
-    }
-    this.transports.clear();
+    await this.closeTransports();
     try {
       this.server.stop(true);
     } catch {

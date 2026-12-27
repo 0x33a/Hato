@@ -11,7 +11,11 @@ import type { MemoryRecallItem, MemoryStore } from "../src/memory/store.js";
 import type { AcpPromptBlock, AcpPromptOutcome, PersonaAcpSession } from "../src/persona/agy/acp-session.js";
 import { AgyExternalContextSyncer } from "../src/persona/agy/external-context-syncer.js";
 import type { HatoToolsHttpMcpServer } from "../src/persona/agy/mcp-server.js";
-import { narrateAgyBackgroundEvent, type AgyNarratorDeps } from "../src/persona/agy/narrator.js";
+import {
+  narrateAgyBackgroundEvent,
+  type AgyComplianceFailureInfo,
+  type AgyNarratorDeps,
+} from "../src/persona/agy/narrator.js";
 import { narratePersonaBackgroundEvent, type BackgroundNarratorDeps } from "../src/persona/background-narrator.js";
 import { buildRecentSessionsContextBlock } from "../src/persona/context.js";
 import { createDefaultHatoConfig } from "../src/setup/presets.js";
@@ -97,8 +101,12 @@ function createMockAgyDeps(params: {
   memoryStore: MemoryStore | null;
   prompts: string[];
   outcomeQueue?: Array<Partial<AcpPromptOutcome>>;
+  suppressAutoReply?: boolean;
 }) {
   let sessionId: string | null = null;
+  let closeCalls = 0;
+  let complianceSuccessCalls = 0;
+  const complianceFailureCalls: AgyComplianceFailureInfo[] = [];
   let currentTurnSink: {
     onReply?: (text: string) => unknown;
     onNoReply?: () => void;
@@ -116,6 +124,10 @@ function createMockAgyDeps(params: {
       if (!sessionId) {
         sessionId = "sess_agy_1";
       }
+    },
+    close: async () => {
+      sessionId = null;
+      closeCalls += 1;
     },
     sendPrompt: async (blocks: AcpPromptBlock[]) => {
       const text = blocks
@@ -139,10 +151,15 @@ function createMockAgyDeps(params: {
         },
         supersededBySteer: false,
         timedOut: next?.timedOut ?? false,
-        deniedBuiltinTools: [],
+        deniedBuiltinTools: next?.deniedBuiltinTools ?? [],
         error: next?.error,
       };
-      if (!outcome.timedOut && !outcome.error && outcome.stopReason !== "cancelled") {
+      if (
+        !params.suppressAutoReply &&
+        !outcome.timedOut &&
+        !outcome.error &&
+        outcome.stopReason !== "cancelled"
+      ) {
         currentTurnSink?.onReply?.("好呀，脖子好点了吗？");
       }
       return outcome;
@@ -175,12 +192,21 @@ function createMockAgyDeps(params: {
     collectExternalContextBlock: () => null,
     splitAgyReplyText: (text) => (text.trim() ? [text.trim()] : []),
     flushPendingToolSyncIfIdle: () => {},
+    onComplianceSuccess: () => {
+      complianceSuccessCalls += 1;
+    },
+    onComplianceFailure: (info) => {
+      complianceFailureCalls.push(info);
+    },
   };
 
   return {
     deps,
     sessionInjectedMemoryIds,
     sessionInjectedSessionIds,
+    getCloseCalls: () => closeCalls,
+    getComplianceSuccessCalls: () => complianceSuccessCalls,
+    getComplianceFailureCalls: () => complianceFailureCalls,
     resetSession: () => {
       sessionId = null;
       sessionInjectedMemoryIds.clear();
@@ -412,6 +438,7 @@ describe("proactive-care context pre-injection", () => {
         includeRecentSessions: true,
       });
       expect(first).toEqual([]);
+      expect(mock.getCloseCalls()).toBe(1);
       expect(prompts[0]).toContain("<compaction_summary>");
       expect(prompts[0]).toContain("工作记忆摘要：用户昨晚落枕。");
       expect(prompts[0]).toContain("<recent_sessions>");
@@ -547,6 +574,83 @@ describe("proactive-care context pre-injection", () => {
       expect(memory.recallCalls.length).toBe(callsBefore);
       expect(prompts[2]).not.toContain("<recent_sessions>");
       expect(prompts[2]).not.toContain("<recalled_memories>");
+    });
+  });
+
+  test("narrateAgyBackgroundEvent closes ACP session on nudge timeout and reports compliance outcomes", async () => {
+    await withTempRepo(async ({ repo }) => {
+      // 1. Nudge timeout closes ACP session and reports compliance failure
+      const prompts1: string[] = [];
+      const mockTimeout = createMockAgyDeps({
+        repo,
+        memoryStore: null,
+        prompts: prompts1,
+        suppressAutoReply: true,
+        outcomeQueue: [
+          { stopReason: "end_turn" }, // initial turn drops reply/no_reply -> triggers nudge
+          { timedOut: true }, // nudge times out
+        ],
+      });
+      const out1 = await narrateAgyBackgroundEvent(mockTimeout.deps, {
+        canonicalUserId: "u1",
+        channel: "tg",
+        eventSummary: "[主动关怀 ol_timeout] 超时测试",
+        promptInstruction: "主动关怀超时",
+        fallbackToSummary: false,
+        persistEvent: false,
+      });
+      expect(out1).toEqual([]);
+      expect(mockTimeout.getCloseCalls()).toBe(1);
+      expect(mockTimeout.getComplianceFailureCalls()).toEqual([
+        { source: "narration", toolCallCount: 0, deniedBuiltinCount: 0 },
+      ]);
+      expect(mockTimeout.getComplianceSuccessCalls()).toBe(0);
+
+      // 2. Both initial turn and nudge drop reply/no_reply -> reports compliance failure without closing
+      const prompts2: string[] = [];
+      const mockDrop = createMockAgyDeps({
+        repo,
+        memoryStore: null,
+        prompts: prompts2,
+        suppressAutoReply: true,
+        outcomeQueue: [
+          { stopReason: "end_turn" },
+          { stopReason: "end_turn" },
+        ],
+      });
+      const out2 = await narrateAgyBackgroundEvent(mockDrop.deps, {
+        canonicalUserId: "u1",
+        channel: "tg",
+        eventSummary: "[主动关怀 ol_drop] 漏发测试",
+        promptInstruction: "主动关怀漏发",
+        fallbackToSummary: false,
+        persistEvent: false,
+      });
+      expect(out2).toEqual([]);
+      expect(mockDrop.getCloseCalls()).toBe(0);
+      expect(mockDrop.getComplianceFailureCalls()).toEqual([
+        { source: "narration", toolCallCount: 0, deniedBuiltinCount: 0 },
+      ]);
+      expect(mockDrop.getComplianceSuccessCalls()).toBe(0);
+
+      // 3. Normal reply reports compliance success
+      const prompts3: string[] = [];
+      const mockOk = createMockAgyDeps({
+        repo,
+        memoryStore: null,
+        prompts: prompts3,
+      });
+      const out3 = await narrateAgyBackgroundEvent(mockOk.deps, {
+        canonicalUserId: "u1",
+        channel: "tg",
+        eventSummary: "[主动关怀 ol_ok] 正常测试",
+        promptInstruction: "主动关怀正常",
+        fallbackToSummary: false,
+        persistEvent: false,
+      });
+      expect(out3).toEqual(["好呀，脖子好点了吗？"]);
+      expect(mockOk.getComplianceSuccessCalls()).toBe(1);
+      expect(mockOk.getComplianceFailureCalls()).toEqual([]);
     });
   });
 });

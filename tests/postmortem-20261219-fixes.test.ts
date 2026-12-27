@@ -601,6 +601,7 @@ rl.on("line", async (line) => {
   }
   if (msg.method === "session/new") {
     mcpSpec = msg.params?.mcpServers?.[0] ?? null;
+    await ensureMcp();
     send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "pm_sess_1", configOptions: [] } });
     return;
   }

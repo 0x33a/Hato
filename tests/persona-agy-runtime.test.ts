@@ -669,7 +669,7 @@ describe("AgyPersonaRuntime end-to-end with mock ACP agent", () => {
       scriptPath,
       `
 import { createInterface } from "node:readline";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Client } from ${JSON.stringify(sdkClientPath)};
 import { StreamableHTTPClientTransport } from ${JSON.stringify(sdkHttpPath)};
 
@@ -680,6 +680,7 @@ let mcpSpec: { url: string; headers?: Array<{ name: string; value: string }> } |
 let sessionCounter = 0;
 let cancelled = false;
 let mcpClient: Client | null = null;
+let mcpConnectPromise: Promise<void> | null = null;
 let nextReqId = 1000;
 const pendingRpcResponses = new Map<number, (msg: any) => void>();
 
@@ -690,14 +691,31 @@ function waitForRpcResponse(id: number): Promise<any> {
 }
 
 async function ensureMcp() {
-  if (mcpClient || !mcpSpec) return;
-  const headers: Record<string, string> = {};
-  for (const h of mcpSpec.headers ?? []) headers[h.name] = h.value;
-  const transport = new StreamableHTTPClientTransport(new URL(mcpSpec.url), {
-    requestInit: { headers },
-  });
-  mcpClient = new Client({ name: "mock-acp", version: "1.0.0" });
-  await mcpClient.connect(transport);
+  if (!mcpSpec) return;
+  if (!mcpConnectPromise) {
+    mcpConnectPromise = (async () => {
+      const headers: Record<string, string> = {};
+      for (const h of mcpSpec!.headers ?? []) headers[h.name] = h.value;
+      const transport = new StreamableHTTPClientTransport(new URL(mcpSpec!.url), {
+        requestInit: { headers },
+      });
+      const client = new Client({ name: "mock-acp", version: "1.0.0" });
+      await client.connect(transport);
+      mcpClient = client;
+    })().catch((err) => {
+      mcpConnectPromise = null;
+      throw err;
+    });
+  }
+  await mcpConnectPromise;
+}
+
+function recordSessionEvent(method: string, sid: string | null) {
+  if (!seenPromptsPath) return;
+  const logPath = seenPromptsPath + ".sessions.json";
+  const prev = existsSync(logPath) ? JSON.parse(readFileSync(logPath, "utf8")) : [];
+  prev.push({ method, sid, pid: process.pid });
+  writeFileSync(logPath, JSON.stringify(prev), "utf8");
 }
 
 function send(obj: unknown) {
@@ -733,7 +751,18 @@ rl.on("line", async (line) => {
       while (existsSync(seenPromptsPath + ".hold-init")) await Bun.sleep(5);
     }
     mcpSpec = msg.params?.mcpServers?.[0] ?? null;
+    let skipMcp = false;
+    if (seenPromptsPath && existsSync(seenPromptsPath + ".skip-mcp-always")) {
+      skipMcp = true;
+    } else if (seenPromptsPath && existsSync(seenPromptsPath + ".skip-mcp-once")) {
+      rmSync(seenPromptsPath + ".skip-mcp-once", { force: true });
+      skipMcp = true;
+    }
+    if (!skipMcp) {
+      await ensureMcp();
+    }
     const sid = "mock_sess_" + (++sessionCounter);
+    recordSessionEvent("session/new", sid);
     send({
       jsonrpc: "2.0",
       id: msg.id,
@@ -746,6 +775,11 @@ rl.on("line", async (line) => {
   }
   if (msg.method === "session/load") {
     mcpSpec = msg.params?.mcpServers?.[0] ?? null;
+    const skipLoadMcp = seenPromptsPath && existsSync(seenPromptsPath + ".skip-mcp-load");
+    if (!skipLoadMcp) {
+      await ensureMcp();
+    }
+    recordSessionEvent("session/load", msg.params?.sessionId ?? null);
     send({
       jsonrpc: "2.0",
       id: msg.id,
@@ -940,7 +974,7 @@ rl.on("line", async (line) => {
       return;
     }
 
-    if (text.includes("ALWAYS_DROP_REPLY")) {
+    if (text.replace(/<external_context_updates>[\\s\\S]*?<\\/external_context_updates>/g, "").includes("ALWAYS_DROP_REPLY")) {
       send({
         jsonrpc: "2.0",
         id: msg.id,
@@ -986,7 +1020,14 @@ rl.on("line", async (line) => {
     return scriptPath;
   }
 
-  function makeRuntime(steerDebounceMs?: number, opts?: { useAcpLogFile?: boolean }) {
+  function makeRuntime(
+    steerDebounceMs?: number,
+    opts?: {
+      useAcpLogFile?: boolean;
+      mcpHandshakeRetryDelayMs?: number;
+      initialSessionId?: string;
+    },
+  ) {
     const tempDir = makeTempDir();
     const hatoTomlPath = join(tempDir, "hato.toml");
     const modelsTomlPath = join(tempDir, "models.toml");
@@ -1033,6 +1074,9 @@ hindsight_llm = "faux-provider/faux-persona-1"
     let hatoConfig = loadHatoConfig(hatoTomlPath);
     const dbHandle = openDatabase(sqlitePath);
     const repo = new HatoRepository(dbHandle.db);
+    if (opts?.initialSessionId) {
+      repo.setRuntimeSetting("persona_agy_session_id", { sessionId: opts.initialSessionId });
+    }
     const modelRegistry = new ModelRegistry(modelsTomlPath, {
       extraProviders: [faux.provider],
     });
@@ -1052,6 +1096,7 @@ hindsight_llm = "faux-provider/faux-persona-1"
         workspaceDir: join(tempDir, "agy-ws"),
         extraAcpArgs: [mockAcpPath],
         acpLogFilePath: acpLogPath,
+        mcpHandshakeRetryDelayMs: opts?.mcpHandshakeRetryDelayMs,
       },
     );
 
@@ -1755,5 +1800,168 @@ hindsight_llm = "faux-provider/faux-persona-1"
     const allowed: string[] = JSON.parse(new TextDecoder().decode(proc.stdout));
     expect(allowed).toContain(realpathSync(userSkillsDir));
     expect(allowed).toContain(realpathSync(join(userSkillsDir, "demo-skill")));
+  });
+
+  test("verifies hato_tools MCP handshake on session/new and session/load with retry and fail-fast", async () => {
+    // 1. First session/new skips MCP handshake -> closes, respawns, retries session/new, and succeeds
+    const r1 = makeRuntime(undefined, { mcpHandshakeRetryDelayMs: 10 });
+    try {
+      writeFileSync(r1.seenPromptsPath + ".skip-mcp-once", "", "utf8");
+      const bubbles: string[] = [];
+      const out = await r1.runtime.handleUserBatch(makeBatch("你好", "m-mcp-retry-1"), [], {
+        sendBubblesToUser: async (b) => {
+          bubbles.push(...b);
+        },
+      });
+      expect(out.silent).toBe(false);
+      expect(bubbles.length).toBeGreaterThan(0);
+      const sessions: Array<{ method: string; sid: string; pid: number }> = JSON.parse(
+        readFileSync(r1.seenPromptsPath + ".sessions.json", "utf8"),
+      );
+      expect(sessions.length).toBe(2);
+      expect(sessions[0]!.method).toBe("session/new");
+      expect(sessions[1]!.method).toBe("session/new");
+      expect(sessions[1]!.pid).not.toBe(sessions[0]!.pid);
+      expect(
+        r1.repo.getRuntimeSetting<{ sessionId?: string | null }>("persona_agy_session_id")?.sessionId,
+      ).toBe(sessions[1]!.sid);
+    } finally {
+      await r1.close();
+    }
+
+    // 2. Both session/new attempts skip MCP handshake -> throws, clears sessionId, sends zero prompts
+    const r2 = makeRuntime(undefined, { mcpHandshakeRetryDelayMs: 10 });
+    try {
+      writeFileSync(r2.seenPromptsPath + ".skip-mcp-always", "", "utf8");
+      await expect(
+        r2.runtime.handleUserBatch(makeBatch("你好", "m-mcp-fail-1"), [], {
+          sendBubblesToUser: async () => {},
+        }),
+      ).rejects.toThrow(/without hato_tools MCP handshake/);
+      expect(
+        r2.repo.getRuntimeSetting<{ sessionId?: string | null }>("persona_agy_session_id")?.sessionId,
+      ).toBeNull();
+      expect(existsSync(r2.seenPromptsPath)).toBe(false);
+      const sessions: Array<{ method: string; sid: string; pid: number }> = JSON.parse(
+        readFileSync(r2.seenPromptsPath + ".sessions.json", "utf8"),
+      );
+      expect(sessions.length).toBe(2);
+      expect(sessions[1]!.pid).not.toBe(sessions[0]!.pid);
+    } finally {
+      await r2.close();
+    }
+
+    // 3. Persisted sessionId whose session/load skips MCP handshake -> discards, respawns, succeeds via session/new
+    const r3 = makeRuntime(undefined, {
+      mcpHandshakeRetryDelayMs: 10,
+      initialSessionId: "stale_sess_no_mcp",
+    });
+    try {
+      writeFileSync(r3.seenPromptsPath + ".skip-mcp-load", "", "utf8");
+      const bubbles: string[] = [];
+      const out = await r3.runtime.handleUserBatch(makeBatch("你好", "m-mcp-load-1"), [], {
+        sendBubblesToUser: async (b) => {
+          bubbles.push(...b);
+        },
+      });
+      expect(out.silent).toBe(false);
+      expect(bubbles.length).toBeGreaterThan(0);
+      const sessions: Array<{ method: string; sid: string; pid: number }> = JSON.parse(
+        readFileSync(r3.seenPromptsPath + ".sessions.json", "utf8"),
+      );
+      expect(sessions.length).toBe(2);
+      expect(sessions[0]!.method).toBe("session/load");
+      expect(sessions[0]!.sid).toBe("stale_sess_no_mcp");
+      expect(sessions[1]!.method).toBe("session/new");
+      expect(sessions[1]!.pid).not.toBe(sessions[0]!.pid);
+      expect(
+        r3.repo.getRuntimeSetting<{ sessionId?: string | null }>("persona_agy_session_id")?.sessionId,
+      ).toBe(sessions[1]!.sid);
+    } finally {
+      await r3.close();
+    }
+  });
+
+  test("auto-resets poisoned ACP session after consecutive compliance failures while preserving recent context", async () => {
+    const { runtime, repo, seenPromptsPath, close } = makeRuntime(undefined, {
+      mcpHandshakeRetryDelayMs: 10,
+    });
+    try {
+      // 1. Normal turn succeeds -> record initial pid & sid
+      await runtime.handleUserBatch(makeBatch("第一句正常对话", "m-comp-1"), [], {
+        sendBubblesToUser: async () => {},
+      });
+      const sessions1: Array<{ method: string; sid: string; pid: number }> = JSON.parse(
+        readFileSync(seenPromptsPath + ".sessions.json", "utf8"),
+      );
+      expect(sessions1.length).toBe(1);
+      const initialPid = sessions1[0]!.pid;
+      const initialSid = sessions1[0]!.sid;
+      expect(
+        repo.getRuntimeSetting<{ sessionId?: string | null }>("persona_agy_session_id")?.sessionId,
+      ).toBe(initialSid);
+
+      // 2. Single compliance failure -> fallback notice sent, session NOT reset
+      const bubblesFail1: string[] = [];
+      await runtime.handleUserBatch(makeBatch("ALWAYS_DROP_REPLY", "m-comp-2"), [], {
+        sendBubblesToUser: async (b) => {
+          bubblesFail1.push(...b);
+        },
+      });
+      expect(bubblesFail1[0]).toContain("未能正常发出");
+      expect(
+        repo.getRuntimeSetting<{ sessionId?: string | null }>("persona_agy_session_id")?.sessionId,
+      ).toBe(initialSid);
+
+      // 3. Normal turn resets counter -> another single failure still does NOT reset
+      await runtime.handleUserBatch(makeBatch("恢复正常一下", "m-comp-3"), [], {
+        sendBubblesToUser: async () => {},
+      });
+      await runtime.handleUserBatch(makeBatch("ALWAYS_DROP_REPLY", "m-comp-4"), [], {
+        sendBubblesToUser: async () => {},
+      });
+      expect(
+        repo.getRuntimeSetting<{ sessionId?: string | null }>("persona_agy_session_id")?.sessionId,
+      ).toBe(initialSid);
+
+      // 4. Second consecutive failure (via narration drop) -> auto-resets session
+      const narrOut = await runtime.narrateBackgroundEvent({
+        canonicalUserId: "owner",
+        channel: "qq",
+        eventSummary: "连续失败播报",
+        promptInstruction: "ALWAYS_DROP_REPLY",
+        persistEvent: false,
+      });
+      expect(narrOut).toEqual([]);
+      expect(
+        repo.getRuntimeSetting<{ sessionId?: string | null }>("persona_agy_session_id")?.sessionId,
+      ).toBeNull();
+
+      // 5. Next normal turn respawns fresh ACP process, succeeds, and includes external_context_updates
+      const bubblesRecovered: string[] = [];
+      const outRecovered = await runtime.handleUserBatch(makeBatch("重启后你好", "m-comp-5"), [], {
+        sendBubblesToUser: async (b) => {
+          bubblesRecovered.push(...b);
+        },
+      });
+      expect(outRecovered.silent).toBe(false);
+      expect(bubblesRecovered.length).toBeGreaterThan(0);
+
+      const sessionsAfter: Array<{ method: string; sid: string; pid: number }> = JSON.parse(
+        readFileSync(seenPromptsPath + ".sessions.json", "utf8"),
+      );
+      expect(sessionsAfter.length).toBe(2);
+      expect(sessionsAfter[1]!.pid).not.toBe(initialPid);
+      expect(
+        repo.getRuntimeSetting<{ sessionId?: string | null }>("persona_agy_session_id")?.sessionId,
+      ).toBe(sessionsAfter[1]!.sid);
+
+      const prompts: string[] = JSON.parse(readFileSync(seenPromptsPath, "utf8"));
+      const recoveryPrompt = prompts[prompts.length - 1] ?? "";
+      expect(recoveryPrompt).toContain("<external_context_updates>");
+      expect(recoveryPrompt).toContain("恢复正常一下");
+    } finally {
+      await close();
+    }
   });
 });

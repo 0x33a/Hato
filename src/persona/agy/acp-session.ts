@@ -13,6 +13,7 @@ import {
   type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
 import { resolveSystemHomeDir } from "../../config/paths.js";
+import { abortableSleep } from "../../utils/llm-retry.js";
 import { terminateProcessTree } from "../../utils/process-tree.js";
 import { logWarn, summarizeError } from "../../utils/logger.js";
 import { HATO_VERSION } from "../../version.js";
@@ -70,7 +71,7 @@ export interface PersonaAcpSessionOptions {
   allowBuiltinTools: boolean;
   allowedReadonlyPaths?: string[];
   initialSessionId?: string | null;
-  onSessionId?: (sessionId: string) => void;
+  onSessionId?: (sessionId: string | null) => void;
   spawnProcess?: typeof spawn;
   extraArgs?: string[];
   getProxyEnv?: () => Record<string, string>;
@@ -78,7 +79,14 @@ export interface PersonaAcpSessionOptions {
   acpLogFilePath?: string;
   onModelGenerationActivity?: () => void;
   getAllowedHatoToolNames?: () => ReadonlySet<string>;
+  getMcpHandshakeSeq?: () => number;
+  onProcessClosed?: () => Promise<void> | void;
+  mcpHandshakeRetryDelayMs?: number;
 }
+
+const ACP_MCP_HANDSHAKE_MAX_ATTEMPTS = 2;
+const DEFAULT_ACP_MCP_HANDSHAKE_RETRY_DELAY_MS = 1_500;
+const ERR_ACP_MISSING_MCP_HANDSHAKE = "ACP session/new completed without hato_tools MCP handshake";
 
 function extractSessionUpdateErrorMessage(update: Record<string, unknown>): string | null {
   if (typeof update.error === "string" && update.error.trim()) {
@@ -163,6 +171,7 @@ export class PersonaAcpSession {
   private lastConfigOptions: SessionConfigOption[] | null = null;
   private prefsDirty = false;
   private needsRespawn = false;
+  private spawnMcpHandshakeSeq = 0;
 
   constructor(private readonly options: PersonaAcpSessionOptions) {
     this.persistedSessionId = options.initialSessionId ?? null;
@@ -238,6 +247,7 @@ export class PersonaAcpSession {
   }
 
   private spawnAndConnect(): void {
+    this.spawnMcpHandshakeSeq = this.options.getMcpHandshakeSeq?.() ?? 0;
     const args = this.options.extraArgs
       ? [...this.options.extraArgs]
       : [
@@ -262,6 +272,7 @@ export class PersonaAcpSession {
         this.activeSessionId = null;
         this.acpLogPath = null;
         this.stderrBuffer = "";
+        void this.options.onProcessClosed?.();
       }
     });
 
@@ -437,16 +448,7 @@ export class PersonaAcpSession {
     await this.applySessionPreferences(this.activeSessionId, this.lastConfigOptions, signal);
   }
 
-  async ensureSession(mcpServers: McpServer[], signal?: AbortSignal): Promise<string> {
-    signal?.throwIfAborted();
-    if (this.needsRespawn) {
-      this.needsRespawn = false;
-      if (this.child || this.connection) {
-        await this.close();
-      }
-      signal?.throwIfAborted();
-    }
-    const cancel = { cancellationSignal: signal, stopWaitingOnCancel: true };
+  private async ensureInitialized(signal?: AbortSignal): Promise<ClientConnection> {
     if (!this.isAlive) {
       this.spawnAndConnect();
     }
@@ -474,6 +476,45 @@ export class PersonaAcpSession {
         clearTimeout(timer);
       }
     }
+    return conn;
+  }
+
+  private isMcpHandshakeVerified(mcpServers: McpServer[]): boolean {
+    if (mcpServers.length === 0 || !this.options.getMcpHandshakeSeq) {
+      return true;
+    }
+    return this.options.getMcpHandshakeSeq() > this.spawnMcpHandshakeSeq;
+  }
+
+  private clearPersistedSessionId(): void {
+    this.persistedSessionId = null;
+    this.options.onSessionId?.(null);
+  }
+
+  private async activateSession(
+    sessionId: string,
+    configOptions: SessionConfigOption[] | undefined,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    this.persistedSessionId = sessionId;
+    await this.applySessionPreferences(sessionId, configOptions, signal);
+    signal?.throwIfAborted();
+    this.activeSessionId = sessionId;
+    this.options.onSessionId?.(this.activeSessionId);
+    return this.activeSessionId;
+  }
+
+  async ensureSession(mcpServers: McpServer[], signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
+    if (this.needsRespawn) {
+      this.needsRespawn = false;
+      if (this.child || this.connection) {
+        await this.close();
+      }
+      signal?.throwIfAborted();
+    }
+    const cancel = { cancellationSignal: signal, stopWaitingOnCancel: true };
+    let conn = await this.ensureInitialized(signal);
 
     if (this.activeSessionId) {
       if (this.prefsDirty && this.lastConfigOptions && this.lastConfigOptions.length > 0) {
@@ -483,46 +524,70 @@ export class PersonaAcpSession {
     }
 
     if (this.persistedSessionId) {
+      const persistedId = this.persistedSessionId;
       try {
         const loaded = await conn.agent.request(AGENT_METHODS.session_load, {
-          sessionId: this.persistedSessionId,
+          sessionId: persistedId,
           cwd: this.options.workspaceDir,
           mcpServers,
         }, cancel);
-        const sessionId = this.persistedSessionId;
-        await this.applySessionPreferences(
-          sessionId,
-          loaded.configOptions ?? undefined,
-          signal,
-        );
         signal?.throwIfAborted();
-        this.activeSessionId = sessionId;
-        this.options.onSessionId?.(this.activeSessionId);
-        return this.activeSessionId;
+        if (!this.isMcpHandshakeVerified(mcpServers)) {
+          logWarn(
+            "PERSONA",
+            `ACP session/load for ${persistedId} completed without hato_tools MCP handshake (configOptions=${loaded.configOptions?.length ?? 0}); closing process and creating new session`,
+          );
+          this.clearPersistedSessionId();
+          await this.close();
+        } else {
+          return await this.activateSession(
+            persistedId,
+            loaded.configOptions ?? undefined,
+            signal,
+          );
+        }
       } catch (err) {
         signal?.throwIfAborted();
         logWarn(
           "PERSONA",
-          `ACP session/load failed for ${this.persistedSessionId}, creating new session: ${summarizeError(err)}`,
+          `ACP session/load failed for ${persistedId}, creating new session: ${summarizeError(err)}`,
         );
-        this.persistedSessionId = null;
+        this.clearPersistedSessionId();
       }
     }
 
-    const created = await conn.agent.request(AGENT_METHODS.session_new, {
-      cwd: this.options.workspaceDir,
-      mcpServers,
-    }, cancel);
-    this.persistedSessionId = created.sessionId;
-    await this.applySessionPreferences(
-      created.sessionId,
-      created.configOptions ?? undefined,
-      signal,
-    );
-    signal?.throwIfAborted();
-    this.activeSessionId = created.sessionId;
-    this.options.onSessionId?.(this.activeSessionId);
-    return this.activeSessionId;
+    for (let attempt = 1; attempt <= ACP_MCP_HANDSHAKE_MAX_ATTEMPTS; attempt += 1) {
+      signal?.throwIfAborted();
+      conn = await this.ensureInitialized(signal);
+      const created = await conn.agent.request(AGENT_METHODS.session_new, {
+        cwd: this.options.workspaceDir,
+        mcpServers,
+      }, cancel);
+      signal?.throwIfAborted();
+      if (!this.isMcpHandshakeVerified(mcpServers)) {
+        logWarn(
+          "PERSONA",
+          `ACP session/new (${created.sessionId}) completed without hato_tools MCP handshake (configOptions=${created.configOptions?.length ?? 0}, attempt=${attempt}/${ACP_MCP_HANDSHAKE_MAX_ATTEMPTS}); closing ACP process`,
+        );
+        await this.close();
+        if (attempt < ACP_MCP_HANDSHAKE_MAX_ATTEMPTS) {
+          await abortableSleep(
+            this.options.mcpHandshakeRetryDelayMs ?? DEFAULT_ACP_MCP_HANDSHAKE_RETRY_DELAY_MS,
+            signal,
+          );
+          continue;
+        }
+        this.clearPersistedSessionId();
+        throw new Error(ERR_ACP_MISSING_MCP_HANDSHAKE);
+      }
+      return await this.activateSession(
+        created.sessionId,
+        created.configOptions ?? undefined,
+        signal,
+      );
+    }
+
+    throw new Error(ERR_ACP_MISSING_MCP_HANDSHAKE);
   }
 
   private resolveAcpLogPath(): string | null {
@@ -731,6 +796,11 @@ export class PersonaAcpSession {
         postKillWaitMs: 300,
         unrefTimers: true,
       }).done;
+    }
+    try {
+      await this.options.onProcessClosed?.();
+    } catch {
+      // ignore
     }
   }
 }

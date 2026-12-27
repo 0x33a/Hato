@@ -106,6 +106,12 @@ export function recordAgyTurnTraceMetrics(
   return { latencyMs, ttftMs, cacheHitRate, tps };
 }
 
+export interface AgyComplianceFailureInfo {
+  source: "turn" | "narration";
+  toolCallCount: number;
+  deniedBuiltinCount: number;
+}
+
 export interface AgyNarratorDeps {
   repo: HatoRepository;
   browserRuntime: BrowserRuntime;
@@ -129,6 +135,8 @@ export interface AgyNarratorDeps {
   ) => string | null;
   splitAgyReplyText: (text: string, alreadySentCount: number) => string[];
   flushPendingToolSyncIfIdle: () => void;
+  onComplianceSuccess: () => void;
+  onComplianceFailure: (info: AgyComplianceFailureInfo) => void;
 }
 
 export async function narrateAgyBackgroundEvent(
@@ -272,7 +280,16 @@ export async function narrateAgyBackgroundEvent(
     return [text];
   };
 
+  const reportComplianceFailure = (deniedBuiltinCount: number): void => {
+    deps.onComplianceFailure({
+      source: "narration",
+      toolCallCount: narrationToolCalls.length,
+      deniedBuiltinCount,
+    });
+  };
+
   let outcome: AcpPromptOutcome | undefined;
+  let nudgeSent = false;
   try {
     await deps.acpSession.ensureSession([deps.mcpServer.getAcpMcpServerSpec()]);
     outcome = await deps.acpSession.sendPrompt(blocks, {
@@ -285,6 +302,7 @@ export async function narrateAgyBackgroundEvent(
       sentBubbles.length === 0 &&
       !noReplyCalled
     ) {
+      nudgeSent = true;
       const deniedList = outcome.deniedBuiltinTools;
       const nudgeText =
         deniedList.length > 0
@@ -319,6 +337,12 @@ export async function narrateAgyBackgroundEvent(
       toolCalls: narrationToolCalls,
     });
     if (outcome.timedOut || outcome.error) {
+      if (outcome.timedOut) {
+        await deps.acpSession.close();
+        if (nudgeSent) {
+          reportComplianceFailure(outcome.deniedBuiltinTools.length);
+        }
+      }
       logError(
         "PERSONA",
         `agy narrateBackgroundEvent failed (event=${params.eventSummary.slice(0, 80)})`,
@@ -329,6 +353,7 @@ export async function narrateAgyBackgroundEvent(
       return [];
     }
     if (sentBubbles.length > 0) {
+      deps.onComplianceSuccess();
       const persistedContent = joinPersistedBubbles(sentBubbles, {
         enabled: hatoConfig.gateway.bubbles.enabled,
         delimiter: hatoConfig.gateway.bubbles.delimiter,
@@ -345,12 +370,14 @@ export async function narrateAgyBackgroundEvent(
       return sentBubbles;
     }
     if (noReplyCalled) {
+      deps.onComplianceSuccess();
       return ["[NO_REPLY]"];
     }
     logWarn(
       "PERSONA",
       `agy narration ended without calling reply or no_reply (stopReason=${outcome.stopReason ?? "unknown"}); event=${params.eventSummary.slice(0, 80)}`,
     );
+    reportComplianceFailure(outcome.deniedBuiltinTools.length);
     if (params.fallbackMessage) return persistNarrationFallback(params.fallbackMessage);
     return [];
   } catch (err) {

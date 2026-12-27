@@ -59,6 +59,7 @@ import {
   formatRecalledMemoryTail,
   narrateAgyBackgroundEvent,
   recordAgyTurnTraceMetrics,
+  type AgyComplianceFailureInfo,
 } from "./narrator.js";
 import {
   AgySteerController,
@@ -70,6 +71,7 @@ import {
 export { EXPLICIT_STOP_RE, mergeAcpPromptOutcomes };
 
 const RUNTIME_SETTING_AGY_SESSION_ID = "persona_agy_session_id";
+const MAX_CONSECUTIVE_COMPLIANCE_FAILURES = 2;
 
 export interface AgyPersonaRuntimeOptions {
   workspaceDir?: string;
@@ -78,6 +80,7 @@ export interface AgyPersonaRuntimeOptions {
   mcpCoreToolsOnly?: boolean;
   toolHost?: Partial<PersonaToolHost>;
   acpLogFilePath?: string;
+  mcpHandshakeRetryDelayMs?: number;
 }
 
 /**
@@ -113,6 +116,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
   private pendingToolSync = false;
   private promptBudgetWarnings: string[] = [];
   private activeNarrationToolCalls: string[] | null = null;
+  private consecutiveComplianceFailures = 0;
   private readonly mcpCoreToolsOnlyOverride?: boolean;
   private readonly getHatoConfig: () => HatoConfig;
   private readonly getMemoryStore: () => MemoryStore | null;
@@ -187,6 +191,9 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
       onModelGenerationActivity: () => {
         this.steerController.onModelGenerationActivity();
       },
+      getMcpHandshakeSeq: () => this.mcpServer.getHandshakeSeq(),
+      onProcessClosed: () => this.mcpServer.closeTransports(),
+      mcpHandshakeRetryDelayMs: options?.mcpHandshakeRetryDelayMs,
     });
   }
 
@@ -438,6 +445,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
   }
 
   resetSession(): void {
+    this.consecutiveComplianceFailures = 0;
     this.acpSession.resetSession();
     this.repo.setRuntimeSetting(RUNTIME_SETTING_AGY_SESSION_ID, { sessionId: null });
     this.sessionInjectedMemoryIds.clear();
@@ -445,6 +453,26 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
     this.steerController.clearCancelBackfillBubbles();
     this.externalContextSyncer.reset();
     this.reloadPromptAndWorkspace();
+  }
+
+  private recordComplianceSuccess(): void {
+    this.consecutiveComplianceFailures = 0;
+  }
+
+  private recordComplianceFailure(params: AgyComplianceFailureInfo): void {
+    this.consecutiveComplianceFailures += 1;
+    const activeMcpTransports = this.mcpServer.getActiveTransportCount();
+    if (
+      activeMcpTransports === 0 ||
+      this.consecutiveComplianceFailures >= MAX_CONSECUTIVE_COMPLIANCE_FAILURES
+    ) {
+      logWarn(
+        "PERSONA",
+        `resetting poisoned agy ACP session after ${this.consecutiveComplianceFailures} consecutive compliance failure(s) (source=${params.source}, toolCalls=${params.toolCallCount}, denied=${params.deniedBuiltinCount}, activeMcpTransports=${activeMcpTransports})`,
+      );
+      this.resetSession();
+      this.externalContextSyncer.markDirty();
+    }
   }
 
   private collectExternalContextBlock(
@@ -674,11 +702,10 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
 
     if (turnState.unpersistedBubbles.length > 0) {
       this.steerController.flushUnpersistedBubbles(turnState);
-    } else if (
-      turnState.sentBubbles.length === 0 &&
-      !turnState.noReplyCalled &&
-      !options?.shouldSuppressSend?.()
-    ) {
+      this.recordComplianceSuccess();
+    } else if (turnState.sentBubbles.length > 0 || turnState.noReplyCalled) {
+      this.recordComplianceSuccess();
+    } else if (!options?.shouldSuppressSend?.()) {
       const rawPreview = outcome.rawText.replace(/\s+/g, " ").trim().slice(0, 120);
       logWarn(
         "PERSONA",
@@ -705,6 +732,11 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
             : "（刚才这轮回复未能正常发出，你可以再发一次或换个说法试试。）";
         await options.sendBubblesToUser([fallbackNotice]);
       }
+      this.recordComplianceFailure({
+        source: "turn",
+        toolCallCount: turnState.toolCalls.length,
+        deniedBuiltinCount: outcome.deniedBuiltinTools.length,
+      });
     }
 
     const { ttftMs, cacheHitRate, tps } = recordAgyTurnTraceMetrics(this.repo, {
@@ -763,6 +795,10 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
           this.collectExternalContextBlock(uid, wm, exclude),
         splitAgyReplyText: (text, sent) => this.splitAgyReplyText(text, sent),
         flushPendingToolSyncIfIdle: () => this.flushPendingToolSyncIfIdle(),
+        onComplianceSuccess: () => this.recordComplianceSuccess(),
+        onComplianceFailure: (info) => {
+          this.recordComplianceFailure(info);
+        },
       },
       params,
     );
