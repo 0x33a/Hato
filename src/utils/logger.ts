@@ -23,6 +23,7 @@ const runtimeLogSubscribers = new Set<(entry: RuntimeLogEntry) => void>();
 let nextRuntimeLogId = 1;
 
 function stripAnsi(text: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional ANSI escape sequence stripping
   return text.replace(/\x1b\[[0-9;]*m/g, "");
 }
 

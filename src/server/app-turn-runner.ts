@@ -14,7 +14,7 @@ import type { HatoConfig } from "../config/app.js";
 import type { HatoRepository } from "../db/repo.js";
 import type { TicketCoordinator } from "../dispatch/coordinator.js";
 import { convertBufferToModelImage } from "../gateway/media.js";
-import type { InboundAttachment, InboundBatch, InboundMessage } from "../gateway/types.js";
+import type { InboundAttachment, InboundBatch, } from "../gateway/types.js";
 import type { CompactionManager } from "../memory/compaction.js";
 import type { IPersonaRuntime } from "../persona/runtime-interface.js";
 import type { StickerStore } from "../stickers/store.js";
@@ -286,7 +286,7 @@ export class AppTurnRunner {
     // Persist the user message once synchronously so AppOmnichannelProjector emits a single
     // message.created with the canonical raw_messages.id (bare unit tests without projector fall back below).
     const beforeSeq = this.deps.eventHub.getSeqBounds(canonicalUserId).currentSeq;
-    let persistedRow;
+    let persistedRow: ReturnType<typeof this.deps.repo.appendRawMessage>;
     let duplicateRace = false;
     try {
       persistedRow = this.deps.repo.appendRawMessage({

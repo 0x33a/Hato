@@ -7,7 +7,6 @@ import {
   buildPairingQrUri,
   buildPairingReceiptTranscript,
   buildServerChallengeSigningMessage,
-  computeHybridKeyFingerprintHex,
   computeHybridPubkeyFingerprint,
   deriveHybridIdentityKeypair,
   encapsulateHybrid,

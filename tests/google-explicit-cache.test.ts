@@ -190,6 +190,7 @@ test("GoogleExplicitCacheManager logs WARN with explicit_cache hint on 429 limit
     });
     assert.equal(out, undefined);
     assert.equal(warned.length, 1);
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional ANSI escape sequence stripping
     const plainWarn = warned[0]!.replace(/\x1b\[[0-9;]*m/g, "");
     assert.match(plainWarn, /\[WARN\] \[CACHE\]/);
     assert.match(plainWarn, /HTTP 429/);

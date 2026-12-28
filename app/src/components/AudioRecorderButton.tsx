@@ -56,7 +56,9 @@ export function AudioRecorderButton({ disabled, onRecorded, onError }: AudioReco
       if (rec && rec.state !== "inactive") {
         rec.stop();
       }
-      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current?.getTracks().forEach((t) => {
+        t.stop();
+      });
     };
   }, []);
 
@@ -77,7 +79,9 @@ export function AudioRecorderButton({ disabled, onRecorded, onError }: AudioReco
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (unmountedRef.current) {
-        stream.getTracks().forEach((t) => t.stop());
+        stream.getTracks().forEach((t) => {
+          t.stop();
+        });
         return;
       }
       streamRef.current = stream;
@@ -91,7 +95,9 @@ export function AudioRecorderButton({ disabled, onRecorded, onError }: AudioReco
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
       };
       recorder.onstop = () => {
-        capturedStream.getTracks().forEach((t) => t.stop());
+        capturedStream.getTracks().forEach((t) => {
+          t.stop();
+        });
         streamRef.current = null;
         recorderRef.current = null;
         const blobType = mimeType || recorder.mimeType || "audio/webm";
@@ -104,7 +110,9 @@ export function AudioRecorderButton({ disabled, onRecorded, onError }: AudioReco
       recorder.start();
       setRecording(true);
     } catch {
-      stream?.getTracks().forEach((t) => t.stop());
+      stream?.getTracks().forEach((t) => {
+        t.stop();
+      });
       streamRef.current = null;
       recorderRef.current = null;
       if (!unmountedRef.current) {

@@ -120,8 +120,7 @@ export function splitMarkdownCodeBlocks(text: string): TextSegment[] {
   const segments: TextSegment[] = [];
   const regex = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g;
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(text)) !== null) {
+  for (let match = regex.exec(text); match !== null; match = regex.exec(text)) {
     if (match.index > lastIndex) {
       segments.push({ type: "text", content: text.slice(lastIndex, match.index) });
     }

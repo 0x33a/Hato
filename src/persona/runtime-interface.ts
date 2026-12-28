@@ -1,11 +1,9 @@
 import type { ImageContent, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { SendPhotoToUserFn } from "../browser/runtime.js";
-import type { HatoConfig } from "../config/app.js";
 import type { ModelSlot } from "../config/models.js";
 import type { WorkerThinkingLevel } from "../contracts/worker.js";
 import type { RawMessageRecord } from "../db/repo.js";
 import type { InboundBatch, InboundMessage } from "../gateway/types.js";
-import type { MemoryStore } from "../memory/store.js";
 import type { LiveTraceTracker } from "../stats/live-trace.js";
 import type { LlmRetryNotice } from "../utils/llm-retry.js";
 import type { ActiveTurnInterruptOutcome, PersonaTurnOutput } from "./agent.js";

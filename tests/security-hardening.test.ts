@@ -21,8 +21,6 @@ import {
 import { openDatabase } from "../src/db/client.js";
 import { HatoRepository } from "../src/db/repo.js";
 import { ConfirmationService } from "../src/gateway/confirmation.js";
-import { TicketCoordinator } from "../src/dispatch/coordinator.js";
-import { NeutralRouter } from "../src/dispatch/router.js";
 import { buildSanitizedScriptEnv } from "../src/dispatch/script-scheduler.js";
 import { McpClientPool } from "../src/mcp/pool.js";
 import { CompactionManager } from "../src/memory/compaction.js";
@@ -32,9 +30,7 @@ import { createPersonaReadOnlyTools, isSensitiveEnvFilePath } from "../src/perso
 import { buildMarkdownDocumentHtml } from "../src/render/markdown-image.js";
 import { createDefaultHatoConfig } from "../src/setup/presets.js";
 import { WebConsoleServer } from "../src/web-console/server.js";
-import { WorkerDispatcher } from "../src/worker/backend.js";
-import { BuiltinPiRunner } from "../src/worker/builtin-pi.js";
-import { buildContextMcpSpec, ExternalCliRunner } from "../src/worker/external-cli.js";
+import { buildContextMcpSpec, } from "../src/worker/external-cli.js";
 
 test("WebConsoleServer blocks CSRF and secret exfiltration, and authenticates sticker ?token=", async () => {
   const faux = fauxProvider({

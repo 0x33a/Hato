@@ -4,7 +4,6 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   copyFileSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -1963,7 +1962,7 @@ test("TelegramAdapter stops dispatching remaining updates in same batch after st
   let confirmedOffset = 0;
   let reloadCount = 0;
   let newCount = 0;
-  let batchServed = false;
+  let _batchServed = false;
   const updates = [
     {
       update_id: 1,

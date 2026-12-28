@@ -33,7 +33,6 @@ import {
   type CuratorExtractionOutput,
   type CuratorFactItem,
 } from "./curator-json.js";
-import { isBackgroundTicketOpenLoop } from "./open-loop-extractor.js";
 import { normalizeMemoryEndpointKey, type MemoryStore } from "./store.js";
 
 export { isBackgroundTicketOpenLoop, type CuratorOpenLoopItem } from "./open-loop-extractor.js";

@@ -13,7 +13,6 @@ import type {
   ActiveTicketsCursor,
   ChatSessionRecord,
   ConfigAuditLogRecord,
-  HotzoneKind,
   HotzoneNearbyMessagesResult,
   MemoryRemoteRef,
   MemorySyncBank,

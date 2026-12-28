@@ -34,7 +34,6 @@ import {
   generateUniqueModelId,
   normalizeSlotThinkingMap,
   serializeComparableState,
-  SLOT_DEFINITIONS,
   toUiProviders,
   type ProviderDraft,
   type SlotKey,
@@ -88,7 +87,7 @@ export function useModelsConfigState({
     readStoredProviderDraft(),
   );
   const [drawerState, setDrawerState] = useState<DrawerState>({ open: false });
-  const [collapsedProviderIds, setCollapsedProviderIds] = useState<Set<string>>(
+  const [, setCollapsedProviderIds] = useState<Set<string>>(
     () => new Set(),
   );
   const [selectedModelRef, setSelectedModelRef] = useState<{
@@ -100,7 +99,7 @@ export function useModelsConfigState({
     providerUid: string;
     modelUid: string;
   } | null>(null);
-  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [, setMobileDetailOpen] = useState(false);
   const [testingModelIds, setTestingModelIds] = useState<Set<string>>(() => new Set());
   const [testOutcomes, setTestOutcomes] = useState<Record<string, ModelTestOutcome>>({});
   const [testDetailModal, setTestDetailModal] = useState<TestDetailState | null>(null);

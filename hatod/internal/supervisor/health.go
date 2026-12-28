@@ -106,8 +106,7 @@ func (p *HealthProber) ObserveCandidate(
 	defer ticker.Stop()
 
 	// Phase 1: wait for initial healthy response with matching version.
-	ready := false
-	for !ready {
+	for {
 		select {
 		case <-ctx.Done():
 			return lastHealth, fmt.Errorf("health observation cancelled: %w", ctx.Err())
@@ -126,7 +125,6 @@ func (p *HealthProber) ObserveCandidate(
 				lastErr = fmt.Errorf("health version mismatch: expected %q, got %q", normExpected, actualVer)
 			} else {
 				lastHealth = hr
-				ready = true
 				break
 			}
 		} else {

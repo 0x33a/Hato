@@ -86,8 +86,7 @@ export async function consumeSseStream<T>(
       const { done, value } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-      let idx: number;
-      while ((idx = buffer.indexOf("\n\n")) >= 0) {
+      for (let idx = buffer.indexOf("\n\n"); idx >= 0; idx = buffer.indexOf("\n\n")) {
         const chunk = buffer.slice(0, idx);
         buffer = buffer.slice(idx + 2);
         for (const line of chunk.split("\n")) {

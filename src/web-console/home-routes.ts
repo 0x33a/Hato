@@ -436,7 +436,7 @@ export function handleGetSessionMessages(
   let session = null;
   let summaryText = "";
   let compactedUntilTs = 0;
-  let rawMessages;
+  let rawMessages: ReturnType<typeof repo.getHotMessages>;
 
   if (sessionId) {
     const archived = repo.getSessionMessages(uid, sessionId);

@@ -74,6 +74,7 @@ export function markdownToTelegramHtml(markdown: string): string {
   work = work.replace(/(^|[\s(>])_([^\s_\r\n][^_\r\n]*?[^\s_\r\n]|[^\s_\r\n])_(?=[\s).,!?:;<]|$)/gm, "$1<i>$2</i>");
 
   // 10. Restore protected HTML tokens.
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional NUL placeholder sentinel for protected HTML tokens
   work = work.replace(/\u0000TGHTML_(\d+)\u0000/g, (_m, idxStr: string) => tokens[Number(idxStr)] ?? "");
 
   return work;

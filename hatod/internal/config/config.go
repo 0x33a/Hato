@@ -33,35 +33,35 @@ func (d *Duration) UnmarshalText(text []byte) error {
 
 // MarshalText formats the duration as a Go duration string.
 func (d Duration) MarshalText() ([]byte, error) {
-	return []byte(d.Duration.String()), nil
+	return []byte(d.String()), nil
 }
 
 // Config defines the runtime configuration for hatod.
 type Config struct {
-	RootDir          string `toml:"root_dir" json:"root_dir"`
-	HatoHome         string `toml:"hato_home" json:"hato_home"`
-	DBPath           string `toml:"db_path" json:"db_path"`
-	SocketPath       string `toml:"socket_path" json:"socket_path"`
-	HTTPListen       string `toml:"http_listen" json:"http_listen"`
-	HTTPTokenEnv     string `toml:"http_token_env" json:"http_token_env"`
-	GitHubRepo       string `toml:"github_repo" json:"github_repo"`
-	GitHubAPIBase    string `toml:"github_api_base" json:"github_api_base"`
-	Channel          string `toml:"channel" json:"channel"`
-	BunBin           string `toml:"bun_bin" json:"bun_bin"`
-	HealthURL        string `toml:"health_url" json:"health_url"`
-	HealthTimeout    Duration `toml:"health_timeout" json:"health_timeout"`
-	HealthInterval   Duration `toml:"health_interval" json:"health_interval"`
-	StabilityWindow  Duration `toml:"stability_window" json:"stability_window"`
-	StopTimeout      Duration `toml:"stop_timeout" json:"stop_timeout"`
-	PreflightTimeout Duration `toml:"preflight_timeout" json:"preflight_timeout"`
-	RetainReleases   int    `toml:"retain_releases" json:"retain_releases"`
-	RetainBackups    int    `toml:"retain_backups" json:"retain_backups"`
-	MaxLogLines      int    `toml:"max_log_lines" json:"max_log_lines"`
-	RestartBackoffMin Duration `toml:"restart_backoff_min" json:"restart_backoff_min"`
-	RestartBackoffMax Duration `toml:"restart_backoff_max" json:"restart_backoff_max"`
-	NotifyURL        string `toml:"notify_url" json:"notify_url"`
-	NotifyTokenEnv   string `toml:"notify_token_env" json:"notify_token_env"`
-	ChildEnv         map[string]string `toml:"child_env" json:"child_env"`
+	RootDir           string            `toml:"root_dir" json:"root_dir"`
+	HatoHome          string            `toml:"hato_home" json:"hato_home"`
+	DBPath            string            `toml:"db_path" json:"db_path"`
+	SocketPath        string            `toml:"socket_path" json:"socket_path"`
+	HTTPListen        string            `toml:"http_listen" json:"http_listen"`
+	HTTPTokenEnv      string            `toml:"http_token_env" json:"http_token_env"`
+	GitHubRepo        string            `toml:"github_repo" json:"github_repo"`
+	GitHubAPIBase     string            `toml:"github_api_base" json:"github_api_base"`
+	Channel           string            `toml:"channel" json:"channel"`
+	BunBin            string            `toml:"bun_bin" json:"bun_bin"`
+	HealthURL         string            `toml:"health_url" json:"health_url"`
+	HealthTimeout     Duration          `toml:"health_timeout" json:"health_timeout"`
+	HealthInterval    Duration          `toml:"health_interval" json:"health_interval"`
+	StabilityWindow   Duration          `toml:"stability_window" json:"stability_window"`
+	StopTimeout       Duration          `toml:"stop_timeout" json:"stop_timeout"`
+	PreflightTimeout  Duration          `toml:"preflight_timeout" json:"preflight_timeout"`
+	RetainReleases    int               `toml:"retain_releases" json:"retain_releases"`
+	RetainBackups     int               `toml:"retain_backups" json:"retain_backups"`
+	MaxLogLines       int               `toml:"max_log_lines" json:"max_log_lines"`
+	RestartBackoffMin Duration          `toml:"restart_backoff_min" json:"restart_backoff_min"`
+	RestartBackoffMax Duration          `toml:"restart_backoff_max" json:"restart_backoff_max"`
+	NotifyURL         string            `toml:"notify_url" json:"notify_url"`
+	NotifyTokenEnv    string            `toml:"notify_token_env" json:"notify_token_env"`
+	ChildEnv          map[string]string `toml:"child_env" json:"child_env"`
 }
 
 // Default returns a Config populated with production-ready defaults matching Hato's layout.

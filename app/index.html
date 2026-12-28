@@ -6,10 +6,10 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Hato</title>
     <script>
-      (function () {
+      (() => {
         try {
-          var pref = localStorage.getItem("hato.app.theme") || "dark";
-          var resolved =
+          const pref = localStorage.getItem("hato.app.theme") || "dark";
+          const resolved =
             pref === "system"
               ? window.matchMedia("(prefers-color-scheme: light)").matches
                 ? "light"

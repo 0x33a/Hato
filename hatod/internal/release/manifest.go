@@ -16,19 +16,19 @@ const (
 
 // Manifest describes a self-contained Hato release directory.
 type Manifest struct {
-	ManifestVersion int      `json:"manifest_version,omitempty"`
-	Version         string   `json:"version"`
-	Tag             string   `json:"tag,omitempty"`
-	Channel         string   `json:"channel,omitempty"`
-	Commit          string   `json:"commit,omitempty"`
+	ManifestVersion    int      `json:"manifest_version,omitempty"`
+	Version            string   `json:"version"`
+	Tag                string   `json:"tag,omitempty"`
+	Channel            string   `json:"channel,omitempty"`
+	Commit             string   `json:"commit,omitempty"`
 	DBSchemaVersion    int      `json:"db_schema_version,omitempty"`
 	AppProtocolVersion int      `json:"app_protocol_version,omitempty"`
 	Entrypoint         string   `json:"entrypoint,omitempty"`
-	Args            []string `json:"args,omitempty"`
-	VersionArgs     []string `json:"version_args,omitempty"`
-	Platform        string   `json:"platform,omitempty"`
-	BuiltAt         string   `json:"built_at,omitempty"`
-	RuntimeMode     string   `json:"runtime_mode,omitempty"`
+	Args               []string `json:"args,omitempty"`
+	VersionArgs        []string `json:"version_args,omitempty"`
+	Platform           string   `json:"platform,omitempty"`
+	BuiltAt            string   `json:"built_at,omitempty"`
+	RuntimeMode        string   `json:"runtime_mode,omitempty"`
 }
 
 // LaunchSpec holds the concrete command and working directory used to launch a release.

@@ -7,7 +7,7 @@ import {
   statSync,
   type Stats,
 } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, join, relative, } from "node:path";
 import { Value } from "@sinclair/typebox/value";
 import { WorkerResultSchema, type WorkerResult } from "../dispatch/schema.js";
 import { isSensitiveEnvFilePath } from "../utils/sensitive-path.js";

@@ -41,12 +41,12 @@ type StatusSnapshot struct {
 }
 
 type runningChild struct {
-	cmd       *exec.Cmd
-	pid       int
-	pgid      int
-	spec      release.LaunchSpec
-	startedAt time.Time
-	exitedCh  chan ExitEvent
+	cmd        *exec.Cmd
+	pid        int
+	pgid       int
+	spec       release.LaunchSpec
+	startedAt  time.Time
+	exitedCh   chan ExitEvent
 	manualStop bool
 }
 
@@ -78,13 +78,13 @@ type Supervisor struct {
 	recoveryHoldReason    string
 	shuttingDown          bool
 	restartCount          int
-	lastExitCode  int
-	lastExitError string
-	lastExitedAt  time.Time
-	backoff       time.Duration
-	loopStarted   bool
-	loopStopCh    chan struct{}
-	loopDoneCh    chan struct{}
+	lastExitCode          int
+	lastExitError         string
+	lastExitedAt          time.Time
+	backoff               time.Duration
+	loopStarted           bool
+	loopStopCh            chan struct{}
+	loopDoneCh            chan struct{}
 }
 
 // New creates a Supervisor instance.

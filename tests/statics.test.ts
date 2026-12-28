@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { Database } from "bun:sqlite";
 import { runStaticsCli } from "../src/cli/statics.js";
 import { writeHatoConfig } from "../src/config/store.js";
 import { openDatabase } from "../src/db/client.js";

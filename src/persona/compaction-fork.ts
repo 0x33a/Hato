@@ -7,6 +7,7 @@ import {
   createInitialSystemMessage,
   normalizeContext,
   toToolDeclaration,
+  type AssistantMessage,
   type Message,
   type ModelThinkingLevel,
 } from "@earendil-works/pi-ai";
@@ -185,7 +186,7 @@ export async function summarizeCompactionByForkingConversation(
     .filter(Boolean)
     .join("\n");
 
-  let result;
+  let result: AssistantMessage;
   try {
     result = await deps.proxyRouter.runWithScope(`llm-calling.${resolved.providerSlug}`, async () => {
       const stream = streamSimpleWithReasoningFallback(

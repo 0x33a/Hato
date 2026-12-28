@@ -32,7 +32,6 @@ import { MemoryCurator } from "../src/memory/curator.js";
 import type {
   MemoryEraseResult,
   MemoryRecallResult,
-  MemoryRetainInput,
   MemoryRetainResult,
   MemoryStore,
 } from "../src/memory/store.js";

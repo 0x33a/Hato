@@ -34,6 +34,12 @@ jobs:
           bun install --cwd web --frozen-lockfile
           bun install --cwd app --frozen-lockfile
 
+      - name: Lint (Biome, Repo Invariants & ShellCheck)
+        run: |
+          bun run lint:ts
+          bun run lint:repo
+          bun run lint:shell
+
       - name: Typecheck
         run: |
           bun run typecheck
@@ -47,12 +53,6 @@ jobs:
         run: |
           bun run build:web
           bun run build:app
-
-      - name: Check shell scripts syntax
-        run: |
-          bash -n scripts/install.sh
-          bash -n scripts/pack-release.sh
-          bash -n hatod/scripts/pack-binary-release.sh
 
       - name: Verify release archive packaging and sidecar backfill
         run: |
@@ -140,9 +140,16 @@ jobs:
           go-version-file: hatod/go.mod
           check-latest: true
 
-      - name: Vet, test, build & check pack script
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.10.0
+          working-directory: hatod
+
+      - name: Format check, vet, test, build & check pack script
         working-directory: hatod
         run: |
+          make fmt-check
           go vet ./...
           go test -race -count=1 ./...
           make build

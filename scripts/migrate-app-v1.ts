@@ -449,7 +449,7 @@ function collectFilesRecursive(dir: string, out: string[], depth = 0): void {
   for (const name of entries) {
     if (name === "node_modules" || name === ".git" || name === "dist") continue;
     const full = join(dir, name);
-    let st;
+    let st: ReturnType<typeof statSync>;
     try {
       st = statSync(full);
     } catch {

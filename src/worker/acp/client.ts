@@ -22,7 +22,7 @@ import { augmentPathWithUserBins, resolveSystemHomeDir } from "../../config/path
 import { isPidAlive, isProcessGroupAlive, signalProcessTree } from "../../utils/process-tree.js";
 import { logInfo, logWarn, summarizeError } from "../../utils/logger.js";
 import { HATO_VERSION } from "../../version.js";
-import { matchClosestEffortOption, splitSuffixedModelId } from "../model-catalog.js";
+import { matchClosestEffortOption, splitSuffixedModelId } from "../effort-helpers.js";
 import { AcpEventMapper } from "./event-mapper.js";
 import type { AcpClientCallbacks, AcpHandshakeProbeResult } from "./types.js";
 

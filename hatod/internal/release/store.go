@@ -29,17 +29,17 @@ const (
 
 // Info summarizes an installed release directory in <root>/releases/.
 type Info struct {
-	ID         string    `json:"id"`
-	Path       string    `json:"path"`
-	Version    string    `json:"version"`
-	Tag        string    `json:"tag,omitempty"`
-	Channel    string    `json:"channel,omitempty"`
-	Commit     string    `json:"commit,omitempty"`
-	Mode       string    `json:"runtime_mode"`
-	IsCurrent  bool      `json:"is_current"`
-	IsPrevious bool      `json:"is_previous"`
+	ID          string    `json:"id"`
+	Path        string    `json:"path"`
+	Version     string    `json:"version"`
+	Tag         string    `json:"tag,omitempty"`
+	Channel     string    `json:"channel,omitempty"`
+	Commit      string    `json:"commit,omitempty"`
+	Mode        string    `json:"runtime_mode"`
+	IsCurrent   bool      `json:"is_current"`
+	IsPrevious  bool      `json:"is_previous"`
 	InstalledAt time.Time `json:"installed_at"`
-	Manifest   Manifest  `json:"manifest"`
+	Manifest    Manifest  `json:"manifest"`
 }
 
 // Store manages immutable release directories, staging extraction, checksum verification,
@@ -617,7 +617,7 @@ func extractTarGzSafe(archivePath, dstDir string) error {
 			if err := os.MkdirAll(targetPath, os.FileMode(hdr.Mode)&0o777|0o700); err != nil {
 				return err
 			}
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg:
 			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 				return err
 			}

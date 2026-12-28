@@ -29,7 +29,6 @@ import {
 import {
   InputClassifierDecisionSchema,
   RouterDecisionSchema,
-  WORKER_BACKENDS,
   normalizeWorkerThinkingLevel,
   type InputClassifierDecision,
   type RouterDecision,

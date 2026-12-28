@@ -289,14 +289,14 @@ describe("Same-hotzone nearby messages & quoted-text fallback", () => {
       repo.resetWorkingContext("owner", 14_000);
 
       // Current hotzone: 4 messages (t = 20000..23000)
-      const c1 = repo.appendRawMessage({
+      const _c1 = repo.appendRawMessage({
         canonicalUserId: "owner",
         channel: "qq",
         role: "user",
         content: "C-1 新话题开始",
         createdAt: 20_000,
       });
-      const c2 = repo.appendRawMessage({
+      const _c2 = repo.appendRawMessage({
         canonicalUserId: "owner",
         channel: "qq",
         platformMsgId: "REFIDX_c2==",
@@ -304,7 +304,7 @@ describe("Same-hotzone nearby messages & quoted-text fallback", () => {
         content: "C-2 好的请说",
         createdAt: 21_000,
       });
-      const c3 = repo.appendRawMessage({
+      const _c3 = repo.appendRawMessage({
         canonicalUserId: "owner",
         channel: "qq",
         role: "user",

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+
 import { basename, extname, resolve } from "node:path";
 import type { HatoConfig } from "../config/app.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";

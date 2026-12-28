@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, } from "@earendil-works/pi-ai";
 import type { BrowserStatus, BrowserStreamEvent } from "../src/browser/controller.js";
 import type { BrowserRuntime } from "../src/browser/runtime.js";
-import { ActorLock, EventBus } from "../src/bus/actor-bus.js";
+import { ActorLock, } from "../src/bus/actor-bus.js";
 import { loadHatoConfig } from "../src/config/app.js";
 import { ModelRegistry } from "../src/config/models.js";
 import { ScopedProxyRouter } from "../src/config/proxy.js";
@@ -15,9 +15,6 @@ import { reloadSecretEnv } from "../src/config/secrets.js";
 import { readEnvMap, updateModelSlotInFile, writeHatoConfig } from "../src/config/store.js";
 import { openDatabase } from "../src/db/client.js";
 import { HatoRepository } from "../src/db/repo.js";
-import { TicketCoordinator } from "../src/dispatch/coordinator.js";
-import type { NeutralRouter } from "../src/dispatch/router.js";
-import type { WorkerExecutionDispatcher } from "../src/contracts/worker.js";
 import { CompactionManager } from "../src/memory/compaction.js";
 import { PersonaRuntime } from "../src/persona/agent.js";
 import { createDefaultHatoConfig } from "../src/setup/presets.js";
@@ -25,40 +22,12 @@ import { fetchTelegramUserProfiles } from "../src/setup/probe.js";
 import { LiveTraceTracker } from "../src/stats/live-trace.js";
 import { WebConsoleServer } from "../src/web-console/server.js";
 
-function closedBrowserStatus(): BrowserStatus {
-  return {
-    open: false, pendingTakeover: false, takeoverReason: null, displayMode: "closed",
-    xvfbDisplay: null, proxyKey: null, url: null, title: null,
-    viewport: { width: 1280, height: 800 }, tabs: [],
-  };
-}
-
 function parseSseFrames(raw: string): Array<Record<string, unknown>> {
   return raw
     .split("\n\n")
     .map((chunk) => chunk.trim())
     .filter((chunk) => chunk.startsWith("data:"))
     .map((chunk) => JSON.parse(chunk.slice(5).trim()) as Record<string, unknown>);
-}
-
-function assertCleanChatSse(events: Array<Record<string, unknown>>): void {
-  const errorEvents = events.filter((e) => e.type === "error");
-  assert.equal(
-    errorEvents.length,
-    0,
-    `expected no error SSE frames, got: ${JSON.stringify(errorEvents)}`,
-  );
-  const doneEvents = events.filter((e) => e.type === "done");
-  assert.equal(
-    doneEvents.length,
-    1,
-    `expected exactly 1 done SSE frame, got ${doneEvents.length}: ${JSON.stringify(events)}`,
-  );
-  assert.equal(
-    events[events.length - 1]?.type,
-    "done",
-    `expected final SSE frame to be done, got: ${JSON.stringify(events[events.length - 1])}`,
-  );
 }
 
 let consoleFixtureCount = 0;

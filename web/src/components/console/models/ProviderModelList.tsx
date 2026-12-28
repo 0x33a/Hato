@@ -23,7 +23,6 @@ import {
   resolveProviderKeyStatus,
   SLOT_COLOR_MAP,
   type SlotKey,
-  type UiModelEntry,
   type UiProviderConfig,
   validateModelEntry,
 } from "./types";

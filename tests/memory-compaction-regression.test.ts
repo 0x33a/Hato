@@ -32,7 +32,7 @@ function setupCuratorTestEnv() {
   const dir = mkdtempSync(join(tmpdir(), "hato-reg-"));
   const hatoTomlPath = join(dir, "hato.toml");
   const modelsTomlPath = join(dir, "models.toml");
-  const promptsDir = join(dir, "prompts");
+  const _promptsDir = join(dir, "prompts");
   const faux = fauxProvider({
     api: "hato-faux-api",
     provider: "faux-provider",

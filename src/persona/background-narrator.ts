@@ -1,5 +1,4 @@
 import type { Agent, AgentTool } from "@earendil-works/pi-agent-core";
-import type { ImageContent } from "@earendil-works/pi-ai";
 import type { BrowserRuntime, SendPhotoToUserFn } from "../browser/runtime.js";
 import type { HatoConfig } from "../config/app.js";
 import type { ModelRegistry } from "../config/models.js";

@@ -171,9 +171,7 @@ function renderInlineMarkdown(text: string, keyPrefix: string, depth = 0): React
   const out: ReactNode[] = [];
   let lastIndex = 0;
   let tokenIdx = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = regex.exec(text)) !== null) {
+  for (let match = regex.exec(text); match !== null; match = regex.exec(text)) {
     if (match[0].length === 0) {
       regex.lastIndex += 1;
       continue;
@@ -241,9 +239,7 @@ function highlightCodeLine(line: string, keyPrefix: string): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   let idx = 0;
-  let m: RegExpExecArray | null;
-
-  while ((m = tokenRe.exec(line)) !== null) {
+  for (let m = tokenRe.exec(line); m !== null; m = tokenRe.exec(line)) {
     if (m.index > last) {
       out.push(line.slice(last, m.index));
     }

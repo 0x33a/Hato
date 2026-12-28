@@ -1,6 +1,5 @@
 import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
 import {
-  type AssistantMessage,
   type ImageContent,
   type ModelThinkingLevel,
 } from "@earendil-works/pi-ai";

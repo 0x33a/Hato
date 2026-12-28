@@ -84,7 +84,7 @@ export async function handleBrowserAction(
   const action = typeof body.action === "string" ? body.action.trim() : "";
   const browser = deps.getBrowserRuntime();
 
-  let status;
+  let status: Awaited<ReturnType<typeof browser.openBrowser>>;
   switch (action) {
     case "open":
       status = await browser.openBrowser();

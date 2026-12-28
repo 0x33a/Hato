@@ -126,7 +126,7 @@ export function cleanupExpiredRuntimeStorage(params: {
 
     for (const name of entries) {
       const fullPath = join(dirPath, name);
-      let stat;
+      let stat: ReturnType<typeof lstatSync>;
       try {
         stat = lstatSync(fullPath);
       } catch {

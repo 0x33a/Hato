@@ -950,12 +950,6 @@ export class BrowserController {
   }
 }
 
-const BLOCKED_BROWSER_HOSTS = new Set([
-  "169.254.169.254",
-  "metadata.google.internal",
-  "metadata.goog",
-]);
-
 export function normalizeNavigationUrl(rawUrl: string): string {
   return validateFetchUrl(rawUrl).toString();
 }

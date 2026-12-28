@@ -170,7 +170,7 @@ test("createScopedContextMcpServer supports read_task_context and progressive ex
       proactiveChannel: "tg",
     });
     const baseTs = 1_700_000_000_000;
-    const m1 = rwRepo.appendRawMessage({
+    const _m1 = rwRepo.appendRawMessage({
       canonicalUserId: "owner",
       channel: "tg",
       platformMsgId: "m1",
@@ -178,7 +178,7 @@ test("createScopedContextMcpServer supports read_task_context and progressive ex
       content: "first-msg",
       createdAt: baseTs,
     });
-    const m2 = rwRepo.appendRawMessage({
+    const _m2 = rwRepo.appendRawMessage({
       canonicalUserId: "owner",
       channel: "tg",
       platformMsgId: "m2",
@@ -186,7 +186,7 @@ test("createScopedContextMcpServer supports read_task_context and progressive ex
       content: "second-msg",
       createdAt: baseTs + 1000,
     });
-    const m3 = rwRepo.appendRawMessage({
+    const _m3 = rwRepo.appendRawMessage({
       canonicalUserId: "owner",
       channel: "tg",
       platformMsgId: "m3",

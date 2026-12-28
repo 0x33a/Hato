@@ -21,9 +21,20 @@
     "dev:app": "bun run --cwd app dev",
     "tauri:dev": "bun run --cwd app tauri:dev",
     "tauri:build": "bun run --cwd app tauri:build",
+    "lint": "bun run lint:ts && bun run lint:repo && bun run lint:shell && bun run lint:go",
+    "lint:ts": "biome lint .",
+    "lint:ts:fix": "biome lint --write .",
+    "lint:repo": "bun scripts/lint-repo.ts",
+    "lint:shell": "bash scripts/lint-shell.sh",
+    "lint:go": "make -C hatod lint",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "typecheck:protocol": "tsc --noEmit -p packages/protocol/tsconfig.json",
     "typecheck:tests": "tsc --noEmit -p tsconfig.tests.json",
+    "typecheck:web": "web/node_modules/.bin/tsc --noEmit -p web/tsconfig.json",
+    "typecheck:app": "app/node_modules/.bin/tsc --noEmit -p app/tsconfig.json",
+    "check": "bun run lint && bun run typecheck && bun run typecheck:protocol && bun run typecheck:tests && bun run typecheck:web && bun run typecheck:app",
     "test": "bun test --timeout 20000 tests/ web/tests/",
     "release:pack": "bash scripts/pack-release.sh"
   },
@@ -45,6 +56,7 @@
     "socks-proxy-agent": "^10.1.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "@types/bun": "^1.4.4",
     "@types/node": "^26.6.6",
     "typescript": "^7.0.2"

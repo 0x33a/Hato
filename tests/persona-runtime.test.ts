@@ -496,12 +496,10 @@ hindsight_llm = "faux-provider/faux-persona-thinking"
     assert.deepEqual(t1.bubbles, ["算出来是 42"]);
 
     // 2) Turn 2 keeps exact same fixed tools, preserves Turn 1 toolCall + toolResult blocks, and handles inline image
-    let turn2ToolNames: string[] = [];
     let turn2SawPriorToolCalls = false;
     let turn2SawPriorToolResult = false;
     faux.setResponses([
       (ctx) => {
-        turn2ToolNames = getCurrentTools(ctx.messages).map((t) => t.name);
         turn2SawPriorToolCalls = ctx.messages.some(
           (m) =>
             m.role === "assistant" &&

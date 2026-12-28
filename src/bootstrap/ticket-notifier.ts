@@ -91,7 +91,6 @@ export function registerBusEventHandlers(deps: TicketNotifierDeps): void {
     getConfig,
     getPersonaRuntime,
     getTurnOrchestrator,
-    getWebConsoleServer,
     confirmationService,
     outboundRouter,
     narrationSentFilesByTarget,

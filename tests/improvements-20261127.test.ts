@@ -43,7 +43,7 @@ function makeTestConfig(dir: string): HatoConfig {
 }
 
 test("/stop and /cancel slash commands delegate to stopTickets", async () => {
-  const { dir, repo, cleanup } = createTestRepo();
+  const { repo, cleanup } = createTestRepo();
   try {
     const registry = createDefaultSlashCommandRegistry();
     const calls: Array<{ uid: string; ticketId?: string }> = [];
@@ -218,7 +218,7 @@ test("generateOpenAiImage returns clear error on HTTP 400 Duplicate parameter im
 });
 
 test("CompactionManager idle mode clears hotzone silently without summarizeBlock", async () => {
-  const { dir, repo, cleanup } = createTestRepo();
+  const { repo, cleanup } = createTestRepo();
   try {
     repo.appendRawMessage({
       canonicalUserId: "owner",
@@ -266,7 +266,7 @@ test("CompactionManager idle mode clears hotzone silently without summarizeBlock
 });
 
 test("updateLatestAssistantPlatformMsgId + findMessageByPlatformId resolve multi-bubble replies after hotzone clear", () => {
-  const { dir, repo, cleanup } = createTestRepo();
+  const { repo, cleanup } = createTestRepo();
   try {
     const t0 = Date.now() - 60_000;
     repo.appendRawMessage({
@@ -342,7 +342,7 @@ test("MessageDebouncer preserves replyToText alongside replyToPlatformMsgId", as
 });
 
 test("CompactionManager idle mode hydrates and clears expired hotzone on startup", async () => {
-  const { dir, repo, cleanup } = createTestRepo();
+  const { repo, cleanup } = createTestRepo();
   try {
     repo.getWorkingMemory("owner");
     repo.appendRawMessage({
@@ -386,7 +386,7 @@ test("CompactionManager idle mode hydrates and clears expired hotzone on startup
 });
 
 test("rawRecordToAgentMessage preserves attachment path when quoting a pure-image past message", () => {
-  const { dir, repo, cleanup } = createTestRepo();
+  const { repo, cleanup } = createTestRepo();
   try {
     repo.appendRawMessage({
       canonicalUserId: "owner",

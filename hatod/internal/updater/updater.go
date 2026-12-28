@@ -36,20 +36,20 @@ var errNoMatchingBackup = errors.New("no matching backup snapshot for target ver
 
 // UpgradeRequest configures a safe atomic upgrade transaction.
 type UpgradeRequest struct {
-	Channel            string `json:"channel,omitempty"`              // "stable" | "nightly"
-	Version            string `json:"version,omitempty"`              // optional tag e.g. "v0.1.15"
-	ArchivePath        string `json:"archive_path,omitempty"`         // local .tar.gz path
-	ArchiveURL         string `json:"archive_url,omitempty"`          // direct archive URL
-	ChecksumsURL       string `json:"checksums_url,omitempty"`        // optional SHA256SUMS URL for ArchiveURL
-	SHA256             string `json:"sha256,omitempty"`               // explicit expected hex digest
-	ReleaseID          string `json:"release_id,omitempty"`           // optional override for releases/<id>
+	Channel            string `json:"channel,omitempty"`               // "stable" | "nightly"
+	Version            string `json:"version,omitempty"`               // optional tag e.g. "v0.1.15"
+	ArchivePath        string `json:"archive_path,omitempty"`          // local .tar.gz path
+	ArchiveURL         string `json:"archive_url,omitempty"`           // direct archive URL
+	ChecksumsURL       string `json:"checksums_url,omitempty"`         // optional SHA256SUMS URL for ArchiveURL
+	SHA256             string `json:"sha256,omitempty"`                // explicit expected hex digest
+	ReleaseID          string `json:"release_id,omitempty"`            // optional override for releases/<id>
 	PreUpgradeBackupID string `json:"pre_upgrade_backup_id,omitempty"` // reuse an already-verified pre-migration snapshot
-	CandidateHealthURL string `json:"candidate_health_url,omitempty"` // optional loopback health URL for candidate release
-	AllowUnverified    bool   `json:"allow_unverified,omitempty"`     // allow skipping SHA-256 (local dev only)
-	AllowMissingDB     bool   `json:"allow_missing_db,omitempty"`     // allow upgrading an existing release with missing DB
-	Force              bool   `json:"force,omitempty"`                // allow upgrading even if same version
-	ForceDBRestore     bool   `json:"force_db_restore,omitempty"`     // always restore DB snapshot if rollback triggers
-	DryRun             bool   `json:"dry_run,omitempty"`              // verify + preflight only, do not switch
+	CandidateHealthURL string `json:"candidate_health_url,omitempty"`  // optional loopback health URL for candidate release
+	AllowUnverified    bool   `json:"allow_unverified,omitempty"`      // allow skipping SHA-256 (local dev only)
+	AllowMissingDB     bool   `json:"allow_missing_db,omitempty"`      // allow upgrading an existing release with missing DB
+	Force              bool   `json:"force,omitempty"`                 // allow upgrading even if same version
+	ForceDBRestore     bool   `json:"force_db_restore,omitempty"`      // always restore DB snapshot if rollback triggers
+	DryRun             bool   `json:"dry_run,omitempty"`               // verify + preflight only, do not switch
 }
 
 // MaintenanceRequest toggles persistent maintenance mode across daemon restarts.

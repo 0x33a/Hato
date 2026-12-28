@@ -117,7 +117,7 @@ input = ["text", "image"]
 `,
       "utf8",
     );
-    const repo = new HatoRepository(dbHandle.db);
+    const _repo = new HatoRepository(dbHandle.db);
     const registry = new ModelRegistry(modelsPath);
     const resolved = registry.resolveSlot("vision");
     assert.equal(resolved.target, "demo/chat-vision");

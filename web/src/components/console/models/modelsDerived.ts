@@ -55,7 +55,9 @@ export function computeChangeSummary(
     const baseProv = baselineProvidersByUid.get(p.uid);
     if (!baseProv) {
       items.push(`新增供应商：${p.displayName?.trim() || p.name}`);
-      p.models.forEach((m) => modUids.add(m.uid));
+      p.models.forEach((m) => {
+        modUids.add(m.uid);
+      });
       continue;
     }
     if (

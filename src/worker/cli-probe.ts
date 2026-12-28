@@ -8,7 +8,6 @@ import {
   isWorkerBackendEnabled,
   resolveBackendPermissionPreset,
   resolvePersonaLoopConfig,
-  resolveWorkerExternalCliConfig,
   type HatoConfig,
 } from "../config/app.js";
 import { augmentPathWithUserBins, resolveSystemHomeDir } from "../config/paths.js";
@@ -298,6 +297,7 @@ export function readHostCliDefaults(
   return { summary: {}, defaults: {} };
 }
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional ANSI escape sequence stripping
 const ANSI_ESCAPE_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g;
 
 function stripAnsi(raw: string): string {

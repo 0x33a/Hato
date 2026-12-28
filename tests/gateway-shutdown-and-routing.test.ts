@@ -9,7 +9,6 @@ import { openDatabase } from "../src/db/client.js";
 import { HatoRepository } from "../src/db/repo.js";
 import { MessageDebouncer } from "../src/gateway/debouncer.js";
 import { QqAdapter } from "../src/gateway/qq.js";
-import { TelegramAdapter } from "../src/gateway/tg.js";
 import { createDefaultHatoConfig } from "../src/setup/presets.js";
 
 test("shutdown flushes message still inside debounce window and processes it ONCE before DB closes", async () => {

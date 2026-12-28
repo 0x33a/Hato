@@ -123,6 +123,7 @@ export interface MemoryRemoteRef {
 // SQLite lower() folds ASCII only. Keep non-ASCII candidates for JavaScript's
 // Unicode folding whenever the needle can be affected by case conversion.
 export function needsUnicodeFold(needle: string): boolean {
+  // biome-ignore lint/suspicious/noMisleadingCharacterClass: intentional U+0307 combining dot check for Unicode case folding
   return /[\p{Cased_Letter}\u0307]/u.test(needle);
 }
 

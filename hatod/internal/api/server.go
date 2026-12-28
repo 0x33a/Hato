@@ -26,19 +26,19 @@ import (
 
 // StatusResponse is returned by GET /v1/status.
 type StatusResponse struct {
-	OK            bool                      `json:"ok"`
-	DaemonVersion string                    `json:"daemon_version"`
-	DaemonPID     int                       `json:"daemon_pid"`
-	DaemonUptime  int64                     `json:"daemon_uptime_sec"`
-	RootDir       string                    `json:"root_dir"`
-	DBPath        string                    `json:"db_path"`
-	Channel       string                    `json:"channel"`
-	CurrentLink   string                    `json:"current_release,omitempty"`
-	PreviousLink  string                    `json:"previous_release,omitempty"`
-	Supervisor    supervisor.StatusSnapshot `json:"supervisor"`
+	OK            bool                       `json:"ok"`
+	DaemonVersion string                     `json:"daemon_version"`
+	DaemonPID     int                        `json:"daemon_pid"`
+	DaemonUptime  int64                      `json:"daemon_uptime_sec"`
+	RootDir       string                     `json:"root_dir"`
+	DBPath        string                     `json:"db_path"`
+	Channel       string                     `json:"channel"`
+	CurrentLink   string                     `json:"current_release,omitempty"`
+	PreviousLink  string                     `json:"previous_release,omitempty"`
+	Supervisor    supervisor.StatusSnapshot  `json:"supervisor"`
 	Health        *supervisor.HealthResponse `json:"health,omitempty"`
-	HealthError   string                    `json:"health_error,omitempty"`
-	State         state.PersistentState     `json:"state"`
+	HealthError   string                     `json:"health_error,omitempty"`
+	State         state.PersistentState      `json:"state"`
 }
 
 // Server serves hatod's JSON control API over a local Unix socket (0600)

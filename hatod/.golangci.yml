@@ -1,0 +1,45 @@
+version: "2"
+
+linters:
+  enable:
+    - govet
+    - staticcheck
+    - errcheck
+    - ineffassign
+    - unused
+    - bodyclose
+    - gosec
+  # contextcheck is intentionally omitted: hatod async endpoints and rollback paths
+  # deliberately detach context.Background() so client disconnects cannot abort recovery.
+  settings:
+    errcheck:
+      exclude-functions:
+        - (io.Closer).Close
+        - (*os.File).Close
+        - (*database/sql.DB).Close
+        - (*database/sql.Rows).Close
+        - (net.Conn).Close
+        - (*compress/gzip.Reader).Close
+        - os.RemoveAll
+    gosec:
+      excludes:
+        - G101 # Env var name fields such as HTTPTokenEnv / NotifyTokenEnv
+        - G115 # Masked tar file mode bits (& 0o777) and syscall.Flock fd casts
+        - G201 # Escaped SQLite VACUUM INTO path literal
+        - G204 # Intentional subprocess execution (bun, preflight, supervised hato)
+        - G301 # Release unpack directories intentionally use 0o755
+        - G304 # Intentional reads of configured state/lock/dir paths
+        - G703 # Atomic temp-file rename onto configured state path
+        - G704 # GitHub release API HTTP client requests
+        - G705 # Stderr CLI diagnostics via fmt.Fprintf(os.Stderr, ...)
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gosec
+          - bodyclose
+
+formatters:
+  enable:
+    - gofmt

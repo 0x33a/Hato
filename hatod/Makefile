@@ -8,7 +8,7 @@ LDFLAGS := -s -w \
 	-X github.com/0x33a/Hato/hatod/internal/version.Commit=$(COMMIT) \
 	-X github.com/0x33a/Hato/hatod/internal/version.BuildTime=$(BUILD_TIME)
 
-.PHONY: build build-linux-amd64 build-linux-arm64 test test-race vet tidy clean
+.PHONY: build build-linux-amd64 build-linux-arm64 test test-race fmt-check vet lint tidy clean
 
 build:
 	@mkdir -p $(OUT_DIR)
@@ -28,8 +28,23 @@ test:
 test-race:
 	go test -race -count=1 ./...
 
+fmt-check:
+	@UNFORMATTED="$$(gofmt -l .)"; \
+	if [ -n "$$UNFORMATTED" ]; then \
+		echo "Unformatted Go files (run gofmt -w .):"; \
+		printf '%s\n' "$$UNFORMATTED"; \
+		exit 1; \
+	fi
+
 vet:
 	go vet ./...
+
+lint: fmt-check vet
+	@if command -v golangci-lint >/dev/null 2>&1; then \
+		golangci-lint run ./...; \
+	else \
+		echo "[lint:go] WARN: golangci-lint not found on PATH; ran gofmt -l and go vet only." >&2; \
+	fi
 
 tidy:
 	go mod tidy

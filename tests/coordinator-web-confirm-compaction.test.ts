@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { fauxProvider } from "@earendil-works/pi-ai";
 import type { BrowserRuntime } from "../src/browser/runtime.js";
 import { ActorLock, EventBus } from "../src/bus/actor-bus.js";
 import { loadHatoConfig } from "../src/config/app.js";
@@ -35,14 +35,6 @@ import {
 } from "../web/src/lib/ticket-toasts.js";
 import type { WorkerExecutionDispatcher } from "../src/contracts/worker.js";
 import { eq } from "drizzle-orm";
-
-function parseSseFrames(raw: string): Array<Record<string, unknown>> {
-  return raw
-    .split("\n\n")
-    .map((chunk) => chunk.trim())
-    .filter((chunk) => chunk.startsWith("data:"))
-    .map((chunk) => JSON.parse(chunk.slice(5).trim()) as Record<string, unknown>);
-}
 
 async function waitForCondition(
   predicate: () => boolean,

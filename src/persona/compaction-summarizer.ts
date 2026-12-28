@@ -112,7 +112,7 @@ export async function summarizeCompactionWithCurator(
     .filter(Boolean)
     .join("\n");
 
-  let result;
+  let result: AssistantMessage;
   try {
     result = await deps.proxyRouter.runWithScope(`llm-calling.${resolved.providerSlug}`, async () => {
       const stream = streamSimpleWithReasoningFallback(

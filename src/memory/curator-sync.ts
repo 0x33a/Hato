@@ -1,4 +1,4 @@
-import type { Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import type { ResolvedMemoryCuratorConfig } from "../config/app.js";
 import { supportsCustomFetchOption, type ModelRegistry } from "../config/models.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
@@ -498,7 +498,7 @@ export async function extractMemoriesWithCuratorLlm(
     ...transcriptLines,
   ].join("\n");
 
-  let result;
+  let result: AssistantMessage;
   try {
     result = await deps.proxyRouter.runWithScope(`llm-calling.${resolved.providerSlug}`, async () => {
       const stream = streamSimpleWithReasoningFallback(
