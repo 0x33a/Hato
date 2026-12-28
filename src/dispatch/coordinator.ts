@@ -4,7 +4,7 @@ import type { EventBus } from "../bus/actor-bus.js";
 import type { HatoConfig } from "../config/app.js";
 import type { ModelRegistry } from "../config/models.js";
 import type { ScopedProxyRouter } from "../config/proxy.js";
-import type { TicketActivitySink, WorkerExecutionDispatcher } from "../contracts/worker.js";
+import type { TicketActivitySink, WorkerBackend, WorkerExecutionDispatcher } from "../contracts/worker.js";
 import type { HatoRepository } from "../db/repo.js";
 import {
   buildTicketSummaryView,
@@ -326,7 +326,7 @@ export class TicketCoordinator {
         {
           ticketId: target.id,
           canonicalUserId: target.canonicalUserId,
-          backend: target.backend as WorkerMandate extends never ? never : any,
+          backend: target.backend as WorkerBackend,
           briefTitle: target.briefTitle,
           contextId: target.contextId || `ctx_${target.id}`,
           externalSessionId: target.externalSessionId,

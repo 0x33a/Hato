@@ -559,7 +559,7 @@ export class QqAdapter implements ChannelAdapter {
     if (this.stopped) return false;
 
     return await new Promise<boolean>((resolvePromise, rejectPromise) => {
-      const ws = new WebSocket(gatewayUrl, (proxyUrl ? { proxy: proxyUrl } : undefined) as any);
+      const ws = new WebSocket(gatewayUrl, proxyUrl ? ({ proxy: proxyUrl } as unknown as ConstructorParameters<typeof WebSocket>[1]) : undefined);
       this.ws = ws;
 
       let ready = false;

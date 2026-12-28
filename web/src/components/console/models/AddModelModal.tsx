@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Brain,
@@ -111,24 +111,17 @@ export function AddModelModal({
   const [mdSearching, setMdSearching] = useState(false);
   const [mdResolving, setMdResolving] = useState(false);
 
+  const providerUid = provider?.uid;
+  const providerProtocol = provider?.protocol;
   // Reset modal state when opened or provider changes
   useEffect(() => {
-    if (!open || !provider) return;
-    setActiveTab(provider.protocol === "hato-faux-api" ? "manual" : initialTab);
-    setUpstreamError(null);
-    setUpstreamQuery("");
-    setStatusFilter("all");
-    setCollapsedGroups(new Set());
-    setManualId("");
-    setManualName("");
-    setManualVision(false);
-    setManualThinking(false);
-    setManualContextWindow("128000");
-    setManualMaxTokens("8192");
-    setManualModelsDev(undefined);
-    setMdQuery("");
-    setMdResults([]);
-  }, [open, provider?.uid, initialTab]);
+    if (!open || !providerUid) return;
+    setActiveTab(providerProtocol === "hato-faux-api" ? "manual" : initialTab);
+    setUpstreamError(null); setUpstreamQuery(""); setStatusFilter("all"); setCollapsedGroups(new Set());
+    setManualId(""); setManualName(""); setManualVision(false); setManualThinking(false);
+    setManualContextWindow("128000"); setManualMaxTokens("8192"); setManualModelsDev(undefined);
+    setMdQuery(""); setMdResults([]);
+  }, [open, providerUid, providerProtocol, initialTab]);
 
   const loadUpstream = async () => {
     if (!provider || provider.protocol === "hato-faux-api") return;
@@ -169,13 +162,13 @@ export function AddModelModal({
     }
   };
 
+  const latestRef = useRef({ loading: upstreamLoading, error: upstreamError, load: loadUpstream, groupedModels: [] as Array<[string, DrawerRowItem[]]>, upstreamQuery });
   // Auto-fetch upstream models when opening on upstream tab without cache
   useEffect(() => {
-    if (!open || !provider || activeTab !== "upstream") return;
-    if (provider.protocol === "hato-faux-api") return;
-    if (cachedUpstream || upstreamLoading || upstreamError) return;
-    void loadUpstream();
-  }, [open, provider?.uid, activeTab, cachedUpstream]);
+    if (!open || !providerUid || activeTab !== "upstream" || providerProtocol === "hato-faux-api") return;
+    const { loading, error, load } = latestRef.current;
+    if (!cachedUpstream && !loading && !error) void load();
+  }, [open, providerUid, providerProtocol, activeTab, cachedUpstream]);
 
   // Debounced models.dev search on manual tab
   useEffect(() => {
@@ -280,12 +273,10 @@ export function AddModelModal({
     return Array.from(groups.entries()).sort(([a], [b]) => a.localeCompare(b));
   }, [allMergedRows, upstreamQuery, statusFilter]);
 
+  latestRef.current = { loading: upstreamLoading, error: upstreamError, load: loadUpstream, groupedModels, upstreamQuery };
   useEffect(() => {
-    if (groupedModels.length > 8 && !upstreamQuery.trim()) {
-      setCollapsedGroups(new Set(groupedModels.slice(4).map(([g]) => g)));
-    } else {
-      setCollapsedGroups(new Set());
-    }
+    const { groupedModels: groups, upstreamQuery: query } = latestRef.current;
+    setCollapsedGroups(groups.length > 8 && !query.trim() ? new Set(groups.slice(4).map(([g]) => g)) : new Set());
   }, [cachedUpstream]);
 
   if (!open || !provider) return null;

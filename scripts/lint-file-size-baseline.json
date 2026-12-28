@@ -10,7 +10,6 @@
   "src/main.ts": 831,
   "src/memory/compaction.ts": 913,
   "src/memory/memoryecho.ts": 1129,
-  "src/persona/agent.ts": 802,
   "src/persona/agy/acp-session.ts": 806,
   "src/persona/agy/runtime.ts": 839,
   "src/setup/probe.ts": 1110,

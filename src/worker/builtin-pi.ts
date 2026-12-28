@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
+import { Agent, type AgentMessage, } from "@earendil-works/pi-agent-core";
 import {
   type AssistantMessage,
   type ModelThinkingLevel,
@@ -51,6 +51,7 @@ import {
 } from "./builtin-pi/process.js";
 import { buildWorkerTools } from "./builtin-pi/tools.js";
 import { snapshotWorkspaceFiles } from "./result-normalizer.js";
+import type { AnyAgentTool } from "../contracts/agent-tool.js";
 
 export {
   WORKER_SYSTEM_PROMPT,
@@ -731,7 +732,7 @@ export class BuiltinPiRunner implements ExecutionRunner {
     onAskUser: (question: string) => void;
     onRequestConfirm: (action: string, confirmKey?: string) => void;
     onFinishTask: (result: WorkerResult) => void;
-  }): Promise<AgentTool<any>[]> {
+  }): Promise<AnyAgentTool[]> {
     return buildWorkerTools({
       ...params,
       deps: {

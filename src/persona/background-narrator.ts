@@ -1,4 +1,4 @@
-import type { Agent, AgentTool } from "@earendil-works/pi-agent-core";
+import type { Agent, } from "@earendil-works/pi-agent-core";
 import type { BrowserRuntime, SendPhotoToUserFn } from "../browser/runtime.js";
 import type { HatoConfig } from "../config/app.js";
 import type { ModelRegistry } from "../config/models.js";
@@ -28,6 +28,7 @@ import {
   type SubscribeTurnTelemetryParams,
   type TurnTelemetrySubscription,
 } from "./turn-telemetry.js";
+import type { AnyAgentTool } from "../contracts/agent-tool.js";
 
 export type NarrateBackgroundEventParams = PersonaNarrateBackgroundEventParams;
 
@@ -41,7 +42,7 @@ export interface BackgroundNarratorDeps {
   getEffectiveTimezone: (canonicalUserId: string) => string;
   sessionInjectedMemoryIds: Set<string>;
   sessionInjectedSessionIds: Set<string>;
-  getAllTools: () => AgentTool<any>[];
+  getAllTools: () => AnyAgentTool[];
   getLiveTraceTracker: () => LiveTraceTracker | null;
   setActiveTurnOriginChannel: (channel: InboundBatch["originChannel"]) => void;
   setActivePhotoSender: (sender: SendPhotoToUserFn | null) => void;

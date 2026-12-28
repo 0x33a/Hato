@@ -39,7 +39,7 @@ interface TrajectoryInspectorProps {
   selectedTrace: TurnTraceRecord;
 }
 
-export function TrajectoryInspector({ setInspectorOpen, slot, setInspectorTab, activeStep, assistantOutputBlocks, inspectorTab, inspectorTabList, selectedEvent, selectedRecalled, selectedRecalledEntries, selectedSteps, selectedTools, selectedTurnNumber, selectedTrace }: TrajectoryInspectorProps) {
+export function TrajectoryInspector({ setInspectorOpen, setInspectorTab, activeStep, assistantOutputBlocks, inspectorTab, inspectorTabList, selectedEvent, selectedRecalled, selectedRecalledEntries, selectedSteps, selectedTools, selectedTurnNumber, selectedTrace }: TrajectoryInspectorProps) {
   return (
     <aside className="flex h-[52%] min-h-0 min-w-0 w-full shrink-0 flex-col overflow-hidden border-t border-border bg-background md:h-auto md:w-[340px] md:border-t-0 md:border-l lg:w-[400px] xl:w-[440px]">
       <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border px-3">

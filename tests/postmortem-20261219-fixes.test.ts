@@ -737,7 +737,7 @@ rl.on("line", async (line) => {
       "utf8",
     );
 
-    let hatoConfig = loadHatoConfig(hatoTomlPath);
+    const hatoConfig = loadHatoConfig(hatoTomlPath);
     const dbHandle = openDatabase(sqlitePath);
     const repo = new HatoRepository(dbHandle.db);
     const modelRegistry = new ModelRegistry(modelsTomlPath, { extraProviders: [faux.provider] });
@@ -1189,7 +1189,7 @@ hindsight_llm = "faux-provider/faux-curator-1"
       }),
     };
 
-    let now = 1_800_000_000_000;
+    const now = 1_800_000_000_000;
     const curator = new MemoryCurator(
       cfg,
       registry,

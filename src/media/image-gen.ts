@@ -355,7 +355,7 @@ export async function generateOpenAiImage(
   const timeoutMs = params.timeoutMs ?? DEFAULT_IMAGE_GEN_TIMEOUT_MS;
 
   const callApi = async (includeResponseFormat: boolean) => {
-    let headers: Record<string, string> = {
+    const headers: Record<string, string> = {
       Authorization: `Bearer ${apiKey}`,
     };
     let reqBody: string | Buffer;

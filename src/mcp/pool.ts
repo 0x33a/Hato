@@ -19,6 +19,7 @@ import {
 import type { ScopedProxyRouter } from "../config/proxy.js";
 import { logInfo, logWarn, summarizeError } from "../utils/logger.js";
 import { HATO_VERSION } from "../version.js";
+import type { AnyAgentTool } from "../contracts/agent-tool.js";
 
 export interface McpServerRuntimeStatus {
   name: string;
@@ -106,7 +107,7 @@ export class McpClientPool {
   /**
    * Return `AgentTool[]` for all connected & enabled servers belonging to the requested zone.
    */
-  getToolsForZone(zone: McpZone): AgentTool<any>[] {
+  getToolsForZone(zone: McpZone): AnyAgentTool[] {
     if (zone !== "personal") {
       throw new Error(
         `Zone "${zone}" tools must be requested via getToolsForWorker() with an explicit server allowlist.`,
@@ -114,7 +115,7 @@ export class McpClientPool {
     }
 
     const now = Date.now();
-    const tools: AgentTool<any>[] = [];
+    const tools: AnyAgentTool[] = [];
     for (const name of [...this.servers.keys()].sort()) {
       const server = this.servers.get(name);
       if (!server || !server.enabled || server.zone !== "personal") continue;
@@ -142,9 +143,9 @@ export class McpClientPool {
   async getToolsForWorker(
     allowedServers: readonly string[],
     options?: WorkerMcpToolsOptions,
-  ): Promise<AgentTool<any>[]> {
+  ): Promise<AnyAgentTool[]> {
     const requested = [...new Set(allowedServers.map((s) => s.trim()).filter(Boolean))].sort();
-    const tools: AgentTool<any>[] = [];
+    const tools: AnyAgentTool[] = [];
 
     for (const serverName of requested) {
       const server = this.servers.get(serverName);

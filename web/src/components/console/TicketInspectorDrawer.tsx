@@ -328,24 +328,15 @@ export function TicketInspectorDrawer({
     });
   }, [ticketId, activeTickets, refreshTicketDetail]);
 
+  const latestRef = useRef({ activeTickets, refreshTicketDetail });
+  latestRef.current = { activeTickets, refreshTicketDetail };
   useEffect(() => {
     setConfirmingAbort(false);
     setAutoScroll(true);
-    if (!ticketId) {
-      setTicket(null);
-      setItems([]);
-      setConnected(false);
-      return;
-    }
-
-    const fallback = activeTickets.find((t) => t.id === ticketId) ?? null;
-    setTicket((prev) => {
-      const base = prev?.id === ticketId ? prev : null;
-      return fallback ? mergeTicketSummary(base, fallback) : base;
-    });
-    if (!fallback) {
-      void refreshTicketDetail(ticketId);
-    }
+    if (!ticketId) { setTicket(null); setItems([]); setConnected(false); return; }
+    const fallback = latestRef.current.activeTickets.find((t) => t.id === ticketId) ?? null;
+    setTicket((prev) => { const base = prev?.id === ticketId ? prev : null; return fallback ? mergeTicketSummary(base, fallback) : base; });
+    if (!fallback) void latestRef.current.refreshTicketDetail(ticketId);
     setItems([]);
 
     const unsub = api.subscribeTicketStream(

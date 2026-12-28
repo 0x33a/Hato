@@ -1,11 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { McpServer } from "@agentclientprotocol/sdk";
-import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { HATO_VERSION } from "../../version.js";
 import { timingSafeTokenEqual } from "../../web-console/http-utils.js";
+import type { AnyAgentTool } from "../../contracts/agent-tool.js";
 
 const MAX_MCP_TRANSPORTS = 32;
 
@@ -67,7 +67,7 @@ export interface HatoToolsTurnSink {
 }
 
 export interface HatoToolsHttpMcpServerOptions {
-  getTools: () => readonly AgentTool<any>[];
+  getTools: () => readonly AnyAgentTool[];
   coreToolsOnly?: boolean;
   getAlwaysExposedToolNames?: () => ReadonlySet<string>;
   onToolActivity?: () => void;
@@ -188,7 +188,7 @@ export class HatoToolsHttpMcpServer {
     };
   }
 
-  listExposedTools(): readonly AgentTool<any>[] {
+  listExposedTools(): readonly AnyAgentTool[] {
     const all = this.options.getTools();
     if (!this.coreToolsOnly) {
       return all;

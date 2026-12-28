@@ -1,4 +1,4 @@
-import type { AgentTool } from "@earendil-works/pi-agent-core";
+
 import type { BrowserRuntime } from "../../browser/runtime.js";
 import type { HatoConfig } from "../../config/app.js";
 import type { ScopedProxyRouter } from "../../config/proxy.js";
@@ -6,6 +6,7 @@ import type { WorkerThinkingLevel } from "../../contracts/worker.js";
 import type { HatoRepository } from "../../db/repo.js";
 import type { MemoryStore } from "../../memory/store.js";
 import type { SelfConfigDeps, SelfConfigDiffEntry, SelfConfigInput, SelfConfigTier } from "../self-config.js";
+import type { AnyAgentTool } from "../../contracts/agent-tool.js";
 
 export interface PersonaReadOnlyToolsParams {
   repo: HatoRepository;
@@ -18,7 +19,7 @@ export interface PersonaReadOnlyToolsParams {
   getMemoryStore?: () => MemoryStore | null;
   selfConfigDeps?: SelfConfigDeps;
   enableReadSkillTool?: boolean;
-  extraTools?: readonly AgentTool<any>[];
+  extraTools?: readonly AnyAgentTool[];
   onBeforeInspectTickets?: (input: { ticketId?: string; includeDetails: boolean }) => string | null;
   onBeforeWebTool?: (toolName: "web_search" | "web_fetch") => string | null;
   onAfterWebTool?: (toolName: "web_search" | "web_fetch", ok: boolean) => void;

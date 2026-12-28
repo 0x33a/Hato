@@ -195,7 +195,6 @@ export function ActionSwapText({
         {cascade
           ? label.split("").map((char, index) => (
               <span
-                // biome-ignore lint/suspicious/noArrayIndexKey: position is the slot identity.
                 key={index}
                 className="inline-block whitespace-pre"
               >
@@ -219,7 +218,6 @@ export function ActionSwapText({
             >
               {label.split("").map((char, i) => (
                 <motion.span
-                  // biome-ignore lint/suspicious/noArrayIndexKey: position is the slot identity — the letter at a position is exactly what rolls.
                   key={i}
                   custom={i * CASCADE_STAGGER}
                   variants={CASCADE_LETTER_VARIANTS}

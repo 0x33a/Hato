@@ -116,10 +116,10 @@ hindsight_llm = "faux-provider/faux-persona-1"
   const dbHandle = openDatabase(":memory:");
   let currentConfig = loadHatoConfig(hatoTomlPath);
   const repo = new HatoRepository(dbHandle.db);
-  let modelRegistry = new ModelRegistry(modelsTomlPath, {
+  const modelRegistry = new ModelRegistry(modelsTomlPath, {
     extraProviders: [faux.provider],
   });
-  let proxyRouter = new ScopedProxyRouter(currentConfig.network?.proxies ?? []);
+  const proxyRouter = new ScopedProxyRouter(currentConfig.network?.proxies ?? []);
   const actorLock = new ActorLock();
   const liveTraceTracker = new LiveTraceTracker();
   const runtime = new PersonaRuntime(() => currentConfig, modelRegistry, proxyRouter, repo);

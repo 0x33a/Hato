@@ -6,6 +6,7 @@ import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { convertBufferToModelImage } from "../../gateway/media.js";
 import { authorizePersonaFilePath } from "../../utils/sensitive-path.js";
 import type { PersonaReadOnlyToolsParams } from "./types.js";
+import type { AnyAgentTool } from "../../contracts/agent-tool.js";
 
 const MAX_ARTIFACT_READ_BYTES = 20 * 1024 * 1024;
 
@@ -135,7 +136,7 @@ async function authorizeOutboundFile(
 /**
  * Builds artifact inspection and user-facing delivery/rendering/profile tools.
  */
-export function buildDeliveryTools(params: PersonaReadOnlyToolsParams): AgentTool<any>[] {
+export function buildDeliveryTools(params: PersonaReadOnlyToolsParams): AnyAgentTool[] {
   const readArtifactTool: AgentTool<typeof ReadArtifactParams> = {
     name: "read_artifact",
     label: "Read Worker Artifact",
@@ -208,7 +209,7 @@ export function buildDeliveryTools(params: PersonaReadOnlyToolsParams): AgentToo
     },
   };
 
-  const tools: AgentTool<any>[] = [readArtifactTool];
+  const tools: AnyAgentTool[] = [readArtifactTool];
 
   if (params.onSendFile) {
     const sendFileFn = params.onSendFile;

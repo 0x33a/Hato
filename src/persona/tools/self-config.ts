@@ -12,6 +12,7 @@ import {
   type SelfConfigInput,
 } from "../self-config.js";
 import type { PersonaReadOnlyToolsParams } from "./types.js";
+import type { AnyAgentTool } from "../../contracts/agent-tool.js";
 
 const SelfConfigParams = obj({
   action: oneOf([
@@ -89,8 +90,8 @@ const AgyUsageParams = obj({
 /**
  * Builds self-config, thinking-level control, personal skill reader, and AGY quota tools.
  */
-export function buildSelfConfigTools(params: PersonaReadOnlyToolsParams): AgentTool<any>[] {
-  const tools: AgentTool<any>[] = [];
+export function buildSelfConfigTools(params: PersonaReadOnlyToolsParams): AnyAgentTool[] {
+  const tools: AnyAgentTool[] = [];
 
   if (params.selfConfigDeps) {
     const scDeps = params.selfConfigDeps;

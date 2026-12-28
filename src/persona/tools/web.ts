@@ -5,6 +5,7 @@ import { wrapExternalFetchText } from "../context.js";
 import { runWebFetch } from "../web-fetch.js";
 import { runTavilySearch } from "../web-search.js";
 import type { PersonaReadOnlyToolsParams } from "./types.js";
+import type { AnyAgentTool } from "../../contracts/agent-tool.js";
 
 const WebSearchParams = obj({
   query: str({ description: "Search query keywords or question for Tavily web search" }),
@@ -30,7 +31,7 @@ const BrowserTaskParams = obj({
 /**
  * Builds isolated web lookup (`web_search`, `web_fetch`) and browser automation (`browser_task`) tools.
  */
-export function buildWebTools(params: PersonaReadOnlyToolsParams): AgentTool<any>[] {
+export function buildWebTools(params: PersonaReadOnlyToolsParams): AnyAgentTool[] {
   const webSearchTool: AgentTool<typeof WebSearchParams> = {
     name: "web_search",
     label: "Web Search",
@@ -108,7 +109,7 @@ export function buildWebTools(params: PersonaReadOnlyToolsParams): AgentTool<any
     },
   };
 
-  const tools: AgentTool<any>[] = [webSearchTool, webFetchTool];
+  const tools: AnyAgentTool[] = [webSearchTool, webFetchTool];
 
   if (params.browserRuntime) {
     const runtime = params.browserRuntime;

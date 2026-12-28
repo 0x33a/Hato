@@ -1,5 +1,6 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { arr, obj, str } from "@earendil-works/pi-schema";
+import type { AnyAgentTool } from "../contracts/agent-tool.js";
 
 export const ACTIVATE_TOOLS_NAME = "activate_tools";
 
@@ -102,7 +103,7 @@ const MCP_ZH_ALIASES: Array<{ en: RegExp; zh: RegExp }> = [
   { en: /github|git|repo|issue|pull/i, zh: /仓库|代码|议题/ },
 ];
 
-function matchesMcpTool(tool: AgentTool<any>, userText: string): boolean {
+function matchesMcpTool(tool: AnyAgentTool, userText: string): boolean {
   const lowerText = userText.toLowerCase();
   const hay = `${tool.name} ${tool.label ?? ""} ${tool.description ?? ""}`.toLowerCase();
   const tokens = hay
@@ -123,7 +124,7 @@ function matchesMcpTool(tool: AgentTool<any>, userText: string): boolean {
  * Sort tools in canonical order (`activate_tools` first, then alphabetical by name)
  * to preserve KV-cache coherency across turns.
  */
-export function sortToolsCanonically(tools: readonly AgentTool<any>[]): AgentTool<any>[] {
+export function sortToolsCanonically(tools: readonly AnyAgentTool[]): AnyAgentTool[] {
   return [...tools].sort((a, b) => {
     if (a.name === ACTIVATE_TOOLS_NAME && b.name !== ACTIVATE_TOOLS_NAME) return -1;
     if (b.name === ACTIVATE_TOOLS_NAME && a.name !== ACTIVATE_TOOLS_NAME) return 1;
@@ -135,13 +136,13 @@ export function sortToolsCanonically(tools: readonly AgentTool<any>[]): AgentToo
  * Select domain-grouped tools relevant to the current turn, always keeping `activate_tools`.
  */
 export function selectToolsForTurn(params: {
-  allTools: readonly AgentTool<any>[];
+  allTools: readonly AnyAgentTool[];
   userText: string;
   hasImages?: boolean;
   hasAttachments?: boolean;
   hasPersonalSkills?: boolean;
   previouslyActivated?: ReadonlySet<string>;
-}): AgentTool<any>[] {
+}): AnyAgentTool[] {
   const ctx: ToolDisclosureContext = {
     userText: params.userText,
     hasImages: params.hasImages,
@@ -168,7 +169,7 @@ export function selectToolsForTurn(params: {
     unlockedToolNames.add("read_skill");
   }
 
-  const selected: AgentTool<any>[] = [];
+  const selected: AnyAgentTool[] = [];
   for (const tool of params.allTools) {
     if (unlockedToolNames.has(tool.name)) {
       selected.push(tool);
@@ -195,9 +196,9 @@ const ActivateToolsParams = obj({
  * Create the always-available `activate_tools` meta-tool for progressive on-demand tool disclosure.
  */
 export function createActivateToolsTool(params: {
-  getAllTools: () => readonly AgentTool<any>[];
-  getActiveTools: () => readonly AgentTool<any>[];
-  setActiveTools: (nextTools: AgentTool<any>[]) => void;
+  getAllTools: () => readonly AnyAgentTool[];
+  getActiveTools: () => readonly AnyAgentTool[];
+  setActiveTools: (nextTools: AnyAgentTool[]) => void;
   onActivated?: (names: string[]) => void;
 }): AgentTool<typeof ActivateToolsParams> {
   return {
@@ -275,7 +276,7 @@ export function createActivateToolsTool(params: {
 /**
  * Format a compact Level 1 index of all tools for Layer 1 static system prompt injection.
  */
-export function buildToolIndexBlock(tools: readonly AgentTool<any>[]): string {
+export function buildToolIndexBlock(tools: readonly AnyAgentTool[]): string {
   const indexable = sortToolsCanonically(tools).filter((t) => t.name !== ACTIVATE_TOOLS_NAME);
   if (indexable.length === 0) return "";
 

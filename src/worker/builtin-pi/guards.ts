@@ -1,12 +1,13 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, resolve, sep } from "node:path";
-import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Message, TextContent } from "@earendil-works/pi-ai";
 import { resolveHatoHomeDir } from "../../config/paths.js";
 import type { WorkerMandate, WorkerResult } from "../../dispatch/schema.js";
 import { aggregateAssistantTraceMetrics } from "../../stats/metrics.js";
 import { isSensitiveEnvFilePath } from "../../utils/sensitive-path.js";
 import { collectNewArtifacts, IMAGE_EXTENSIONS } from "../result-normalizer.js";
+import type { AnyAgentTool } from "../../contracts/agent-tool.js";
 
 export const WORKER_SYSTEM_PROMPT = `You are Hato's isolated background engineering worker (builtin-pi).
 
@@ -68,7 +69,7 @@ export function truncateHeadTail(text: string, maxChars = MAX_COMMAND_OUTPUT_CHA
   return `${text.slice(0, headChars)}\n\n... [${omitted} chars omitted] ...\n\n${text.slice(-tailChars)}`;
 }
 
-export function wrapToolsWithLoopGuard(tools: AgentTool<any>[]): AgentTool<any>[] {
+export function wrapToolsWithLoopGuard(tools: AnyAgentTool[]): AnyAgentTool[] {
   let lastSignature = "";
   let repeatCount = 0;
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { api, type HatoConfig, type TelegramUserProfile } from "@/api";
 import type { SettingsPanelProps } from "@/components/console/settings/types";
 
@@ -44,14 +44,18 @@ export function useTelegramWhitelist(
   const tgWhitelistIds = draft.owner.channels.tg.user_ids;
   const tgWhitelistKey = tgWhitelistIds.map((id) => String(id).trim()).filter(Boolean).join(",");
 
+  const tgProfilesRef = useRef(tgProfiles);
+  tgProfilesRef.current = tgProfiles;
+  const loadTgProfilesRef = useRef(loadTgProfiles);
+  loadTgProfilesRef.current = loadTgProfiles;
+
   useEffect(() => {
-    const missing = tgWhitelistIds
-      .map((id) => String(id).trim())
-      .filter((id) => id.length > 0 && !tgProfiles[id]);
+    const missing = tgWhitelistKey
+      .split(",")
+      .filter((id) => id.length > 0 && !tgProfilesRef.current[id]);
     if (missing.length > 0) {
-      void loadTgProfiles(missing, false);
+      void loadTgProfilesRef.current(missing, false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tgWhitelistKey]);
 
   const handleAddTgWhitelistIds = () => {

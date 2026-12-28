@@ -4,6 +4,7 @@ import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { arr, bool, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { convertBufferToModelImage } from "../../gateway/media.js";
 import type { PersonaReadOnlyToolsParams } from "./types.js";
+import type { AnyAgentTool } from "../../contracts/agent-tool.js";
 
 const StickerSearchParams = obj({
   query: str({ description: "Keywords describing desired mood, scene, text, or visual content" }),
@@ -88,8 +89,8 @@ const NotebookManageParams = obj({
 /**
  * Builds sticker library and multimodal notebook tools.
  */
-export function buildMediaTools(params: PersonaReadOnlyToolsParams): AgentTool<any>[] {
-  const tools: AgentTool<any>[] = [];
+export function buildMediaTools(params: PersonaReadOnlyToolsParams): AnyAgentTool[] {
+  const tools: AnyAgentTool[] = [];
 
   if (params.onStickerSearch) {
     const searchFn = params.onStickerSearch;

@@ -33,7 +33,7 @@ interface TrajectoryLedgerProps {
   setInspectorTab: Dispatch<SetStateAction<InspectorTab>>;
 }
 
-export function TrajectoryLedger({ setInspectorOpen, showInputs, showModels, showRecall, showTools, slot, ledgerEvents, selectedTrace, setSelectedEventKey, setSelectedTraceId, filteredLiveTraces, liveNowMs, selectedEventKey, setInspectorTab }: TrajectoryLedgerProps) {
+export function TrajectoryLedger({ setInspectorOpen, showInputs, showModels, showRecall, showTools, ledgerEvents, selectedTrace, setSelectedEventKey, setSelectedTraceId, filteredLiveTraces, liveNowMs, selectedEventKey, setInspectorTab }: TrajectoryLedgerProps) {
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-y-auto divide-y divide-border/50">
       {filteredLiveTraces.map((live) => {

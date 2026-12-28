@@ -1392,7 +1392,7 @@ hindsight_llm = "faux-provider/faux-persona-1"
     const browserRuntime = new BrowserRuntime(cfg, modelRegistry, proxyRouter, undefined, repo);
 
     let capturedEnv: Record<string, string | undefined> | undefined;
-    const fakeSpawn = ((command: string, args: string[], opts: any) => {
+    const fakeSpawn = ((_command: string, _args: string[], opts: any) => {
       capturedEnv = opts?.env;
       return spawn(process.execPath, ["-e", "process.exit(0)"], {
         stdio: ["pipe", "pipe", "pipe"],

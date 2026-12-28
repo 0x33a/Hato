@@ -37,7 +37,7 @@ function redactUrlSecrets(rawUrl: string): string {
 }
 
 function redactInlineArgSecret(arg: string): string {
-  let out = arg.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [REDACTED]");
+  const out = arg.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [REDACTED]");
   if (/^https?:\/\//i.test(out)) {
     return redactUrlSecrets(out);
   }

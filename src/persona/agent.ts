@@ -1,4 +1,4 @@
-import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
+import { Agent, } from "@earendil-works/pi-agent-core";
 import {
   type ImageContent,
   type ModelThinkingLevel,
@@ -66,7 +66,6 @@ import {
   type PersonaTurnOutput,
 } from "./transcript-sync.js";
 import {
-  persistInterruptedTurn,
   recordDispatchedTaskExecutedEvent,
   recordSentFileExecutedEvent,
 } from "./turn-persistence.js";
@@ -79,6 +78,7 @@ import {
   runPersonaUserBatch,
   type HandleUserBatchOptions,
 } from "./user-batch-turn.js";
+import type { AnyAgentTool } from "../contracts/agent-tool.js";
 
 export {
   NO_REPLY_SENTINEL,
@@ -99,7 +99,7 @@ export class PersonaRuntime implements IPersonaRuntime {
   private layeredPrompts: LoadedLayeredPrompts | null = null;
   private personalSkills: SkillEntry[] = [];
   private personalSkillsIndexText = "";
-  private allTools: AgentTool<any>[] = [];
+  private allTools: AnyAgentTool[] = [];
   private readonly googleExplicitCache: GoogleExplicitCacheManager;
   private lastTimeCardSnapshot = "";
   private activeCallStartPerf: number | null = null;
@@ -409,7 +409,7 @@ export class PersonaRuntime implements IPersonaRuntime {
     }
   }
 
-  private buildToolSet(): AgentTool<any>[] {
+  private buildToolSet(): AnyAgentTool[] {
     return buildPersonaToolSet({
       repo: this.repo,
       modelRegistry: this.modelRegistry,
@@ -622,18 +622,6 @@ export class PersonaRuntime implements IPersonaRuntime {
       loadedImages,
       options,
     );
-  }
-
-  private persistInterruptedTurn(params: {
-    canonicalUserId: string;
-    channel: InboundBatch["originChannel"];
-    minCreatedAt: number;
-    compactedUntilTs: number;
-    compactedUntilMsgId: string | null;
-    sentParts: string[];
-    err: unknown;
-  }): void {
-    persistInterruptedTurn({ repo: this.repo, hatoConfig: this.hatoConfig }, params);
   }
 
   async narrateBackgroundEvent(params: NarrateBackgroundEventParams): Promise<string[]> {

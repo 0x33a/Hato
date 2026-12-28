@@ -133,7 +133,6 @@ function TextSlot({
         {cascade
           ? label.split("").map((char, index) => (
               <span
-                // biome-ignore lint/suspicious/noArrayIndexKey: position is the slot identity.
                 key={index}
                 className="inline-block whitespace-pre"
               >
@@ -157,8 +156,7 @@ function TextSlot({
             >
               {label.split("").map((char, index) => (
                 <motion.span
-                  // biome-ignore lint/suspicious/noArrayIndexKey: position is the slot identity.
-                  key={index}
+                    key={index}
                   custom={index * CASCADE_STAGGER}
                   variants={CASCADE_LETTER_VARIANTS}
                   // Own states: a label that swaps away and straight back

@@ -4,6 +4,7 @@ import { resolveMemoryRecallConfig } from "../../config/app.js";
 import type { MemoryRecallItem } from "../../memory/store.js";
 import { formatLocalDateTime } from "../../time/clock.js";
 import type { PersonaReadOnlyToolsParams } from "./types.js";
+import type { AnyAgentTool } from "../../contracts/agent-tool.js";
 
 const SearchPastSessionsParams = obj({
   query: opt(str({ description: "Optional keyword to match in archived session titles, summaries, or messages" })),
@@ -36,8 +37,8 @@ function dedupeMemoryItems(items: readonly MemoryRecallItem[]): MemoryRecallItem
 /**
  * Builds archived-session search and long-term semantic memory recall tools.
  */
-export function buildMemoryTools(params: PersonaReadOnlyToolsParams): AgentTool<any>[] {
-  const tools: AgentTool<any>[] = [
+export function buildMemoryTools(params: PersonaReadOnlyToolsParams): AnyAgentTool[] {
+  const tools: AnyAgentTool[] = [
     {
       name: "search_past_sessions",
       label: "Search Past Sessions",

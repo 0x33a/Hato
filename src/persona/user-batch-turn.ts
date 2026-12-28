@@ -1,4 +1,4 @@
-import type { Agent, AgentTool } from "@earendil-works/pi-agent-core";
+import type { Agent, } from "@earendil-works/pi-agent-core";
 import {
   createInitialSystemMessage,
   toToolDeclaration,
@@ -36,6 +36,7 @@ import {
   type SubscribeTurnTelemetryParams,
   type TurnTelemetrySubscription,
 } from "./turn-telemetry.js";
+import type { AnyAgentTool } from "../contracts/agent-tool.js";
 
 export interface HandleUserBatchOptions {
   sendPhotoToUser?: SendPhotoToUserFn;
@@ -56,7 +57,7 @@ export interface PersonaUserBatchTurnDeps {
   getMemoryStore: () => MemoryStore | null;
   getBasePersonaPrompt: () => string;
   getPersonalSkillsIndexText: () => string;
-  getAllTools: () => AgentTool<any>[];
+  getAllTools: () => AnyAgentTool[];
   getBubbleOptions: () => BubbleSplitOptions;
   getLiveTraceTracker: () => LiveTraceTracker | null;
   pendingSupersededImages: Map<string, ImageContent[]>;

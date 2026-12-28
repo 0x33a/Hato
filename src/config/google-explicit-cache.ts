@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ScopedProxyRouter } from "./proxy.js";
 import { logInfo, logWarn } from "../utils/logger.js";
 
@@ -60,7 +60,7 @@ export class GoogleExplicitCacheManager {
   }
 
   async preparePayload(params: {
-    model: Model<any>;
+    model: Model<Api>;
     apiKey?: string;
     payload: unknown;
     ttlMinutes?: number;
@@ -173,7 +173,7 @@ export class GoogleExplicitCacheManager {
     modelCooldownKey: string;
     baseUrl: string;
     modelName: string;
-    model: Model<any>;
+    model: Model<Api>;
     apiKey: string;
     ttlSeconds: number;
     systemInstruction: string;
@@ -302,7 +302,7 @@ export class GoogleExplicitCacheManager {
   private async renewTtl(
     entry: CachedContentEntry,
     apiKey: string,
-    model: Model<any>,
+    model: Model<Api>,
     ttlSeconds: number,
   ): Promise<void> {
     this.renewingNames.add(entry.name);

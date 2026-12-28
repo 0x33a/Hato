@@ -34,18 +34,9 @@ const NO_REPLY_TOKEN = "[NO_REPLY]";
 export class LiveTurnBridge {
   private activeTurn: ActiveTurnSnapshot | null = null;
   private broadcaster: ((frame: ServerEphemeralFrame) => void) | null = null;
-  private bubbleCfg: { enabled: boolean; maxPerTurn: number; delimiter: string } = {
-    enabled: true,
-    maxPerTurn: 6,
-    delimiter: "[SPLIT]",
-  };
 
   setBroadcaster(fn: ((frame: ServerEphemeralFrame) => void) | null): void {
     this.broadcaster = fn;
-  }
-
-  setBubbleConfig(cfg: { enabled: boolean; maxPerTurn: number; delimiter: string }): void {
-    this.bubbleCfg = { ...cfg };
   }
 
   getActiveTurn(): ActiveTurnSnapshot | null {

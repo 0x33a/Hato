@@ -1,4 +1,4 @@
-import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
+import { Agent, } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, type Usage } from "@earendil-works/pi-ai";
 import { bool, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
@@ -21,6 +21,7 @@ import {
   type BrowserStatus,
   type BrowserStreamEvent,
 } from "./controller.js";
+import type { AnyAgentTool } from "../contracts/agent-tool.js";
 
 export type SendPhotoToUserFn = (photo: Buffer, caption?: string) => Promise<void>;
 
@@ -300,7 +301,7 @@ export class BrowserRuntime {
       return null;
     };
 
-    const tools: AgentTool<any>[] = [
+    const tools: AnyAgentTool[] = [
       {
         name: "browser_navigate",
         label: "打开网页",

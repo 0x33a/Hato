@@ -53,6 +53,8 @@
       "correctness": {
         "noUnusedImports": "error",
         "noUnusedVariables": "error",
+        "noUnusedPrivateClassMembers": "error",
+        "noUnusedFunctionParameters": "error",
         "useHookAtTopLevel": "error",
         "useExhaustiveDependencies": {
           "level": "error",
@@ -69,11 +71,14 @@
         "noNonNullAssertion": "off",
         "useImportType": "off",
         "useTemplate": "off",
-        "useExponentiationOperator": "off"
+        "useExponentiationOperator": "off",
+        "useConst": "error"
       },
       "complexity": {
         "useOptionalChain": "off",
-        "noImportantStyles": "off"
+        "noImportantStyles": "off",
+        "noBannedTypes": "error",
+        "useMathMinMax": "error"
       },
       "suspicious": {
         "noExplicitAny": "error",
@@ -88,35 +93,10 @@
   },
   "overrides": [
     {
-      "includes": ["src/**"],
-      "linter": {
-        "rules": {
-          "suspicious": {
-            "noExplicitAny": "warn"
-          }
-        }
-      }
-    },
-    {
       "includes": ["app/src/**", "web/src/**"],
       "linter": {
         "domains": {
           "react": "recommended"
-        }
-      }
-    },
-    {
-      "includes": ["web/src/**"],
-      "linter": {
-        "rules": {
-          "correctness": {
-            "useExhaustiveDependencies": {
-              "level": "warn",
-              "options": {
-                "reportUnnecessaryDependencies": false
-              }
-            }
-          }
         }
       }
     },

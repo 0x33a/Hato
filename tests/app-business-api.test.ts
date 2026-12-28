@@ -78,8 +78,8 @@ function makeBusinessEnv() {
   });
 
   let abortedCount = 0;
-  let confirmCalls: Array<{ ticketId: string; approved: boolean; token?: string }> = [];
-  let stopCalls: string[] = [];
+  const confirmCalls: Array<{ ticketId: string; approved: boolean; token?: string }> = [];
+  const stopCalls: string[] = [];
 
   const mockPersona: IPersonaRuntime = {
     onConfigReloaded() {},

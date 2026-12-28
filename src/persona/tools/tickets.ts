@@ -4,6 +4,7 @@ import { normalizeWorkerThinkingLevel } from "../../dispatch/schema.js";
 import { validateOpenAiImageFormatOptions } from "../../media/image-gen.js";
 import { runInspectTickets } from "../microtools-core.js";
 import type { PersonaReadOnlyToolsParams } from "./types.js";
+import type { AnyAgentTool } from "../../contracts/agent-tool.js";
 
 const InspectTicketsParams = obj({
   ticket_id: opt(str({ description: "Optional specific ticket ID like t_0042" })),
@@ -104,8 +105,8 @@ const ImageGenParams = obj({
 /**
  * Builds background task inspection, delegation, cancellation, and async image-gen tools.
  */
-export function buildTicketTools(params: PersonaReadOnlyToolsParams): AgentTool<any>[] {
-  const tools: AgentTool<any>[] = [
+export function buildTicketTools(params: PersonaReadOnlyToolsParams): AnyAgentTool[] {
+  const tools: AnyAgentTool[] = [
     {
       name: "inspect_tickets",
       label: "Inspect Background Tickets",

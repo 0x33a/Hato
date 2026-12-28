@@ -1,4 +1,4 @@
-import type { AgentTool } from "@earendil-works/pi-agent-core";
+
 import { buildDeliveryTools } from "./tools/delivery.js";
 import { buildMediaTools } from "./tools/media.js";
 import { buildMemoryTools } from "./tools/memory.js";
@@ -7,6 +7,7 @@ import { buildSelfConfigTools } from "./tools/self-config.js";
 import { buildTicketTools } from "./tools/tickets.js";
 import type { PersonaReadOnlyToolsParams } from "./tools/types.js";
 import { buildWebTools } from "./tools/web.js";
+import type { AnyAgentTool } from "../contracts/agent-tool.js";
 
 export { isSensitiveEnvFilePath, isSensitiveFilePath } from "../utils/sensitive-path.js";
 export type { PersonaReadOnlyToolsParams } from "./tools/types.js";
@@ -14,8 +15,8 @@ export type { PersonaReadOnlyToolsParams } from "./tools/types.js";
 /**
  * Zero-side-effect, read-only micro-tools + isolated web/browser + personal skills/MCP + guarded self-config + fast delegate() exposed to Persona.
  */
-export function createPersonaReadOnlyTools(params: PersonaReadOnlyToolsParams): AgentTool<any>[] {
-  const tools: AgentTool<any>[] = [
+export function createPersonaReadOnlyTools(params: PersonaReadOnlyToolsParams): AnyAgentTool[] {
+  const tools: AnyAgentTool[] = [
     ...buildScheduleTools(params),
     ...buildTicketTools(params),
     ...buildMemoryTools(params),

@@ -1,4 +1,4 @@
-import type { AgentTool } from "@earendil-works/pi-agent-core";
+
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { BrowserRuntime, SendPhotoToUserFn } from "../browser/runtime.js";
 import { resolvePersonaLoopConfig, resolveWebToolLimitsConfig, type HatoConfig } from "../config/app.js";
@@ -17,6 +17,7 @@ import type { PersonaToolHost } from "./runtime-interface.js";
 import type { SelfConfigDiffEntry, SelfConfigInput, SelfConfigTier } from "./self-config.js";
 import { sortToolsCanonically } from "./tool-disclosure.js";
 import { createPersonaReadOnlyTools } from "./tools.js";
+import type { AnyAgentTool } from "../contracts/agent-tool.js";
 
 const MAX_INSPECT_TICKETS_PER_TURN = 3;
 
@@ -73,7 +74,7 @@ export interface PersonaToolSetDeps {
  * Builds the canonical, sorted Persona toolset wired to `PersonaToolHost` and per-turn guards.
  * Shared across Persona runtimes so builtin and external loops expose identical tool semantics.
  */
-export function buildPersonaToolSet(deps: PersonaToolSetDeps): AgentTool<any>[] {
+export function buildPersonaToolSet(deps: PersonaToolSetDeps): AnyAgentTool[] {
   const hatoConfig = deps.getHatoConfig();
   const canonicalUserId = hatoConfig.owner.canonical_user_id;
   const host = deps.getToolHost();

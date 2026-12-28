@@ -1,5 +1,5 @@
 import type { HatoConfig } from "../config/app.js";
-import type { WorkerExecutionDispatcher } from "../contracts/worker.js";
+import type { WorkerBackend, WorkerExecutionDispatcher } from "../contracts/worker.js";
 import {
   ACTIVE_TICKET_STATUSES,
   type ActiveTicketsCursor,
@@ -210,7 +210,7 @@ export interface CoordinatorConfirmDeps {
     ctx: {
       ticketId: string;
       canonicalUserId: string;
-      backend: any;
+      backend: WorkerBackend;
       briefTitle: string;
       contextId: string;
       externalSessionId: string | null;
@@ -291,7 +291,7 @@ export async function handleConfirmActionDetailed(
         {
           ticketId: claimed.id,
           canonicalUserId: claimed.canonicalUserId,
-          backend: claimed.backend as any,
+          backend: claimed.backend as WorkerBackend,
           briefTitle: claimed.briefTitle,
           contextId: claimed.contextId || `ctx_${claimed.id}`,
           externalSessionId: claimed.externalSessionId,

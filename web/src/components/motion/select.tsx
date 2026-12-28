@@ -216,7 +216,7 @@ export function Select({
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("pointerdown", onPointer);
     };
-  }, [open, setOpen, close]);
+  }, [open, setOpen, close, baseId]);
 
   const rows = useMemo(
     () =>

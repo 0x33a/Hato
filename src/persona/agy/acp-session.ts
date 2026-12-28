@@ -10,6 +10,7 @@ import {
   ndJsonStream,
   type ClientConnection,
   type McpServer,
+  type PromptRequest,
   type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
 import { resolveSystemHomeDir } from "../../config/paths.js";
@@ -678,9 +679,7 @@ export class PersonaAcpSession {
         AGENT_METHODS.session_prompt,
         {
           sessionId: this.activeSessionId,
-          prompt: blocks as unknown as Parameters<ClientConnection["agent"]["request"]>[1] extends never
-            ? never
-            : any,
+          prompt: blocks as unknown as PromptRequest["prompt"],
         },
         { cancellationSignal: controller.signal, stopWaitingOnCancel: true },
       )) as { stopReason?: string; usage?: unknown };

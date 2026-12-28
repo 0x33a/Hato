@@ -20,6 +20,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   type WheelEvent,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -128,12 +129,15 @@ export function RemoteBrowserPanel({
   const lastMoveSentAtRef = useRef(0);
   const composingRef = useRef(false);
 
-  const measureChromeHeight = () => {
+  const measureChromeHeight = useCallback(() => {
     const titleH = titlebarRef.current?.getBoundingClientRect().height ?? 0;
     const navH = navbarRef.current?.getBoundingClientRect().height ?? 0;
     const imeH = imeBarRef.current?.getBoundingClientRect().height ?? 0;
     return Math.ceil(titleH + navH + imeH) + 2;
-  };
+  }, []);
+
+  const onPendingTakeoverChangeRef = useRef(onPendingTakeoverChange);
+  onPendingTakeoverChangeRef.current = onPendingTakeoverChange;
 
   useEffect(() => {
     const unsubscribe = api.subscribeBrowserStream(
@@ -141,7 +145,7 @@ export function RemoteBrowserPanel({
         setStreamError("");
         if (evt.type === "status") {
           setStatus(evt.status);
-          onPendingTakeoverChange(evt.status.pendingTakeover);
+          onPendingTakeoverChangeRef.current(evt.status.pendingTakeover);
           if (evt.status.url && !document.activeElement?.getAttribute("data-url-bar")) {
             setUrlBar(evt.status.url);
           }
@@ -191,7 +195,14 @@ export function RemoteBrowserPanel({
     if (navbarRef.current) observer.observe(navbarRef.current);
     if (imeBarRef.current) observer.observe(imeBarRef.current);
     return () => observer.disconnect();
-  }, [status.open, status.viewport.width, status.viewport.height, showImeBar, isFullscreen]);
+  }, [
+    status.open,
+    status.viewport.width,
+    status.viewport.height,
+    showImeBar,
+    isFullscreen,
+    measureChromeHeight,
+  ]);
 
   const runAction = async (
     payload: Parameters<typeof api.browserAction>[0],
@@ -243,12 +254,15 @@ export function RemoteBrowserPanel({
     }
   };
 
+  const runActionRef = useRef(runAction);
+  runActionRef.current = runAction;
+
   useEffect(() => {
     if (!isFullscreen) return;
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) {
         setIsFullscreen(false);
-        void runAction({ action: "resize", width: 1280, height: 800 });
+        void runActionRef.current({ action: "resize", width: 1280, height: 800 });
       }
     };
     window.addEventListener("keydown", onKeyDown);

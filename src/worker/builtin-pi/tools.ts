@@ -2,7 +2,6 @@ import type { ChildProcess } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
-import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { arr, num, obj, opt, oneOf, str } from "@earendil-works/pi-schema";
 import { DEFAULT_SKILLS_DIR, type HatoConfig } from "../../config/app.js";
 import type { ModelRegistry } from "../../config/models.js";
@@ -33,6 +32,7 @@ import {
   type ProcessCleanupOutcome,
   type TerminateChildProcessOptions,
 } from "./process.js";
+import type { AnyAgentTool } from "../../contracts/agent-tool.js";
 
 const ReadContextParams = obj({
   context_id: str({ description: "Assigned context_id for this ticket" }),
@@ -162,7 +162,7 @@ export interface BuildWorkerToolsParams {
   onFinishTask: (result: WorkerResult) => void;
 }
 
-export async function buildWorkerTools(params: BuildWorkerToolsParams): Promise<AgentTool<any>[]> {
+export async function buildWorkerTools(params: BuildWorkerToolsParams): Promise<AnyAgentTool[]> {
   const { deps, ticket, mandate, hatoConfig, state } = params;
   const lookback = {
     maxStepCount: hatoConfig.context.lookback.max_step_count,
@@ -209,7 +209,7 @@ export async function buildWorkerTools(params: BuildWorkerToolsParams): Promise<
     return null;
   };
 
-  const tools: AgentTool<any>[] = [
+  const tools: AnyAgentTool[] = [
     {
       name: "read_task_context",
       label: "读取任务上下文",

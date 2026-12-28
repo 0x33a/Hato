@@ -206,20 +206,21 @@ export function PersonaSection({
 
   useEffect(() => {
     const record = draft.persona?.agy?.env ?? {};
-    const currentNonEmpty: Record<string, string> = {};
-    for (const row of envRows) {
-      const k = row.key.trim();
-      if (k) currentNonEmpty[k] = row.value;
-    }
-    if (JSON.stringify(record) !== JSON.stringify(currentNonEmpty)) {
-      setEnvRows(
-        Object.entries(record).map(([key, value], idx) => ({
-          id: `agy-env-${idx}-${key}`,
-          key,
-          value,
-        })),
-      );
-    }
+    setEnvRows((prev) => {
+      const currentNonEmpty: Record<string, string> = {};
+      for (const row of prev) {
+        const k = row.key.trim();
+        if (k) currentNonEmpty[k] = row.value;
+      }
+      if (JSON.stringify(record) === JSON.stringify(currentNonEmpty)) {
+        return prev;
+      }
+      return Object.entries(record).map(([key, value], idx) => ({
+        id: `agy-env-${idx}-${key}`,
+        key,
+        value,
+      }));
+    });
   }, [draft.persona?.agy?.env]);
 
   const commitEnvRows = (nextRows: Array<{ id: string; key: string; value: string }>) => {

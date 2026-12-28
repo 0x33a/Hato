@@ -122,6 +122,8 @@ export function ModelDetailPanel({
     bottom?: number;
   } | null>(null);
 
+  const modelRef = useRef(model);
+  modelRef.current = model;
   useEffect(() => {
     setMoreOpen(false);
     setModelsDevStatus(null);
@@ -129,12 +131,8 @@ export function ModelDetailPanel({
     setSearchingModelsDev(false);
     setModelsDevSearchError(null);
     setModelRefDirty(false);
-    const hasAdv =
-      Boolean(model.modelsDev?.enabled) ||
-      (model.advanced.apiOverride !== "__inherit__" && Boolean(model.advanced.apiOverride)) ||
-      model.advanced.baseUrlOverride.trim().length > 0 ||
-      model.advanced.customHeaders.trim().length > 0;
-    setAdvancedOpen(hasAdv);
+    const { modelsDev, advanced } = modelRef.current;
+    setAdvancedOpen(Boolean(modelsDev?.enabled) || (advanced.apiOverride !== "__inherit__" && Boolean(advanced.apiOverride)) || advanced.baseUrlOverride.trim().length > 0 || advanced.customHeaders.trim().length > 0);
   }, [model.uid]);
 
   useEffect(() => {

@@ -179,10 +179,9 @@ export function NotebookPanel({ onToast }: NotebookPanelProps) {
     [kindFilter, onToast, query],
   );
 
-  useEffect(() => {
-    void loadEntries({ q: "", kind: "all" });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const loadEntriesRef = useRef(loadEntries);
+  loadEntriesRef.current = loadEntries;
+  useEffect(() => { void loadEntriesRef.current({ q: "", kind: "all" }); }, []);
 
   useEffect(() => {
     if (!viewing && !editorOpen) return;

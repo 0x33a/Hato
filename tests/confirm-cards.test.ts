@@ -28,7 +28,11 @@ describe("Telegram confirmation cards", () => {
   it("renders structured HTML card with inline keyboard and preserves callback data", async () => {
     const adapter = createTestTelegramAdapter();
     const calls: Array<{ chatId: number; text: string; extra: Record<string, unknown> }> = [];
-    const bot = (adapter as unknown as { bot: { api: { sendMessage: Function } } }).bot;
+    const bot = (
+      adapter as unknown as {
+        bot: { api: { sendMessage: (chatId: number, text: string, extra: Record<string, unknown>) => Promise<{ message_id: number }> } };
+      }
+    ).bot;
     bot.api.sendMessage = async (chatId: number, text: string, extra: Record<string, unknown>) => {
       calls.push({ chatId, text, extra });
       return { message_id: 99 };
@@ -69,7 +73,11 @@ describe("Telegram confirmation cards", () => {
   it("wraps long prompt bodies and multiline diffs in expandable blockquote", async () => {
     const adapter = createTestTelegramAdapter();
     const calls: Array<{ text: string; extra: Record<string, unknown> }> = [];
-    const bot = (adapter as unknown as { bot: { api: { sendMessage: Function } } }).bot;
+    const bot = (
+      adapter as unknown as {
+        bot: { api: { sendMessage: (_chatId: number, text: string, extra: Record<string, unknown>) => Promise<{ message_id: number }> } };
+      }
+    ).bot;
     bot.api.sendMessage = async (_chatId: number, text: string, extra: Record<string, unknown>) => {
       calls.push({ text, extra });
       return { message_id: 100 };
@@ -95,7 +103,11 @@ describe("Telegram confirmation cards", () => {
   it("falls back to plain text on Telegram 400 HTML parse error while keeping keyboard", async () => {
     const adapter = createTestTelegramAdapter();
     const calls: Array<{ text: string; extra: Record<string, unknown> }> = [];
-    const bot = (adapter as unknown as { bot: { api: { sendMessage: Function } } }).bot;
+    const bot = (
+      adapter as unknown as {
+        bot: { api: { sendMessage: (_chatId: number, text: string, extra: Record<string, unknown>) => Promise<{ message_id: number }> } };
+      }
+    ).bot;
     bot.api.sendMessage = async (_chatId: number, text: string, extra: Record<string, unknown>) => {
       calls.push({ text, extra });
       if (calls.length === 1) {

@@ -3,6 +3,7 @@ import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { formatLocalDateTime, parseLocalDateTimeToEpochMs } from "../../time/clock.js";
 import { evaluateSafeMath, runDateMath, runListSchedules } from "../microtools-core.js";
 import type { PersonaReadOnlyToolsParams } from "./types.js";
+import type { AnyAgentTool } from "../../contracts/agent-tool.js";
 
 const CalcParams = obj({
   expression: str({
@@ -43,7 +44,7 @@ const SetScheduleOverrideParams = obj({
 /**
  * Builds math, calendar, schedule inspection, and proactive-care reminder tools.
  */
-export function buildScheduleTools(params: PersonaReadOnlyToolsParams): AgentTool<any>[] {
+export function buildScheduleTools(params: PersonaReadOnlyToolsParams): AnyAgentTool[] {
   const calcTool: AgentTool<typeof CalcParams> = {
     name: "calc",
     label: "Calculator",

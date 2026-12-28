@@ -143,9 +143,7 @@ export function useSettingsSave({
       });
       setTimeout(() => setSaveState("idle"), 2000);
     }
-    // initialConfig intentionally omitted (matches pre-split behavior).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft, onSavedConfig, onToast, saveState]);
+  }, [draft, initialConfig, onSavedConfig, onToast, saveState, setDraft]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

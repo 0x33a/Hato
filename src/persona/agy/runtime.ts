@@ -2,7 +2,6 @@ import type { spawn } from "node:child_process";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
-import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ImageContent, Usage } from "@earendil-works/pi-ai";
 import type { BrowserRuntime, SendPhotoToUserFn } from "../../browser/runtime.js";
 import {
@@ -67,6 +66,7 @@ import {
   formatChannelPrefixedText,
   mergeAcpPromptOutcomes,
 } from "./steer-controller.js";
+import type { AnyAgentTool } from "../../contracts/agent-tool.js";
 
 export { EXPLICIT_STOP_RE, mergeAcpPromptOutcomes };
 
@@ -92,7 +92,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
   private basePersonaPrompt = "";
   private personalSkillsIndexText = "";
   private personalSkills: ReturnType<typeof loadPersonaPromptBundle>["personalSkills"] = [];
-  private allTools: AgentTool<any>[] = [];
+  private allTools: AnyAgentTool[] = [];
   private readonly toolHost: PersonaToolHost;
 
   private readonly workspaceDir: string;
@@ -280,7 +280,7 @@ export class AgyPersonaRuntime implements IPersonaRuntime {
     }
   }
 
-  private buildTools(): AgentTool<any>[] {
+  private buildTools(): AnyAgentTool[] {
     return buildPersonaToolSet({
       repo: this.repo,
       modelRegistry: this.modelRegistry,
