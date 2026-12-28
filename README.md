@@ -6,7 +6,7 @@
 
 兼顾长期情感陪伴（时间感知、跨轮记忆、拟真气泡节奏、主动关怀）与安全隔离的工程任务委托执行
 
-[![Release](https://img.shields.io/github/v/release/peach0x33a/hato?style=flat-square&color=blue)](https://github.com/peach0x33a/hato/releases)
+[![Release](https://img.shields.io/github/v/release/0x33a/hato?style=flat-square&color=blue)](https://github.com/0x33a/hato/releases)
 [![Bun](https://img.shields.io/badge/Bun-%3E%3D1.2-fbf0df?style=flat-square&logo=bun&logoColor=black)](https://bun.sh/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-ESM-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 
@@ -69,10 +69,10 @@ Telegram / QQ 官方 Bot / Web Console
 
 ```bash
 # 标准安装
-curl -fsSL https://raw.githubusercontent.com/peach0x33a/hato/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/0x33a/hato/main/scripts/install.sh | bash
 
 # 中国大陆网络环境（仅在本次安装进程临时启用 npmmirror 镜像源，不修改全局 ~/.npmrc）
-curl -fsSL https://raw.githubusercontent.com/peach0x33a/hato/main/scripts/install.sh | bash -s -- --cn
+curl -fsSL https://raw.githubusercontent.com/0x33a/hato/main/scripts/install.sh | bash -s -- --cn
 ```
 
 若已下载发行包或克隆源码，也可在项目目录内直接执行 `bash scripts/install.sh`（或加 `--cn`）。
@@ -180,7 +180,7 @@ hato              # 启动服务
 ### 自动化安装指导（供 Agent 为用户部署时参考）
 1. **前置检查**：确认 `bun -v` 已安装；若需非交互安装，传入 `--skip-setup`。
 2. **执行安装**：
-   - 预编译发行版一键安装：`curl -fsSL https://raw.githubusercontent.com/peach0x33a/hato/main/scripts/install.sh | bash -s -- --skip-setup`（中国大陆环境追加 `--cn`）。
+   - 预编译发行版一键安装：`curl -fsSL https://raw.githubusercontent.com/0x33a/hato/main/scripts/install.sh | bash -s -- --skip-setup`（中国大陆环境追加 `--cn`）。
    - 本地源码目录安装：`bun install --frozen-lockfile && bun install --cwd web && bun run build:web && bun link`。
 3. **配置与启动**：提示用户运行 `hato setup`（或编辑 `~/.hato/` 下的 `hato.toml`、`models.toml`、`.env`），随后运行 `hato` 启动服务。
 
